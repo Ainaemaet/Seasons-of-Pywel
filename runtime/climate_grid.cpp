@@ -219,6 +219,28 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
     return lifetime;
 }
 
+bool matches_d3d12_climate_upload_call(
+    const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& call) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint32_t initial_data_return = 0x416c631;
+    constexpr std::uint64_t owner_table = 0x6132cc0;
+    constexpr std::uint64_t graphics_table = 0x6132b90;
+
+    return call.return_rva == initial_data_return && named.generation != 0
+        && named.file_texture != 0 && named.generation == call.generation
+        && call.image_base != 0 && call.image_base <= std::numeric_limits<std::uint64_t>::max() - owner_table
+        && present(call.owner, 0x38) && present(call.graphics_texture, 0x18) && present(call.source, 8)
+        && call.owner.address == named.owner && call.graphics_texture.address == named.graphics_texture
+        && call.receiver == named.graphics_texture && call.source_argument == call.source.address
+        && value_at<std::uint64_t>(call.owner.bytes, 0) == call.image_base + owner_table
+        && value_at<std::uint64_t>(call.owner.bytes, 0x30) == named.graphics_texture
+        && value_at<std::uint64_t>(call.graphics_texture.bytes, 0) == call.image_base + graphics_table
+        && value_at<std::uint64_t>(call.graphics_texture.bytes, 0x10) == named.owner
+        && value_at<std::uint64_t>(call.source.bytes, 0) != 0;
+}
+
 OriginalClimateMap::OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original)
     : texture_(texture), original_(std::move(original))
 {

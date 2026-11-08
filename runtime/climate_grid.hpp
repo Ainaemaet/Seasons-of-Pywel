@@ -55,6 +55,22 @@ struct NativeClimateTextureCopy {
 std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
     const ClimateTextureLoadResult& load, const NativeClimateTextureCopy& copy) noexcept;
 
+struct NativeClimateD3D12UploadCall {
+    std::uint64_t image_base;
+    std::uint64_t generation;
+    std::uint32_t return_rva;
+    std::uint64_t receiver;
+    std::uint64_t source_argument;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes graphics_texture;
+    CopiedNativeBytes source;
+};
+
+// Match the optional initial-data call to a separately qualified named
+// lifetime. This observes invocation before staging, submission or completion.
+bool matches_d3d12_climate_upload_call(
+    const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& call) noexcept;
+
 enum class ClimateUploadFormat { unknown, rgba8 };
 
 struct ClimateUploadObservation {

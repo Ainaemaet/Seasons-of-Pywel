@@ -132,3 +132,26 @@ admitted base archive. They leave open how a particular DMM manifest entry
 is delivered to each reader, including which descriptor and sizes reach the
 graphics worker. The mounted preflight continues to accept exact raw bytes
 and identifies matching repacks separately.
+
+### D3D12 initial-data call
+
+For the pinned executable, the outer table at RVA 0x6132cc0 maps
+factory slot +0x78 to 0x416c310. Its result receives the TextureD3D12
+table at 0x6132b90 and retains the outer owner at +0x10. The native
+factory stores that same result in the outer owner at +0x30. The inner
+table maps +0x128 to 0x416c3e0.
+
+The backend invokes 0x3c07520 at 0x416c62c only on its initial-data
+branch, after successful allocation and with a nonzero first source
+pointer. It returns the saved allocation result at 0x416c631. A separate
+positive branch at 0x416c64f sets +0xae to 1 and returns success without
+the initial-data call. Load success and the readiness byte alone cannot
+establish an upload.
+
+The copied-call check joins the exact 0x416c631 return site, receiver,
+source descriptor and reciprocal D3D12 owner links to the named
+texture generation. It represents entry into the initial-data routine.
+The routine can repack data through 0x3c05d50 and send it through
+separate command paths. Queue submission and completion for this same
+texture lifetime remain unqualified. This check cannot admit a completed
+upload or authorize publication of a new climate map.

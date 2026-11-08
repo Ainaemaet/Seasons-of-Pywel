@@ -134,7 +134,48 @@ void check_native_owner()
         0x3a4fa27, true, {copy.owner.address, copy.file_texture.address, copy.graphics_texture.address, 9}
     };
     using pywel::qualify_climate_texture_owner;
-    require(qualify_climate_texture_owner(load, copy) == load.lifetime, "matching named owner refused");
+    const auto named = qualify_climate_texture_owner(load, copy);
+    require(named == load.lifetime, "matching named owner refused");
+
+    std::array<std::uint8_t, 8> source{};
+    put(source, 0, 0x180000);
+    put(owner, 0, image_base + 0x6132cc0);
+    put(graphics, 0, image_base + 0x6132b90);
+    put(graphics, 0x10, copy.owner.address);
+    const pywel::NativeClimateD3D12UploadCall upload{
+        image_base, named->generation, 0x416c631, copy.graphics_texture.address, 0x170000,
+        copy.owner, copy.graphics_texture, {0x170000, source}
+    };
+    using pywel::matches_d3d12_climate_upload_call;
+    graphics[0xae] = 0;
+    require(matches_d3d12_climate_upload_call(*named, upload), "matching D3D12 initial-data call refused");
+    graphics[0xae] = 1;
+    auto wrong_upload = upload;
+    wrong_upload.return_rva = 0x3c059f7;
+    require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "backend readiness return accepted as upload");
+    wrong_upload = upload;
+    wrong_upload.generation--;
+    require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "stale upload at reused addresses accepted");
+    wrong_upload = upload;
+    wrong_upload.receiver = copy.owner.address;
+    require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "wrong upload receiver accepted");
+    wrong_upload = upload;
+    wrong_upload.source.address++;
+    require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "unrelated source descriptor accepted");
+    wrong_upload = upload;
+    wrong_upload.graphics_texture.bytes = wrong_upload.graphics_texture.bytes.first(0x17);
+    require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "truncated inner texture accepted");
+    put(owner, 0, image_base + 0x60c5de8);
+    require(!matches_d3d12_climate_upload_call(*named, upload), "wrong outer factory table accepted");
+    put(owner, 0, image_base + 0x6132cc0);
+    put(graphics, 0, image_base + 0x6132ec0);
+    require(!matches_d3d12_climate_upload_call(*named, upload), "unqualified inner backend accepted");
+    put(graphics, 0, image_base + 0x6132b90);
+    put(graphics, 0x10, copy.owner.address + 8);
+    require(!matches_d3d12_climate_upload_call(*named, upload), "foreign graphics backlink accepted");
+    put(graphics, 0x10, copy.owner.address);
+    put(source, 0, 0);
+    require(!matches_d3d12_climate_upload_call(*named, upload), "missing initial data accepted");
 
     auto event = load;
     event.succeeded = false;
@@ -257,7 +298,8 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 12 named-owner refusals, 10 upload or candidate refusals and 14 sampler cases\n"
+                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, "
+                 "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
 }
