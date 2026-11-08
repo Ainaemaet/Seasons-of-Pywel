@@ -74,3 +74,25 @@ test location. A successful control/winter startup would qualify the
 startup path. Resident live switching remains separate.
 
 - [Definitive Mod Manager changelog](https://www.nexusmods.com/crimsondesert/mods/633?tab=logs)
+
+### Read-only check after mounting
+
+Once the selected probe has been mounted and DMM is idle, with the game
+closed, run:
+
+```powershell
+python -B check_dmm_probe.py 'H:\SteamLibrary\steamapps\common\Crimson Desert' '.\Pywel Climate Winter - startup probe.zip'
+```
+
+DmmRuntime 1.1.0 reads `bin64/dmm/manifest.tsv`. Its v1 records identify the
+game by the hex contents of `meta/0.paver` and the executable size, then map
+each virtual asset to an absolute staged path. The verifier pins the game and
+runtime hashes, requires a unique `texture/climate_texture_1.dds` record,
+and compares the staged DDS with the ZIP payload. If DMM serves the
+imported folder directly, pass that exact folder with `--source-root`.
+
+If DMM repacks the DDS as inner LZ4 with matching decoded pixels, the verifier
+reports that case separately. The first test requires exact raw bytes because
+the loose-file decode path for this repacked texture is still unqualified.
+The manifest check establishes staged file identity. Runtime selection and
+rendering are separate player observations.
