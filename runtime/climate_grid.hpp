@@ -16,6 +16,10 @@ inline constexpr std::size_t climate_dds_bytes = 128 + climate_texels * 4;
 // The native CPU layout reverses row order and puts file byte 0 in bits 24-31.
 std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const std::uint8_t> dds);
 
+// Sample the default 80-unit map using the 2.04.08 CPU sampler geometry.
+std::optional<float> sample_climate_day_high(
+    std::span<const std::uint32_t> words, float world_x, float world_z) noexcept;
+
 enum class ClimateUploadFormat { unknown, rgba8 };
 
 struct ClimateUploadObservation {

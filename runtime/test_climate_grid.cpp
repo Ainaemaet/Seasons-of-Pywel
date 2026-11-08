@@ -1,6 +1,7 @@
 #include "climate_grid.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <iostream>
@@ -53,6 +54,50 @@ void check_fixture(const Bytes& dds)
         altered[offset] ^= 1;
         require(!pywel::decode_climate_grid(altered), "malformed header accepted");
     }
+}
+
+void check_day_high()
+{
+    std::vector<std::uint32_t> grid(pywel::climate_texels);
+    const auto set = [&](std::size_t x, std::size_t z, std::uint32_t value) {
+        grid[z * pywel::climate_side + x] = (value << 24) | 0xffffffu;
+    };
+    set(255, 255, 32);
+    set(256, 255, 48);
+    set(257, 255, 80);
+    set(255, 256, 16);
+    set(256, 256, 96);
+    set(257, 256, 144);
+    set(255, 257, 112);
+    set(256, 257, 128);
+    set(257, 257, 160);
+    set(254, 256, 40);
+
+    struct Case { float x, z, expected_byte; };
+    constexpr Case cases[]{
+        {20.0f, 20.0f, 68.0f},
+        {60.0f, 20.0f, 95.0f},
+        {20.0f, 60.0f, 88.0f},
+        {60.0f, 60.0f, 115.0f},
+        {40.0f, 40.0f, 96.0f},
+        {-80.0f, 40.0f, 28.0f},
+    };
+    for (const auto& test : cases) {
+        const auto high = pywel::sample_climate_day_high(grid, test.x, test.z);
+        const float expected = test.expected_byte * (100.0f / 255.0f) - 50.0f;
+        require(high && std::abs(*high - expected) < 0.0001f, "wrong interpolated daily high");
+    }
+    require(!pywel::sample_climate_day_high({}, 0, 0), "absent grid accepted");
+    require(!pywel::sample_climate_day_high(std::span(grid).first(grid.size() - 1), 0, 0),
+            "partial grid accepted");
+    require(!pywel::sample_climate_day_high(grid, 20400, 0), "positive edge accepted");
+    require(!pywel::sample_climate_day_high(grid, 0, -20400), "negative edge accepted");
+    require(!pywel::sample_climate_day_high(grid, -20400, 0), "out of bounds X accepted");
+    require(!pywel::sample_climate_day_high(grid, 0, 20400), "out of bounds Z accepted");
+    require(!pywel::sample_climate_day_high(grid, std::numeric_limits<float>::infinity(), 0),
+            "infinite X accepted");
+    require(!pywel::sample_climate_day_high(grid, 0, std::numeric_limits<float>::quiet_NaN()),
+            "NaN Z accepted");
 }
 
 void check_transfer(const Bytes& baseline, const Bytes& winter)
@@ -131,8 +176,15 @@ try {
     check_fixture(baseline);
     check_fixture(winter);
     check_transfer(baseline, winter);
+    check_day_high();
+
+    const auto control_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(baseline), -10141, -4437);
+    const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
+    require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload and 10 upload or candidate refusals\n";
+                 "the paired climate payload, 10 upload or candidate refusals and 14 sampler cases\n"
+              << "Nas River daily high in the supplied fixtures: "
+              << *control_high << " / " << *winter_high << " C\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

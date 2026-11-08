@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace pywel {
@@ -39,6 +40,35 @@ bool admitted_header(std::span<const std::uint8_t> dds)
         && little_endian_word(dds.data() + 112) == 0u;
 }
 
+struct SampleAxis {
+    std::size_t center;
+    std::size_t neighbor;
+    float toward_center;
+};
+
+std::optional<SampleAxis> sample_axis(float position) noexcept
+{
+    constexpr float spacing = 80.0f;
+    constexpr int midpoint = static_cast<int>(climate_side / 2);
+    const float quotient = position / spacing;
+    if (!(quotient > -midpoint && quotient < midpoint)) {
+        return std::nullopt;
+    }
+
+    const int center = midpoint + static_cast<int>(quotient < 0.0f ? quotient - 1.0f : quotient);
+    if (center < 1 || center >= static_cast<int>(climate_side) - 1) {
+        return std::nullopt;
+    }
+
+    const float left = std::abs(static_cast<float>(center - midpoint - 1) * spacing
+                                + spacing * 0.5f - position);
+    const float right = std::abs(static_cast<float>(center - midpoint + 1) * spacing
+                                 + spacing * 0.5f - position);
+    const int neighbor = left <= right ? center - 1 : center + 1;
+    return SampleAxis{static_cast<std::size_t>(center), static_cast<std::size_t>(neighbor),
+                      std::min(left, right) / spacing};
+}
+
 }  // namespace
 
 std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const std::uint8_t> dds)
@@ -57,6 +87,34 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
         }
     }
     return grid;
+}
+
+std::optional<float> sample_climate_day_high(
+    std::span<const std::uint32_t> words, float world_x, float world_z) noexcept
+{
+    if (words.size() != climate_texels) {
+        return std::nullopt;
+    }
+
+    const auto x = sample_axis(world_x);
+    const auto z = sample_axis(world_z);
+    if (!x || !z) {
+        return std::nullopt;
+    }
+
+    const auto temperature_byte = [&](std::size_t column, std::size_t row) {
+        return static_cast<float>(words[row * climate_side + column] >> 24) / 255.0f;
+    };
+    const auto interpolate = [](float from, float to, float weight) {
+        return from + (to - from) * weight;
+    };
+    const auto row_temperature = [&](std::size_t row) {
+        return interpolate(temperature_byte(x->neighbor, row), temperature_byte(x->center, row),
+                           x->toward_center);
+    };
+    const float normalized = interpolate(row_temperature(z->neighbor), row_temperature(z->center),
+                                         z->toward_center);
+    return std::clamp((normalized * 2.0f - 1.0f) * 50.0f, -50.0f, 50.0f);
 }
 
 std::optional<ClimateTransfer> prepare_climate_transfer(

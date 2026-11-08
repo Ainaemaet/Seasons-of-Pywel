@@ -14,16 +14,17 @@ hashes and fixture evidence are in the project transition receipt.
   map's own storage. The loop at `0xde27847` reverses rows and reads file bytes
   0, 1, 2 and 3 into bits 24–31, 16–23, 8–15 and 0–7. The resulting word is
   stored at the vertically mirrored position. The CPU grid component implements
-  this transform for the admitted square file layout.
+  this transform for the admitted square file layout. The writer frees the
+  previous grid at object offset 0x18 before replacing it. A resident update
+  needs a qualified phase that protects readers for that entire operation.
 - Two distinct callers pass the same path to `0xc12fe0` through a named
   resource-reference route. This establishes a separate resource request from
   the CPU DDS conversion. GPU resource dimensions, upload ownership and when
   those references become resident still require qualification.
 - The predecessor described the first file byte as B and mapped the high
   byte of the packed CPU word to the daily high. The actual native header
-  names the first byte red. This pass confirms its packing and position in
-  the current CPU object. The sampler's current temperature formula and
-  visual use are open.
+  names the first byte red. The offline sampler below uses that channel.
+  Its connection to visible snow still needs a player comparison.
 
 The offline fixture checks every word in both the original and the locally
 generated winter DDS. Compile with a C++20 compiler and run the fixture with
@@ -52,7 +53,11 @@ payloads. Its padded upload footprint is synthetic. It verifies identity,
 channel ordering and arithmetic without claiming that the game's live
 allocation, copy state or lifetime has been observed. The path-aware
 constructor at `0xc12fe0` calls `0x3650eb0` and returns a texture reference
-with table `0x5ff4828`. A reference alone gives no upload-completion evidence.
+with table `0x5ff4828`. That constructor keeps the normalized path at offset
+0x28 and initializes offset 0x30 to null. The caller at `0x3acb4fb` creates
+the reference in guarded static storage at `0x74f8f00`. The caller at
+`0x10f2d8d3` constructs an embedded reference at owner offset 0x40. Both
+are request identities. The later resolver and upload completion remain open.
 
 - [D3D12 subresource footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint)
 - [D3D12 row size and row pitch](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
@@ -72,3 +77,17 @@ copied by the CPU map reader. The sampler reads the high byte of each
 packed word, divides by 255 and scales the interpolated result to the
 -50 to +50 range. This confirms the current CPU temperature input. The
 rendered-snow response still needs the control/winter comparison.
+
+The offline C++ sampler uses the default 80-unit map. The native sampler
+chooses one adjacent cell per axis by comparing distances to its two
+neighbors. It interpolates four normalized high bytes, along X first and
+then along Z. The independent implementation rejects nonfinite inputs,
+incomplete grids and positions that would cross the native one-cell
+border. Its return value represents the climate-map input before any
+in-game time, altitude or weather adjustments.
+
+Using the exact Nas River trial DDS files, MSVC and GCC both report about
+25.29 C for the control and -14.71 C for winter at the recorded bank.
+The four contributing DDS texels are columns 128 and 129 in rows 310 and
+311. These are offline values for the requested data. A player comparison
+will establish how the current game uses that data.
