@@ -12,6 +12,7 @@ constexpr std::uint32_t scene_init_return = 0x3df53e4;
 constexpr std::uint64_t scene_vtable = 0x590d1b8;
 constexpr std::uint64_t mesh_vtable = 0x601c330;
 constexpr std::uint64_t pami_ref_vtable = 0x6015150;
+constexpr std::uint64_t pami_parent_vtable = 0x6096520;
 constexpr std::size_t max_components = 64;
 constexpr std::size_t max_path_bytes = 256;
 
@@ -45,13 +46,12 @@ bool is_hda_path(std::string_view path) noexcept
 
 }  // namespace
 
-std::optional<AuthoredWaterIdentity> decode_native_water_source(
+std::optional<ObservedWaterSource> decode_native_water_source(
     const NativeWaterSourceCopy& copy) noexcept
 {
     if (copy.initialization_return_rva != scene_init_return
-        || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - mesh_vtable
-        || (copy.archive_root != WaterArchiveRoot::base && copy.archive_root != WaterArchiveRoot::dlc_01)
-        || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x168)
+        || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - pami_parent_vtable
+        || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x170)
         || !present(copy.mesh_scene_link, 0x10) || !present(copy.path_string, 8)
         || !present(copy.path_text, 1)) {
         return std::nullopt;
@@ -94,7 +94,28 @@ std::optional<AuthoredWaterIdentity> decode_native_water_source(
     if (!is_hda_path(path) || std::ranges::all_of(uuid, [](auto byte) { return byte == 0; })) {
         return std::nullopt;
     }
-    return AuthoredWaterIdentity{*copy.archive_root, path, uuid};
+    return ObservedWaterSource{copy.image_base, {value_at<std::uint64_t>(mesh, 0x168), copy.resource_generation},
+                               path, uuid};
+}
+
+std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
+    const ObservedWaterSource& source, CopiedNativeBytes parent,
+    const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored) noexcept
+{
+    if (source.resource != delivered.resource || source.resource.header == 0 || source.resource.generation == 0
+        || (authored.root != WaterArchiveRoot::base && authored.root != WaterArchiveRoot::dlc_01)
+        || delivered.selected_root != authored.root || source.pami_path != authored.pami_path
+        || delivered.pami_path != authored.pami_path
+        || delivered.decoded_sha256 != authored.decoded_sha256
+        || std::ranges::all_of(authored.decoded_sha256, [](auto byte) { return byte == 0; })
+        || !present(parent, 0x59) || source.resource.header < 0x28
+        || parent.address != source.resource.header - 0x28
+        || source.image_base == 0 || source.image_base > std::numeric_limits<std::uint64_t>::max() - pami_parent_vtable
+        || value_at<std::uint64_t>(parent.bytes, 0) != source.image_base + pami_parent_vtable
+        || parent.bytes[0x3d] != 0 || parent.bytes[0x58] < 5) {
+        return std::nullopt;
+    }
+    return AuthoredWaterIdentity{authored.root, source.pami_path, source.scene_uuid};
 }
 
 }  // namespace pywel

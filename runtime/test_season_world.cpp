@@ -44,12 +44,14 @@ void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, const T& value)
 struct WaterSourceFixture {
     std::array<std::uint8_t, 0x21c> scene{};
     std::array<std::uint8_t, 16> list{};
-    std::array<std::uint8_t, 0x168> mesh{};
+    std::array<std::uint8_t, 0x170> mesh{};
+    std::array<std::uint8_t, 0x59> parent{};
     std::array<std::uint8_t, 16> weak{};
     std::array<std::uint8_t, 8> string_data{};
     std::array<std::uint8_t, 64> path{};
+    const std::uint64_t parent_address = 0x180000;
     NativeWaterSourceCopy copy{
-        0x140000000, 0x3df53e4, WaterArchiveRoot::base,
+        0x140000000, 0x3df53e4, 21,
         {0x110000, scene}, {0x120000, list}, {0x130000, mesh},
         {0x140000, weak}, {0x150000, string_data}, {0x160000, path}
     };
@@ -66,6 +68,9 @@ struct WaterSourceFixture {
         put(mesh, 0x60, copy.mesh_scene_link.address);
         put(mesh, 0x138, copy.image_base + 0x6015150);
         put(mesh, 0x160, copy.path_string.address);
+        put(mesh, 0x168, parent_address + 0x28);
+        put(parent, 0, copy.image_base + 0x6096520);
+        parent[0x58] = 5;
         put(weak, 8, copy.scene.address + 0x28);
         put(string_data, 0, copy.path_text.address);
         require(authored.pami_path.size() < path.size(), "fixture path is too long");
@@ -77,13 +82,6 @@ struct WaterSourceFixture {
         auto wrong = copy;
         wrong.initialization_return_rva = 0x3defd8b;
         require(!decode_native_water_source(wrong), "removal consumer masqueraded as initialization");
-        wrong = copy;
-        wrong.archive_root.reset();
-        require(!decode_native_water_source(wrong), "inferred the root from a path");
-        wrong = copy;
-        wrong.archive_root = WaterArchiveRoot::dlc_01;
-        const auto dlc = decode_native_water_source(wrong);
-        require(dlc && dlc->root == WaterArchiveRoot::dlc_01, "lost resolved archive provenance");
         wrong = copy;
         wrong.scene.bytes = wrong.scene.bytes.first(0x21b);
         require(!decode_native_water_source(wrong), "accepted a truncated Scene");
@@ -112,6 +110,83 @@ struct WaterSourceFixture {
     }
 };
 
+PamiDigest digest(std::string_view hex)
+{
+    require(hex.size() == 64, "invalid fixture digest");
+    const auto nibble = [](char ch) { return ch <= '9' ? ch - '0' : ch - 'a' + 10; };
+    PamiDigest bytes{};
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::uint8_t>(nibble(hex[i * 2]) * 16 + nibble(hex[i * 2 + 1]));
+    }
+    return bytes;
+}
+
+AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, WaterSourceFixture& fixture)
+{
+    const auto source = decode_native_water_source(fixture.copy);
+    require(source.has_value(), "missing copied source identity");
+    const CopiedNativeBytes parent{fixture.parent_address, fixture.parent};
+    const AuthoredWaterAsset river{nas.root, nas.pami_path,
+        digest("39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3")};
+    const DeliveredWaterAsset delivery{source->resource, nas.root, nas.pami_path, river.decoded_sha256};
+    const auto joined = qualify_native_water_origin(*source, parent, delivery, river);
+    require(joined == nas,
+            "qualified payload did not match the authored water identity");
+
+    auto changed = delivery;
+    changed.selected_root.reset();
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted matching bytes without an observed physical package");
+    changed = delivery;
+    changed.resource.generation--;
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted a prior lifetime of the same resource address");
+    changed = delivery;
+    changed.resource.header++;
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted a different resource's delivery");
+    changed = delivery;
+    changed.pami_path = "leveldata/hda/hda_77b21e715f6d007020.pami";
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted a delivery for a different path");
+    fixture.parent[0x58] = 4;
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted delivery before native resource readiness");
+    fixture.parent[0x58] = 5;
+    fixture.parent[0x3d] = 1;
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted delivery for a retired resource");
+    fixture.parent[0x3d] = 0;
+    put(fixture.mesh, 0x168, std::uint64_t{0});
+    const auto pending = decode_native_water_source(fixture.copy);
+    require(pending && !qualify_native_water_origin(*pending, parent, delivery, river),
+            "early Scene observation should exist without claiming provenance");
+    put(fixture.mesh, 0x168, fixture.parent_address + 0x28);
+
+    auto sea = nas;
+    sea.pami_path = "leveldata/hda/hda_77b21e715f6d007020.pami";
+    WaterSourceFixture sea_fixture(sea);
+    const auto sea_source = decode_native_water_source(sea_fixture.copy);
+    require(sea_source.has_value(), "missing copied sea source");
+    const CopiedNativeBytes sea_parent{sea_fixture.parent_address, sea_fixture.parent};
+    const AuthoredWaterAsset base_asset{WaterArchiveRoot::base, sea.pami_path,
+        digest("8f9be8ad2db44f28069cadc86363a3d2bf5c6727222a6391a335773365db6a3e")};
+    const AuthoredWaterAsset dlc_asset{WaterArchiveRoot::dlc_01, sea.pami_path,
+        digest("afa079afb22b0100e3a4023011a552b638a65d1ba66c300f6bef7eadbc1169bc")};
+    const DeliveredWaterAsset dlc_delivery{sea_source->resource, WaterArchiveRoot::dlc_01,
+                                          sea.pami_path, dlc_asset.decoded_sha256};
+    require(!qualify_native_water_origin(*sea_source, sea_parent, dlc_delivery, base_asset),
+            "shared path admitted the wrong native archive");
+    sea.root = WaterArchiveRoot::dlc_01;
+    require(qualify_native_water_origin(*sea_source, sea_parent, dlc_delivery, dlc_asset) == sea,
+            "matching DLC bytes were refused");
+    changed = dlc_delivery;
+    changed.decoded_sha256 = base_asset.decoded_sha256;
+    require(!qualify_native_water_origin(*sea_source, sea_parent, changed, dlc_asset),
+            "accepted a DLC delivery containing the base version of the same path");
+    return *joined;
+}
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -124,11 +199,13 @@ void verify(std::span<const std::uint32_t> climate)
     };
     WaterSourceFixture source_fixture(nas);
     const auto decoded_source = decode_native_water_source(source_fixture.copy);
-    require(decoded_source && *decoded_source == nas, "failed to decode the known Nas River identity");
+    require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
+            && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");
     source_fixture.verify_refusals();
+    const auto rooted = verify_pami_delivery(nas, source_fixture);
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,
                                  RegionClimate::temperate, -1.0f, -8.0f, 6.0f, std::nullopt,
-                                 WaterSourceBinding{nas, *decoded_source, identity}};
+                                 WaterSourceBinding{nas, rooted, identity}};
     auto sites = std::array{river, river, river, river};
     sites[1].source->authored.scene_uuid[0]++;
     sites[1].source->registered = sites[1].source->authored;
@@ -309,7 +386,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 51 world-plan, water-part and source checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 62 world-plan, water-part and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

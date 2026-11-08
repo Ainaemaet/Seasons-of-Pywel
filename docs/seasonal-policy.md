@@ -154,9 +154,21 @@ The PAMI reference starts at Mesh +0x138 and its path slot is at +0x160.
 The result is a view into the copied path buffer.
 
 The reference loader passes the virtual path to the resource manager
-and retains the returned resource handle. The path alone cannot identify
-the physical archive that supplied its bytes. The decoder requires a
-separately resolved archive root and leaves unknown roots unresolved.
-Initialization establishes a source observation. It does not establish
-live registration, streaming lock ownership or the later lifetime of
-a Scene. Those checks stay with the eventual collector.
+and retains the returned header at Mesh +0x168. Its typed readiness
+method checks the byte at header +0x30. The enclosing typed PAMI
+resource starts 0x28 bytes before that header. The manager call at
+0x3fc2ac0 is a path-keyed resource cache lookup. It can return a
+retained resource and does not identify its physical archive.
+
+A copied source can exist while delivery is pending. Qualification
+requires a ready parent, the same nonzero resource lifetime in both
+observations, an observed physical archive root, and the expected
+SHA-256 of that root's decoded PAMI. The catalog lookup is by root
+and canonical path. Exact base and DLC bytes at the shared sea path
+have different SHA-256 values. The fixture rejects cross-root
+matches, earlier lifetimes at a reused address, and retired parents.
+
+The future collector still has to connect physical delivery to the
+resource lifetime. It also owns native Scene registration, streaming
+guard and retirement checks. The independent decoder reads only
+caller-owned copied bytes.
