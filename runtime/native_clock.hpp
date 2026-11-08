@@ -69,6 +69,7 @@ public:
     // Observe a current phase in native order, not a queued snapshot. A field
     // leaving terminal phase needs a new selection before another admission.
     void observe_phase(const CopiedClientFieldPhase& current) noexcept;
+    bool is_current(const NativeFieldIdentity& field) const noexcept;
 
     // The returned time view borrows the caller-owned clock record.
     std::optional<NativeFieldCapture> capture(

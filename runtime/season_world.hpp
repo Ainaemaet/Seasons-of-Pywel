@@ -101,6 +101,7 @@ struct SeasonalClimateRequest {
 };
 
 struct SeasonalFieldPlan {
+    NativeFieldIdentity field;
     SeasonWorldPlan world;
     std::optional<SeasonalClimateRequest> climate;
 };
@@ -117,6 +118,38 @@ std::optional<SeasonalFieldPlan> plan_seasonal_field(
 std::optional<ClimateTransfer> prepare_pending_field_climate(
     const SeasonalClimateRequest& requested, const std::optional<SeasonalClimateRequest>& current,
     const OriginalClimateMap& original, const std::optional<SeasonalClimateRequest>& available = {});
+
+struct CopiedSeasonFrame {
+    CopiedClientFieldPhase before;
+    CopiedClientFieldPhase after;
+    std::optional<CopiedClientFieldTime> clock;
+    std::span<const LocatedWaterSite> water;
+    std::span<const WaterContact> contacts;
+    std::span<const std::optional<std::size_t>> upstream_feeds;
+};
+
+// One session consumes the startup parser's settings and ordered copied events.
+// An absent profile result holds planning. The adapter retains the current original
+// map and only reports a successful prepared or published request as available.
+class SeasonSession {
+public:
+    explicit SeasonSession(std::optional<CalendarSettings> settings) noexcept;
+
+    ClientFieldCollector& field_events() noexcept { return fields_; }
+
+    std::optional<SeasonalFieldPlan> plan(
+        const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
+        const OriginalClimateMap& original, ClimateTexelRect area);
+
+    std::optional<ClimateTransfer> prepare_climate(
+        const SeasonalClimateRequest& request, const OriginalClimateMap& original,
+        const std::optional<SeasonalClimateRequest>& available = {}) const;
+
+private:
+    const std::optional<CalendarSettings> settings_;
+    ClientFieldCollector fields_;
+    std::optional<SeasonalClimateRequest> requested_climate_;
+};
 
 struct WaterChangeRequest {
     NativeFieldIdentity field;

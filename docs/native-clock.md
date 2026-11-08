@@ -103,5 +103,9 @@ season can operate on a qualified field without a clock.
 
 The adapter must deliver events in native order and bind later callbacks
 to the token from their original selection. The collector processes
-caller-owned copies offline. Native interception and alternate completion
-qualification remain open.
+caller-owned copies offline. The session owns the collector and parsed
+calendar settings. It plans climate and water from the same qualified frame
+and refuses preparation when the field retires or the request is superseded.
+The bootstrap disk profile includes the two exact terminal stores. The
+fixture replays copied events. Native interception and the event order at
+an installed observer remain unverified.

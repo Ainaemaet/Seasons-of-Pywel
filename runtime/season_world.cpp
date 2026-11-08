@@ -171,7 +171,7 @@ std::optional<SeasonalFieldPlan> plan_seasonal_field(
             snapshot.field.before.identity, original.texture(), area, world->calendar->temperature_shift_c
         };
     }
-    return SeasonalFieldPlan{std::move(*world), climate};
+    return SeasonalFieldPlan{snapshot.field.before.identity, std::move(*world), climate};
 }
 
 std::optional<ClimateTransfer> prepare_pending_field_climate(
@@ -182,6 +182,44 @@ std::optional<ClimateTransfer> prepare_pending_field_climate(
         return std::nullopt;
     }
     return original.prepare_shift(requested.area, requested.shift_c);
+}
+
+SeasonSession::SeasonSession(std::optional<CalendarSettings> settings) noexcept
+    : settings_(settings)
+{
+}
+
+std::optional<SeasonalFieldPlan> SeasonSession::plan(
+    const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
+    const OriginalClimateMap& original, ClimateTexelRect area)
+{
+    if (!settings_) {
+        return std::nullopt;
+    }
+    const auto field = fields_.capture(frame.before, frame.after, frame.clock);
+    if (!field) {
+        return std::nullopt;
+    }
+
+    // Only a qualified observation can replace the request. Old field work
+    // cannot displace it, and cannot prepare after its lifetime is retired.
+    requested_climate_.reset();
+    auto plan = plan_seasonal_field(*settings_,
+        {*field, {}, frame.water, frame.contacts, frame.upstream_feeds}, water_settings, original, area);
+    if (plan) {
+        requested_climate_ = plan->climate;
+    }
+    return plan;
+}
+
+std::optional<ClimateTransfer> SeasonSession::prepare_climate(
+    const SeasonalClimateRequest& request, const OriginalClimateMap& original,
+    const std::optional<SeasonalClimateRequest>& available) const
+{
+    if (!fields_.is_current(request.field)) {
+        return std::nullopt;
+    }
+    return prepare_pending_field_climate(request, requested_climate_, original, available);
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,

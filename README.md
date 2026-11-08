@@ -132,8 +132,9 @@ Ultimate ASI Loader. The installed 9.7.4 loader resolves and calls this
 export. Use the loader's normal deferred setting for this candidate.
 
 `DllMain` stores the module handle. At initialization the ASI checks the
-executable filename and length, then hashes 6,561 on-disk bytes from the pinned PE,
-climate loader, texture and field windows for game build 2.04.08.
+executable filename and length, then hashes 6,576 on-disk bytes from the pinned PE,
+climate loader, texture and field windows for game build 2.04.08. The field
+windows include the ordinary and alternate completion stores.
 
 On a matching host, the bootstrap reads the optional local
 `PywelClimate.calendar` profile using the same parser as the offline checker.
@@ -141,7 +142,8 @@ A missing profile selects the default calendar. Calendar mode waits for a
 confirmed field day. A fixed profile records the requested season. An
 unreadable or malformed profile leaves the request unset. The bounded
 `PywelClimate.bootstrap.log` beside the plugin records the startup result.
-The bootstrap has no native field collector or climate publisher.
+The copied-frame session can use these parser results to plan climate and
+water offline. The ASI startup has no native event subscription or publisher.
 
 From an existing x64 MSVC developer prompt, with the output directory outside
 the game, set the source path and build:

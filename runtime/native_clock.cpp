@@ -78,6 +78,11 @@ void ClientFieldCollector::observe_phase(const CopiedClientFieldPhase& current) 
     }
 }
 
+bool ClientFieldCollector::is_current(const NativeFieldIdentity& field) const noexcept
+{
+    return complete_ && selection_ && selection_->identity == field;
+}
+
 std::optional<NativeFieldCapture> ClientFieldCollector::capture(
     const CopiedClientFieldPhase& before, const CopiedClientFieldPhase& after,
     const std::optional<CopiedClientFieldTime>& clock) const noexcept

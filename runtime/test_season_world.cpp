@@ -1,3 +1,4 @@
+#include "calendar_profile.hpp"
 #include "climate_grid.hpp"
 #include "native_water_source.hpp"
 #include "season_world.hpp"
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -547,17 +549,18 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     require(!OriginalClimateMap::admit(other_texture, baseline, upload),
             "accepted baseline pixels attributed to another texture lifetime");
 
-    ClientFieldCollector collector;
-    const auto selection = collector.observe_selection(0xaaae2f, 0x110000, 4);
-    require(selection && collector.observe_completion(0x8565ed, *selection, 0x17, 0x18),
-            "shared planner fixture did not establish a field lifetime");
+    std::istringstream calendar_input("[pywel-calendar-v1]\nseason=calendar\n");
+    const auto profile = read_calendar_profile(calendar_input);
+    require(profile.settings.has_value(), "calendar profile fixture was refused");
+    SeasonSession session(profile.settings);
+    auto& events = session.field_events();
+    const auto selection = events.observe_selection(0xaaae2f, 0x110000, 4);
+    require(selection.has_value(), "shared planner fixture did not select a field");
     const auto identity = selection->identity;
     const CopiedClientFieldPhase terminal{*selection, 0x18};
     std::array<std::uint8_t, native_field_time_bytes> time{};
     time[0] = 64;
     const CopiedClientFieldTime clock{*selection, 0x22a9bf2, time};
-    const auto field = collector.capture(terminal, terminal, clock);
-    require(field.has_value(), "shared planner fixture could not capture the field");
     const AuthoredWaterIdentity nas{
         WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
         {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
@@ -565,9 +568,11 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     const std::array water{LocatedWaterSite{WaterKind::river, -10141, -4437,
         RegionClimate::temperate, -1, -8, 6, std::nullopt, WaterSourceBinding{nas, nas, identity}}};
     const std::optional<std::size_t> feeds[]{0};
-    SeasonWorldSnapshot snapshot{*field, {}, water, {}, feeds};
-    const CalendarSettings settings;
-    const auto winter = plan_seasonal_field(settings, snapshot, {}, *original, area);
+    CopiedSeasonFrame frame{terminal, terminal, clock, water, {}, feeds};
+    require(!session.plan(frame, {}, *original, area), "planner ran before ordinary field completion");
+    require(events.observe_completion(0x8565ed, *selection, 0x17, 0x18),
+            "ordinary completion did not admit the selected field");
+    const auto winter = session.plan(frame, {}, *original, area);
     require(winter && winter->climate && winter->world.calendar
             && winter->world.calendar->temperature_shift_c == winter->climate->shift_c
             && winter->climate->field == identity && winter->climate->texture == texture
@@ -575,58 +580,99 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
             && winter->world.curtains[0] == CurtainCover::frozen,
             "climate and water did not share the qualified winter reading");
 
-    const auto prepared = prepare_pending_field_climate(*winter->climate, winter->climate, *original);
+    const auto prepared = session.prepare_climate(*winter->climate, *original);
     require(prepared.has_value(), "first climate request did not prepare");
     const auto changed_high = sample_climate_day_high(prepared->cpu_words, -10141, -4437);
     require(changed_high && *changed_high > 1.36f && *changed_high < 1.37f,
             "prepared winter field did not change the climate map");
 
-    // This shifted buffer would produce solid ice if the seasonal shift were applied twice.
-    snapshot.baseline_climate = prepared->cpu_words;
     time[0] = 65;
-    const auto next_field = collector.capture(terminal, terminal, clock);
-    require(next_field.has_value(), "the field was unavailable at the next clock copy");
-    snapshot.field = *next_field;
-    const auto repeated = plan_seasonal_field(settings, snapshot, {}, *original, area);
+    const auto repeated = session.plan(frame, {}, *original, area);
     require(repeated && repeated->climate == winter->climate && repeated->world.calendar
             && repeated->world.calendar->day && repeated->world.calendar->day->number == 5
             && repeated->world.water[0] == WaterTarget{IceCover::thick, 0},
             "a repeated day changed the payload or applied the shift to water twice");
-    require(!prepare_pending_field_climate(*winter->climate, repeated->climate, *original, winter->climate),
+    require(!session.prepare_climate(*winter->climate, *original, winter->climate),
             "an available unchanged payload was prepared again");
-    require(prepare_pending_field_climate(*winter->climate, repeated->climate, *original).has_value(),
+    require(session.prepare_climate(*winter->climate, *original).has_value(),
             "a missing payload could not retry");
 
-    auto summer = settings;
-    summer.fixed_season = Season::summer;
-    const auto newer = plan_seasonal_field(summer, snapshot, {}, *original, area);
+    time[0] = 124;
+    const auto newer = session.plan(frame, {}, *original, area);
     require(newer && newer->climate && newer->climate != winter->climate
+            && newer->world.calendar && newer->world.calendar->season == Season::summer
             && newer->world.water[0] == WaterTarget{IceCover::open, 0}
             && newer->world.curtains[0] == CurtainCover::flowing,
-            "fixed summer did not replace both winter decisions");
-    require(!prepare_pending_field_climate(*winter->climate, newer->climate, *original),
+            "the next summer did not replace both winter decisions");
+    require(!session.prepare_climate(*winter->climate, *original),
             "a superseded climate request prepared its old payload");
-    require(prepare_pending_field_climate(*newer->climate, newer->climate, *original, winter->climate).has_value(),
+    require(session.prepare_climate(*newer->climate, *original, winter->climate).has_value(),
             "a new climate request reused the wrong available payload");
 
     auto changed = *newer->climate;
     changed.field.generation++;
-    require(!prepare_pending_field_climate(*newer->climate, changed, *original),
-            "work from the previous field lifetime survived");
+    require(!session.prepare_climate(changed, *original), "a different field could prepare the request");
     changed = *newer->climate;
     changed.texture.generation++;
     require(!prepare_pending_field_climate(changed, changed, *original),
             "a new texture lifetime reused old original pixels");
-    auto fallback = clock;
-    fallback.write_rva = 0x22a9c07;
-    const auto field_without_clock = collector.capture(terminal, terminal, fallback);
-    require(field_without_clock.has_value(), "fallback time invalidated an otherwise loaded field");
-    snapshot.field = *field_without_clock;
-    const auto fixed_ice = plan_seasonal_field(settings, snapshot, {IceCover::open, 0}, *original, area);
-    require(fixed_ice && !fixed_ice->climate && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
+
+    frame.clock->write_rva = 0x22a9c07;
+    const auto fixed_ice = session.plan(frame, {IceCover::open, 0}, *original, area);
+    require(fixed_ice && fixed_ice->field == identity && !fixed_ice->climate
+            && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
             "unavailable calendar blocked an independent fixed water request");
-    require(!prepare_pending_field_climate(*newer->climate, fixed_ice->climate, *original),
+    require(!session.prepare_climate(*newer->climate, *original),
             "work survived the loss of the current climate request");
+
+    frame.clock = clock;
+    const auto resumed = session.plan(frame, {}, *original, area);
+    require(resumed && resumed->climate == newer->climate, "qualified clock could not restore the request");
+    events.observe_clear(0x98308df, *selection);
+    require(!session.prepare_climate(*newer->climate, *original),
+            "cleared field could prepare without a new frame");
+    const auto next = events.observe_selection(0xaaae2f, selection->owner, identity.index);
+    require(next && next->identity != identity && !events.observe_completion(0x8565ed, *selection, 0x17, 0x18)
+            && events.observe_completion(0x8565ed, *next, 0x17, 0x18),
+            "reused index was not bound to fresh completion");
+    const CopiedClientFieldPhase next_terminal{*next, 0x18};
+    auto next_water = water;
+    next_water.front().source->registered_field = next->identity;
+    const CopiedSeasonFrame next_frame{next_terminal, next_terminal, CopiedClientFieldTime{*next, 0x22a9bf2, time},
+                                      next_water, {}, feeds};
+    const auto reloaded = session.plan(next_frame, {}, *original, area);
+    require(reloaded && reloaded->climate && reloaded->climate->field == next->identity
+            && reloaded->world.water[0] == WaterTarget{IceCover::open, 0},
+            "reused field did not produce its own climate and water plan");
+    require(!session.plan(frame, {}, *original, area) && !session.prepare_climate(*newer->climate, *original)
+            && session.prepare_climate(*reloaded->climate, *original).has_value(),
+            "retired frame displaced the new field's work");
+
+    std::istringstream fixed_input("[pywel-calendar-v1]\nseason=winter\n");
+    std::istringstream malformed_input("[pywel-calendar-v1]\nseason=invalid\n");
+    const auto fixed = read_calendar_profile(fixed_input);
+    const auto malformed = read_calendar_profile(malformed_input);
+    require(fixed.settings && !malformed.settings, "profile replay fixtures had unexpected parser results");
+    for (const auto* parsed : {&fixed, &malformed}) {
+        SeasonSession restarted(parsed->settings);
+        auto& fresh_events = restarted.field_events();
+        const auto fresh = fresh_events.observe_selection(0xaaae2f, selection->owner, 5);
+        require(fresh && fresh_events.observe_completion(0x8565ed, *fresh, 0x17, 0x18),
+                "startup profile replay did not establish a field");
+        const CopiedClientFieldPhase phase{*fresh, 0x18};
+        auto fresh_water = water;
+        fresh_water.front().source->registered_field = fresh->identity;
+        const CopiedSeasonFrame no_time{phase, phase, std::nullopt, fresh_water, {}, feeds};
+        const auto result = restarted.plan(no_time, {IceCover::thick, 0}, *original, area);
+        if (parsed->settings) {
+            require(result && result->climate && result->world.calendar
+                    && result->world.calendar->season == Season::winter && !result->world.calendar->day
+                    && result->world.water[0] == WaterTarget{IceCover::thick, 0},
+                    "fixed startup season did not work without a registered day");
+        } else {
+            require(!result, "refused profile allowed planning even with a completed field");
+        }
+    }
 }
 
 void verify(std::span<const std::uint32_t> climate)
