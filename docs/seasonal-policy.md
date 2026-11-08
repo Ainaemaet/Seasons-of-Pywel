@@ -72,3 +72,24 @@ A Water label establishes an authored surface category. The river identity
 at the recorded Nas River mark has separate placement evidence. Waterfall
 sources, ocean connectivity and runtime body placement each need their own
 evidence.
+
+## Evaluating a world snapshot
+
+The world evaluator connects the native-clock decoder, calendar, base climate
+sampler, regional temperature and connected Auto ice rules. It takes copied
+data from one loaded field. A day-driven profile needs qualified clock ticks.
+Fixed seasons can proceed without ticks when the field and climate are ready.
+The adapter must establish field readiness independently of the native
+formatter's fallback clock.
+
+Each curtain request follows the desired cover of its qualified upstream
+feed. Thick and Solid freeze the curtain. Open and Thin leave it flowing.
+A river feeding the sea can therefore request a frozen curtain while the sea
+remains open. Unknown feed identity or an unavailable upstream result yields
+no curtain request. Out-of-range body links refuse the snapshot.
+
+The offline fixture uses the exact native climate at the recorded Nas River
+mark. It supplies synthetic contacts, weather, feed links and clock ticks to
+verify the combined decision path. This is an Auto ice request calculation.
+The game integration must still qualify actual field snapshots, upstream
+ownership, and the publication of paired visual and physical changes.
