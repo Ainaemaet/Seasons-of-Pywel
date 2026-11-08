@@ -2,7 +2,10 @@
 
 #include "calendar.hpp"
 
+#include <cstddef>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace pywel {
 
@@ -27,5 +30,21 @@ enum class IceCover { open, thin, thick, solid };
 std::optional<IceCover> choose_auto_ice(
     Season season, WaterKind kind, std::optional<float> high_c,
     std::optional<float> depth_m = std::nullopt) noexcept;
+
+struct WaterSite {
+    WaterKind kind;
+    std::optional<float> high_c;
+    std::optional<float> depth_m;
+};
+
+struct WaterContact {
+    std::size_t first;
+    std::size_t second;
+};
+
+// Contacts are supplied by a qualified spatial join in one world. A bad index
+// rejects the snapshot. A missing site result preserves its committed state.
+std::optional<std::vector<std::optional<IceCover>>> choose_connected_auto_ice(
+    Season season, std::span<const WaterSite> sites, std::span<const WaterContact> contacts);
 
 }  // namespace pywel

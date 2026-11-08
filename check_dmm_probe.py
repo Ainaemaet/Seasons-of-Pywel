@@ -75,7 +75,7 @@ def verify_served_bytes(data: bytes, expected: bytes) -> None:
             pack_into('<4I', header, 32, 0, 0, 0, 0)
             decoded_data = decompress(data[HEADER_BYTES:], uncompressed_size=PIXEL_BYTES)
             if bytes(header) + decoded_data == expected:
-                raise ValueError('DMM repacked the expected pixels as inner LZ4. The loose-file decoder still needs qualification.')
+                raise ValueError('DMM repacked the expected pixels as inner LZ4. Mounted delivery to both readers remains unverified.')
     raise ValueError('The mounted bytes differ from the probe DDS.')
 
 

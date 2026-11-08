@@ -111,6 +111,53 @@ void check_auto_ice()
             "infinite high classified");
 }
 
+void check_connected_ice()
+{
+    using pywel::WaterContact;
+    using pywel::WaterSite;
+    using pywel::choose_connected_auto_ice;
+
+    const WaterSite sites[]{
+        {WaterKind::lake_or_pond, -19.0f, std::nullopt},
+        {WaterKind::lake_or_pond, 3.0f, 0.5f},
+        {WaterKind::river, -18.0f, std::nullopt},
+        {WaterKind::river, -10.0f, std::nullopt},
+        {WaterKind::river, -2.0f, std::nullopt},
+        {WaterKind::river, 6.01f, std::nullopt},
+        {WaterKind::sea, -40.0f, std::nullopt},
+        {WaterKind::swamp, -16.0f, std::nullopt},
+        {WaterKind::swamp, -7.99f, std::nullopt},
+        {WaterKind::lake_or_pond, std::nullopt, std::nullopt},
+        {WaterKind::lake_or_pond, 5.0f, std::nullopt},
+        {WaterKind::unknown, -30.0f, std::nullopt},
+    };
+    const WaterContact contacts[]{
+        {0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {4, 6},
+        {7, 8}, {1, 9}, {9, 10}, {10, 10}, {3, 2}, {2, 11},
+    };
+    const auto winter = choose_connected_auto_ice(Season::winter, sites, contacts);
+    const std::vector<std::optional<IceCover>> expected{
+        IceCover::thick, IceCover::thick, IceCover::thin, IceCover::thin, IceCover::thin,
+        IceCover::open, IceCover::open, IceCover::thick, IceCover::thin,
+        std::nullopt, IceCover::open, std::nullopt,
+    };
+    require(winter == expected, "connected winter bodies used the wrong climate group");
+
+    const WaterContact reordered[]{
+        {9, 10}, {1, 9}, {2, 11}, {10, 10}, {4, 5}, {1, 2}, {8, 7},
+        {6, 4}, {4, 3}, {2, 3}, {3, 2}, {1, 0},
+    };
+    require(choose_connected_auto_ice(Season::winter, sites, reordered) == winter,
+            "contact ordering or duplicates changed ice cover");
+    const auto spring = choose_connected_auto_ice(Season::spring, sites, contacts);
+    require(spring && (*spring)[2] == IceCover::open && (*spring)[11] == std::nullopt,
+            "spring should thaw known bodies and leave unknown ones alone");
+    const WaterContact invalid[]{{0, std::size(sites)}};
+    require(!choose_connected_auto_ice(Season::winter, sites, invalid), "bad contact accepted");
+    const auto empty = choose_connected_auto_ice(Season::winter, {}, {});
+    require(empty && empty->empty(), "empty world snapshot rejected");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -121,7 +168,8 @@ try {
     }
     check_regional_high(sample_bank(argv[1]));
     check_auto_ice();
-    std::cout << "Verified 12 regional climate outcomes and 41 Auto ice cases\n";
+    check_connected_ice();
+    std::cout << "Verified 12 regional climate outcomes, 41 Auto ice cases and 5 connected-world cases\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

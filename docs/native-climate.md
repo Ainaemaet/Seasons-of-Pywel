@@ -108,3 +108,27 @@ Using the exact Nas River trial DDS files, MSVC and GCC both report about
 The four contributing DDS texels are columns 128 and 129 in rows 310 and
 311. These are offline values for the requested data. A player comparison
 will establish how the current game uses that data.
+
+### Single-level DDS compression
+
+The CPU reader passes the loaded buffer and byte at RVA 0x70dbebe to
+0x28ce900. Its target at 0xde24b90 checks that byte and the DDS stored length
+at file offset 32. With both nonzero, a single-level RGBA DDS follows the
+fallback descriptor branch at 0xde24c5f. The native package reader sets the
+flag when it selects the Package worker. With the flag or stored length
+zero, the CPU path transfers the buffer as-is. That makes an exact raw
+payload independent of this flag on the CPU route.
+
+The graphics DDS header parser at 0x3b8dd00 uses the same flag. It copies
+the header and clears the compression fields in its descriptor when the
+flag is off. For the single-level format, the fallback at 0x3b8e49a supplies
+the header length and the two recorded size fields. The texture data worker
+at 0x3a4bc10 dispatches to the same decompression routine as the CPU reader
+at 0x1589380. In the one-block branch that routine passes the compressed
+and decoded lengths to 0x1467f80.
+
+The paths establish native support for the exact representation used by the
+admitted base archive. They leave open how a particular DMM manifest entry
+is delivered to each reader, including which descriptor and sizes reach the
+graphics worker. The mounted preflight continues to accept exact raw bytes
+and identifies matching repacks separately.

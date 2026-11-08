@@ -56,8 +56,8 @@ current game clock and runtime integration remain open.
 ## Local startup probes
 
 A single local texture package can test whether the existing mod manager
-serves the climate asset to both native startup readers. This is a candidate
-for an early player test while work on live updates continues. The package
+serves the climate asset to both native startup readers. This comparison
+belongs in the player handoff for the integrated candidate. The package
 contains the base group-qualified path `0002/texture/climate_texture_1.dds`.
 A same-basename terrain asset in group 0015 is a separate target.
 
@@ -99,10 +99,10 @@ and compares the staged DDS with the ZIP payload. If DMM serves the
 imported folder directly, pass that exact folder with `--source-root`.
 
 If DMM repacks the DDS as inner LZ4 with matching decoded pixels, the verifier
-reports that case separately. The first test requires exact raw bytes because
-the loose-file decode path for this repacked texture is still unqualified.
-The manifest check establishes staged file identity. Runtime selection and
-rendering are separate player observations.
+reports that case separately. The game has conditional compression handling
+for both readers. The preflight still requires exact raw bytes until the
+mounted runtime delivery is qualified. The manifest check establishes staged
+file identity. Runtime selection and rendering are separate observations.
 
 ### Nas River test site
 

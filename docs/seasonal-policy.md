@@ -25,8 +25,16 @@ come from the recorded freshwater behavior.
 The thresholds are inclusive and apply in either warming or cooling.
 Freshwater variants are selected in Winter. Sea remains open under this
 policy. Missing temperature or water identity leaves an existing committed
-state alone. Rendering, waterfall source identity, linked bodies,
-collision and climate-dependent sea ice need their own integration.
+state alone in winter. Rendering, waterfall source identity, collision and
+climate-dependent sea ice need their own integration.
+
+When the caller has verified contacts between positioned bodies in the same
+world, connected freshwater sites share the mean of their centre samples.
+Ponds join across any temperature difference. Each river or swamp contact
+joins only if both highs are known and within 8°C. A chain of valid contacts
+forms one group. Depth still selects the threshold at each site. A missing
+winter sample cannot join groups, and sea never joins inland groups.
+Sector-level fallback and the native geometry join remain separate.
 
 The CPU fixture reads the exact local Nas River control DDS. A fixed Winter
 shift and the documented Hernand adjustment give about 0.29°C at the
