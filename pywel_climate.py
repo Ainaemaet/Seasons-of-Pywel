@@ -3,9 +3,10 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+from math import isfinite
 import os
 from pathlib import Path
-from struct import pack_into, unpack_from
+from struct import pack, pack_into, unpack, unpack_from
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -56,6 +57,28 @@ def read_native_climate(game: Path) -> bytes:
     return climate
 
 
+def world_probe_rectangle(x: float, z: float) -> tuple[int, int, int, int]:
+    """Center a nine-texel square using the admitted native CPU sampler."""
+    scale = 80.0
+    radius = 4
+
+    def float32(value: float) -> float:
+        return unpack('<f', pack('<f', value))[0]
+
+    def index(value: float) -> int:
+        if not isfinite(value) or abs(value) > SIDE * scale / 2:
+            raise ValueError('World coordinate is outside the qualified climate grid.')
+        quotient = float32(float32(value) / scale)
+        if quotient < 0:
+            quotient = float32(quotient - 1.0)
+        return SIDE // 2 + int(quotient)
+
+    column, row = index(x), SIDE - 1 - index(z)
+    if not (radius <= column < SIDE - radius and radius <= row < SIDE - radius):
+        raise ValueError('The nine-texel probe would extend outside the climate grid.')
+    return column - radius, row - radius, column + radius + 1, row + radius + 1
+
+
 def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int) -> tuple[bytes, int]:
     """Lower the high-temperature byte in a half-open rectangle of native texels."""
     if (len(climate) != HEADER_BYTES + PIXEL_BYTES or climate[:4] != b'DDS '
@@ -70,7 +93,7 @@ def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int
     if not 0 <= cooling <= 100:
         raise ValueError('Cooling must be an integer between 0 and 100 degrees.')
 
-    # Prior sampler research maps texel byte 0 onto -50..+50 degrees.
+    # The qualified CPU sampler maps texel byte 0 onto -50..+50 degrees.
     # Historical notes called it B, but this DDS header calls it red.
     decrease = (cooling * 255 + 50) // 100
     winter = bytearray(climate)
@@ -114,7 +137,10 @@ def main() -> None:
     parser.add_argument('game', type=Path, help='Crimson Desert installation directory')
     parser.add_argument('output', type=Path, help='A new .dds or probe .zip outside the game directory')
     parser.add_argument('--dmm-probe', action='store_true', help='Stage a local single-DDS startup probe ZIP')
-    parser.add_argument('--rect', type=int, nargs=4, required=True, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
+    area = parser.add_mutually_exclusive_group(required=True)
+    area.add_argument('--rect', type=int, nargs=4, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
+    area.add_argument('--world-xz', type=float, nargs=2, metavar=('X', 'Z'),
+                      help='Center a nine-texel square at a recorded game position')
     parser.add_argument('--cooling', type=int, required=True, help='Degrees to subtract from the native daytime high (0–100)')
     args = parser.parse_args()
     try:
@@ -124,13 +150,14 @@ def main() -> None:
         if output.suffix.lower() != suffix or output.resolve().is_relative_to(game):
             raise ValueError(f'Choose a new {suffix} output outside the game directory.')
         climate = read_native_climate(game)
-        winter, changed = cool_rectangle(climate, tuple(args.rect), args.cooling)
+        rect = tuple(args.rect) if args.rect is not None else world_probe_rectangle(*args.world_xz)
+        winter, changed = cool_rectangle(climate, rect, args.cooling)
         artifact = dmm_probe_zip(winter) if args.dmm_probe else winter
         write_new_file(output, artifact)
     except (OSError, ValueError, LZ4BlockError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     result = {'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
-              'winter_sha256': digest(winter), 'changed_texels': changed}
+              'winter_sha256': digest(winter), 'changed_texels': changed, 'rect': rect}
     if args.dmm_probe:
         result.update(package_entry=DMM_PROBE_ENTRY, package_sha256=digest(artifact))
     print(json.dumps(result))

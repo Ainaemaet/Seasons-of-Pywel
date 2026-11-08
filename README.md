@@ -96,3 +96,24 @@ reports that case separately. The first test requires exact raw bytes because
 the loose-file decode path for this repacked texture is still unqualified.
 The manifest check establishes staged file identity. Runtime selection and
 rendering are separate player observations.
+
+### Nas River test site
+
+The recorded riverbank mark at world X/Z `(-10141, -4437)` projects to DDS
+texel `(129, 311)` using the current native sampler and its default 80-unit
+scale. The generated trial cools the 9 × 9 area around that texel by 40
+degrees, leaving the native header and the other three channels intact.
+The encoded daily high in the patch is about -17 to -14 °C. This crosses
+the native default snow-cover start (-5 °C) while staying above its
+deep-snow threshold (-20 °C). Visible cover and in-game temperature remain
+player observations.
+
+```powershell
+python -B pywel_climate.py 'H:\SteamLibrary\steamapps\common\Crimson Desert' '.\Pywel Climate Nas River Winter.zip' --dmm-probe --world-xz -10141 -4437 --cooling 40
+```
+
+Use the control and winter packages one at a time with the legacy Seasons
+ASI disabled for the trial. Verify the exact staged DDS after each mount,
+before launching. For gameplay comparison use the same save and bank, and
+compare the scene at the same in-game time. Record ambient cold or any
+available temperature reading separately from the ground appearance.

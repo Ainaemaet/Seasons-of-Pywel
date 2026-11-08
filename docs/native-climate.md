@@ -56,3 +56,19 @@ with table `0x5ff4828`. A reference alone gives no upload-completion evidence.
 
 - [D3D12 subresource footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint)
 - [D3D12 row size and row pitch](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
+
+### Native coordinates for the startup probe
+
+The current sampler at `0x28cf380` divides X and Z by the grid spacing.
+For each negative quotient it subtracts one before truncating to an
+integer. It then adds half the map dimension. That negative branch is
+observable at exact negative grid boundaries. The DDS uses the reverse
+of the CPU grid's row order. The result selects the centre region used by
+the sampler, which blends nearby texels. The test patch includes all
+adjacent texels around the mark.
+
+Initializers at `0x241993` and `0x241a93` assign 80.0 to the two defaults
+copied by the CPU map reader. The sampler reads the high byte of each
+packed word, divides by 255 and scales the interpolated result to the
+-50 to +50 range. This confirms the current CPU temperature input. The
+rendered-snow response still needs the control/winter comparison.

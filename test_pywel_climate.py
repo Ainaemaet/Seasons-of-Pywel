@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from pywel_climate import cool_rectangle, dmm_probe_zip, read_native_climate, write_new_file
+from pywel_climate import cool_rectangle, dmm_probe_zip, read_native_climate, world_probe_rectangle, write_new_file
 
 
 def sample(temperature: int = 200) -> bytes:
@@ -57,6 +57,19 @@ class ClimateTests(unittest.TestCase):
             (game / '0002' / '0.pamt').write_bytes(bytes(7530))
             with self.assertRaisesRegex(ValueError, 'Unrecognized climate archive index'):
                 read_native_climate(game)
+
+    def test_world_probe_covers_the_marked_nas_river_bank(self):
+        self.assertEqual(world_probe_rectangle(-10141, -4437), (125, 307, 134, 316))
+
+    def test_world_probe_uses_native_negative_boundary_and_flipped_rows(self):
+        self.assertEqual(world_probe_rectangle(0, 0), (252, 251, 261, 260))
+        self.assertEqual(world_probe_rectangle(-80, -80), (250, 253, 259, 262))
+        self.assertEqual(world_probe_rectangle(80, 80), (253, 250, 262, 259))
+
+    def test_world_probe_rejects_outside_edges_and_nonfinite_values(self):
+        for point in ((20480, 0), (0, -20480), (float('nan'), 0), (0, float('inf'))):
+            with self.subTest(point=point), self.assertRaises(ValueError):
+                world_probe_rectangle(*point)
 
     def test_probe_packages_exact_group_and_bytes(self):
         winter, _ = cool_rectangle(sample(), (32, 44, 98, 56), 22)
