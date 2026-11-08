@@ -1,9 +1,11 @@
+from io import BytesIO
 from pathlib import Path
 from struct import pack_into
 import tempfile
 import unittest
+from zipfile import ZipFile
 
-from pywel_climate import cool_rectangle, read_native_climate, write_new_file
+from pywel_climate import cool_rectangle, dmm_probe_zip, read_native_climate, write_new_file
 
 
 def sample(temperature: int = 200) -> bytes:
@@ -55,6 +57,15 @@ class ClimateTests(unittest.TestCase):
             (game / '0002' / '0.pamt').write_bytes(bytes(7530))
             with self.assertRaisesRegex(ValueError, 'Unrecognized climate archive index'):
                 read_native_climate(game)
+
+    def test_probe_packages_exact_group_and_bytes(self):
+        winter, _ = cool_rectangle(sample(), (32, 44, 98, 56), 22)
+        data = dmm_probe_zip(winter)
+        self.assertEqual(data, dmm_probe_zip(winter))
+        with ZipFile(BytesIO(data)) as archive:
+            name = '0002/texture/climate_texture_1.dds'
+            self.assertEqual(archive.namelist(), [name])
+            self.assertEqual(archive.read(name), winter)
 
     def test_output_is_exclusive(self):
         with tempfile.TemporaryDirectory() as tmp:

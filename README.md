@@ -45,3 +45,32 @@ recovery set.
 The [native CPU climate layout](docs/native-climate.md) has a verified C++20
 decoder. Next, qualify the separate graphics route before wiring the CPU
 and rendered changes into a runtime.
+
+## Local startup probes
+
+A single local texture package can test whether the existing mod manager
+serves the climate asset to both native startup readers. This is a candidate
+for an early player test while work on live updates continues. The package
+contains the base group-qualified path `0002/texture/climate_texture_1.dds`.
+A same-basename terrain asset in group 0015 is a separate target.
+
+Generate outside the game and the mod manager's watched folders.
+
+```powershell
+python -B pywel_climate.py 'H:\SteamLibrary\steamapps\common\Crimson Desert' '.\Pywel Climate Winter - startup probe.zip' --dmm-probe --rect 96 208 160 264 --cooling 22
+```
+
+For the control use cooling 0 and a separate ZIP filename. The control
+contains the exact decoded native bytes. Both ZIPs preserve the one-level
+RGBA texture shape and the native reserved field at byte 124. The ZIPs are
+local test products generated from the installed game.
+
+Before launching, inspect the manager's staged resource manifest and
+served bytes for the exact virtual path, dimensions, layout, and content.
+DMM 4.7.4 contains code paths for DDS repacking and mip processing. A
+verified ZIP alone cannot establish what its mounted runtime will serve.
+The sample rectangle is an offline fixture and needs a verified in-world
+test location. A successful control/winter startup would qualify the
+startup path. Resident live switching remains separate.
+
+- [Definitive Mod Manager changelog](https://www.nexusmods.com/crimsondesert/mods/633?tab=logs)

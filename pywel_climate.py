@@ -1,11 +1,13 @@
 """Build a local winter climate candidate from an admitted Crimson Desert asset."""
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 from struct import pack_into, unpack_from
 from tempfile import NamedTemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from lz4.block import LZ4BlockError, decompress
 
@@ -15,6 +17,7 @@ HEADER_BYTES = 128
 PIXEL_BYTES = SIDE * SIDE * 4
 RGBA_FORMAT = (32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
 ASSET = '0002:texture/climate_texture_1.dds'
+DMM_PROBE_ENTRY = '0002/texture/climate_texture_1.dds'
 INDEX_BYTES = 7530
 INDEX_SHA = 'c0587fa8439b3e8b6dc4f5cf16b305a1557bc790824876a0664ab385523f8a47'
 ENTRY_OFFSET = 1716240
@@ -81,6 +84,20 @@ def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int
     return bytes(winter), changed
 
 
+def dmm_probe_zip(dds: bytes) -> bytes:
+    """Stage a single group-qualified loose DDS for a local startup test."""
+    output = BytesIO()
+    with ZipFile(output, 'w') as archive:
+        entry = ZipInfo(DMM_PROBE_ENTRY)
+        entry.compress_type = ZIP_DEFLATED
+        archive.writestr(entry, dds)
+    data = output.getvalue()
+    with ZipFile(BytesIO(data)) as archive:
+        if archive.namelist() != [DMM_PROBE_ENTRY] or archive.read(DMM_PROBE_ENTRY) != dds:
+            raise ValueError('Could not verify the staged startup probe.')
+    return data
+
+
 def write_new_file(path: Path, data: bytes) -> None:
     handle = NamedTemporaryFile(dir=path.parent, prefix='.pywel-', delete=False)
     temporary = Path(handle.name)
@@ -95,22 +112,28 @@ def write_new_file(path: Path, data: bytes) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path, help='Crimson Desert installation directory')
-    parser.add_argument('output', type=Path, help='A new .dds file outside the game directory')
+    parser.add_argument('output', type=Path, help='A new .dds or probe .zip outside the game directory')
+    parser.add_argument('--dmm-probe', action='store_true', help='Stage a local single-DDS startup probe ZIP')
     parser.add_argument('--rect', type=int, nargs=4, required=True, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
     parser.add_argument('--cooling', type=int, required=True, help='Degrees to subtract from the native daytime high (0–100)')
     args = parser.parse_args()
     try:
         game = args.game.resolve(strict=True)
         output = args.output.parent.resolve(strict=True) / args.output.name
-        if output.suffix.lower() != '.dds' or output.resolve().is_relative_to(game):
-            raise ValueError('Choose a new .dds output outside the game directory.')
+        suffix = '.zip' if args.dmm_probe else '.dds'
+        if output.suffix.lower() != suffix or output.resolve().is_relative_to(game):
+            raise ValueError(f'Choose a new {suffix} output outside the game directory.')
         climate = read_native_climate(game)
         winter, changed = cool_rectangle(climate, tuple(args.rect), args.cooling)
-        write_new_file(output, winter)
+        artifact = dmm_probe_zip(winter) if args.dmm_probe else winter
+        write_new_file(output, artifact)
     except (OSError, ValueError, LZ4BlockError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
-    print(json.dumps({'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
-                      'winter_sha256': digest(winter), 'changed_texels': changed}))
+    result = {'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
+              'winter_sha256': digest(winter), 'changed_texels': changed}
+    if args.dmm_probe:
+        result.update(package_entry=DMM_PROBE_ENTRY, package_sha256=digest(artifact))
+    print(json.dumps(result))
 
 
 if __name__ == '__main__':
