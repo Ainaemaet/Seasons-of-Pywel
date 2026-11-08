@@ -8,6 +8,8 @@ namespace pywel {
 
 enum class Season : std::uint8_t { spring, summer, autumn, winter };
 
+inline constexpr unsigned max_calendar_season_days = 365;
+
 struct CalendarSettings {
     // Indexed in the order of Season. Zero skips that season in day mode.
     std::array<unsigned, 4> season_days{30, 30, 30, 30};

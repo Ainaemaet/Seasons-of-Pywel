@@ -8,7 +8,6 @@ namespace {
 
 constexpr std::array<float, 4> seasonal_shift_c{-6.0f, 4.0f, -8.0f, -24.0f};
 constexpr std::size_t season_count = seasonal_shift_c.size();
-constexpr unsigned max_season_days = 365;
 
 }  // namespace
 
@@ -35,7 +34,7 @@ std::optional<SeasonReading> read_calendar(
     for (std::size_t step = 0; step < season_count; ++step) {
         const auto index = (first + step) % season_count;
         const auto length = settings.season_days[index];
-        if (length > max_season_days) {
+        if (length > max_calendar_season_days) {
             return std::nullopt;
         }
         if (length != 0) {

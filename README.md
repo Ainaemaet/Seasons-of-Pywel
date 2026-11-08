@@ -49,8 +49,9 @@ and rendered changes into a runtime.
 ## Calendar
 
 The independent [calendar model](docs/calendar.md) handles day-driven and
-fixed seasons, including changeovers. Its tests run offline. The current
-game clock and settings integration are separate work.
+fixed seasons, including changeovers. The offline profile checker reads its
+own settings file and shows the selected season and temperature shift. The
+current game clock and runtime integration remain open.
 
 ## Local startup probes
 

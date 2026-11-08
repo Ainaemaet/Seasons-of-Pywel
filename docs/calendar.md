@@ -33,3 +33,38 @@ g++ -std=c++20 -Wall -Wextra -Werror /path/to/runtime/calendar.cpp /path/to/runt
 
 The fixture checks every day across four default years, and exercises short,
 skipped and fixed seasons, absent day data, rollover and the maximum input day.
+
+## Settings profile
+
+Create a file named `PywelClimate.calendar` in an offline profile directory.
+The first non-comment line is the version header. Omitted keys use the
+calendar defaults. Values use lowercase season names and unsigned decimal
+day counts. Blank lines and full-line `#` comments are allowed. Unknown or
+repeated keys, invalid values and profiles over 4096 bytes are rejected.
+
+```ini
+[pywel-calendar-v1]
+season=winter
+year_start=summer
+transition_days=4
+spring_days=30
+summer_days=30
+autumn_days=30
+winter_days=30
+```
+
+Set `season=calendar` to follow the supplied game day. The profile checker
+accepts an explicit positive day for an offline comparison. With no day,
+calendar mode reports that it is waiting and fixed mode reports the
+selected season and its temperature shift immediately.
+
+```text
+g++ -std=c++20 -Wall -Wextra -Werror /path/to/runtime/calendar.cpp /path/to/runtime/calendar_profile.cpp /path/to/runtime/calendar_check.cpp -o pywel-calendar
+./pywel-calendar /path/to/profile-directory
+./pywel-calendar /path/to/profile-directory 91
+```
+
+For MSVC, use `cl /std:c++20 /EHsc` with the same three files. The checker
+opens only its own profile filename in the supplied directory. The profile
+format is independent of `Seasons.ini`. A future in-game adapter will use the
+same model after the current native day source is qualified.
