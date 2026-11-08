@@ -156,6 +156,34 @@ std::optional<SeasonalClimatePlan> prepare_seasonal_climate_plan(
     return SeasonalClimatePlan{field.before.identity, *calendar, std::move(*transfer)};
 }
 
+std::optional<SeasonalFieldPlan> plan_seasonal_field(
+    const CalendarSettings& settings, SeasonWorldSnapshot snapshot,
+    const WaterSettings& water_settings, const OriginalClimateMap& original, ClimateTexelRect area)
+{
+    snapshot.baseline_climate = original.cpu_words();
+    auto world = evaluate_season_world(settings, snapshot, water_settings);
+    if (!world) {
+        return std::nullopt;
+    }
+    std::optional<SeasonalClimateRequest> climate;
+    if (world->calendar) {
+        climate = SeasonalClimateRequest{
+            snapshot.field.before.identity, original.texture(), area, world->calendar->temperature_shift_c
+        };
+    }
+    return SeasonalFieldPlan{std::move(*world), climate};
+}
+
+std::optional<ClimateTransfer> prepare_pending_field_climate(
+    const SeasonalClimateRequest& requested, const std::optional<SeasonalClimateRequest>& current,
+    const OriginalClimateMap& original, const std::optional<SeasonalClimateRequest>& available)
+{
+    if (current != requested || available == requested || requested.texture != original.texture()) {
+        return std::nullopt;
+    }
+    return original.prepare_shift(requested.area, requested.shift_c);
+}
+
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept
 {

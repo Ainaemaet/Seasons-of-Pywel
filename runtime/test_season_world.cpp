@@ -531,6 +531,91 @@ void verify_seasonal_climate(std::span<const std::uint8_t> baseline)
             "fixed climate accepted a field that changed during capture");
 }
 
+void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
+{
+    constexpr ClimateTexelRect area{125, 307, 134, 316};
+    const auto pixels = baseline.subspan(128);
+    const ClimateTextureLifetime texture{0x140000, 0x150000, 0x160000, 12};
+    const OwnedClimateUpload upload{texture, {
+        "0002/texture/climate_texture_1.dds", ClimateUploadFormat::rgba8,
+        climate_side, climate_side, 1, 0, 0, climate_side * 4, pixels
+    }};
+    const auto original = OriginalClimateMap::admit(texture, baseline, upload);
+    require(original.has_value(), "failed to retain the original climate");
+    auto other_texture = texture;
+    other_texture.generation++;
+    require(!OriginalClimateMap::admit(other_texture, baseline, upload),
+            "accepted baseline pixels attributed to another texture lifetime");
+
+    const NativeFieldIdentity identity{11, 4};
+    const NativeFieldState terminal{identity, 0x18};
+    std::array<std::uint8_t, native_field_time_bytes> time{};
+    time[0] = 64;
+    const NativeFieldCapture field{terminal, terminal, identity, time};
+    const AuthoredWaterIdentity nas{
+        WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
+        {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
+    };
+    const std::array water{LocatedWaterSite{WaterKind::river, -10141, -4437,
+        RegionClimate::temperate, -1, -8, 6, std::nullopt, WaterSourceBinding{nas, nas, identity}}};
+    const std::optional<std::size_t> feeds[]{0};
+    SeasonWorldSnapshot snapshot{field, {}, water, {}, feeds};
+    const CalendarSettings settings;
+    const auto winter = plan_seasonal_field(settings, snapshot, {}, *original, area);
+    require(winter && winter->climate && winter->world.calendar
+            && winter->world.calendar->temperature_shift_c == winter->climate->shift_c
+            && winter->climate->field == identity && winter->climate->texture == texture
+            && winter->world.water[0] == WaterTarget{IceCover::thick, 0}
+            && winter->world.curtains[0] == CurtainCover::frozen,
+            "climate and water did not share the qualified winter reading");
+
+    const auto prepared = prepare_pending_field_climate(*winter->climate, winter->climate, *original);
+    require(prepared.has_value(), "first climate request did not prepare");
+    const auto changed_high = sample_climate_day_high(prepared->cpu_words, -10141, -4437);
+    require(changed_high && *changed_high > 1.36f && *changed_high < 1.37f,
+            "prepared winter field did not change the climate map");
+
+    // This shifted buffer would produce solid ice if the seasonal shift were applied twice.
+    snapshot.baseline_climate = prepared->cpu_words;
+    time[0] = 65;
+    const auto repeated = plan_seasonal_field(settings, snapshot, {}, *original, area);
+    require(repeated && repeated->climate == winter->climate && repeated->world.calendar
+            && repeated->world.calendar->day && repeated->world.calendar->day->number == 5
+            && repeated->world.water[0] == WaterTarget{IceCover::thick, 0},
+            "a repeated day changed the payload or applied the shift to water twice");
+    require(!prepare_pending_field_climate(*winter->climate, repeated->climate, *original, winter->climate),
+            "an available unchanged payload was prepared again");
+    require(prepare_pending_field_climate(*winter->climate, repeated->climate, *original).has_value(),
+            "a missing payload could not retry");
+
+    auto summer = settings;
+    summer.fixed_season = Season::summer;
+    const auto newer = plan_seasonal_field(summer, snapshot, {}, *original, area);
+    require(newer && newer->climate && newer->climate != winter->climate
+            && newer->world.water[0] == WaterTarget{IceCover::open, 0}
+            && newer->world.curtains[0] == CurtainCover::flowing,
+            "fixed summer did not replace both winter decisions");
+    require(!prepare_pending_field_climate(*winter->climate, newer->climate, *original),
+            "a superseded climate request prepared its old payload");
+    require(prepare_pending_field_climate(*newer->climate, newer->climate, *original, winter->climate).has_value(),
+            "a new climate request reused the wrong available payload");
+
+    auto changed = *newer->climate;
+    changed.field.generation++;
+    require(!prepare_pending_field_climate(*newer->climate, changed, *original),
+            "work from the previous field lifetime survived");
+    changed = *newer->climate;
+    changed.texture.generation++;
+    require(!prepare_pending_field_climate(changed, changed, *original),
+            "a new texture lifetime reused old original pixels");
+    snapshot.field.registered_time = {};
+    const auto fixed_ice = plan_seasonal_field(settings, snapshot, {IceCover::open, 0}, *original, area);
+    require(fixed_ice && !fixed_ice->climate && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
+            "unavailable calendar blocked an independent fixed water request");
+    require(!prepare_pending_field_climate(*newer->climate, fixed_ice->climate, *original),
+            "work survived the loss of the current climate request");
+}
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -736,7 +821,8 @@ try {
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
     verify_seasonal_climate(baseline);
-    std::cout << "Verified seasonal climate, world-plan, water-part, reach, publication and source checks "
+    verify_shared_field_plan(baseline);
+    std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication and source checks "
                  "using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {

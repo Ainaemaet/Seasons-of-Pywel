@@ -91,6 +91,33 @@ std::optional<SeasonalClimatePlan> prepare_seasonal_climate_plan(
     std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
     ClimateTexelRect area);
 
+struct SeasonalClimateRequest {
+    NativeFieldIdentity field;
+    ClimateTextureLifetime texture;
+    ClimateTexelRect area;
+    float shift_c;
+
+    bool operator==(const SeasonalClimateRequest&) const = default;
+};
+
+struct SeasonalFieldPlan {
+    SeasonWorldPlan world;
+    std::optional<SeasonalClimateRequest> climate;
+};
+
+// Both decisions use the same calendar. This entry replaces the snapshot's
+// sample input with the admitted original map, even after climate changes.
+std::optional<SeasonalFieldPlan> plan_seasonal_field(
+    const CalendarSettings& settings, SeasonWorldSnapshot snapshot,
+    const WaterSettings& water_settings, const OriginalClimateMap& original, ClimateTexelRect area);
+
+// Prepare only a still-current request. A matching available request means
+// the adapter still has its successful prepared or published payload. Failed
+// work must not be reported as available. Recheck before native publication.
+std::optional<ClimateTransfer> prepare_pending_field_climate(
+    const SeasonalClimateRequest& requested, const std::optional<SeasonalClimateRequest>& current,
+    const OriginalClimateMap& original, const std::optional<SeasonalClimateRequest>& available = {});
+
 struct WaterChangeRequest {
     NativeFieldIdentity field;
     AuthoredWaterIdentity body;

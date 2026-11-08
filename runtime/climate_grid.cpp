@@ -89,6 +89,28 @@ bool matches_original_upload(std::span<const std::uint8_t> baseline,
     return true;
 }
 
+std::optional<ClimateTransfer> shift_climate_pixels(
+    std::span<const std::uint8_t> pixels,
+    ClimateTexelRect area, float shift_c)
+{
+    if (area.left >= area.right || area.top >= area.bottom
+        || area.right > climate_side || area.bottom > climate_side
+        || !(std::abs(shift_c) <= 100.0f) || pixels.size() != climate_texels * 4) {
+        return std::nullopt;
+    }
+
+    const auto delta = static_cast<int>(std::lround(static_cast<double>(shift_c) * 255.0 / 100.0));
+    std::vector<std::uint8_t> rgba(pixels.begin(), pixels.end());
+    for (std::size_t row = area.top; row < area.bottom; ++row) {
+        for (std::size_t column = area.left; column < area.right; ++column) {
+            auto& high = rgba[row * row_bytes + column * 4];
+            high = static_cast<std::uint8_t>(std::clamp(high + delta, 0, 255));
+        }
+    }
+    auto cpu_words = decode_climate_pixels(rgba);
+    return ClimateTransfer{std::move(cpu_words), std::move(rgba)};
+}
+
 struct SampleAxis {
     std::size_t center;
     std::size_t neighbor;
@@ -197,27 +219,37 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
     return lifetime;
 }
 
+OriginalClimateMap::OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original)
+    : texture_(texture), original_(std::move(original))
+{
+}
+
+std::optional<OriginalClimateMap> OriginalClimateMap::admit(
+    ClimateTextureLifetime texture, std::span<const std::uint8_t> baseline,
+    const OwnedClimateUpload& original_upload)
+{
+    if (texture != original_upload.lifetime || texture.generation == 0
+        || texture.owner == 0 || texture.file_texture == 0 || texture.graphics_texture == 0
+        || !matches_original_upload(baseline, original_upload.observation)) {
+        return std::nullopt;
+    }
+    const auto pixels = baseline.subspan(dds_header_bytes);
+    return OriginalClimateMap(texture, {decode_climate_pixels(pixels), {pixels.begin(), pixels.end()}});
+}
+
+std::optional<ClimateTransfer> OriginalClimateMap::prepare_shift(ClimateTexelRect area, float shift_c) const
+{
+    return shift_climate_pixels(original_.rgba_rows, area, shift_c);
+}
+
 std::optional<ClimateTransfer> prepare_climate_shift(
     std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
     ClimateTexelRect area, float shift_c)
 {
-    if (area.left >= area.right || area.top >= area.bottom
-        || area.right > climate_side || area.bottom > climate_side
-        || !(std::abs(shift_c) <= 100.0f) || !matches_original_upload(baseline, original_upload)) {
+    if (!matches_original_upload(baseline, original_upload)) {
         return std::nullopt;
     }
-
-    const auto delta = static_cast<int>(std::lround(static_cast<double>(shift_c) * 255.0 / 100.0));
-    const auto pixels = baseline.subspan(dds_header_bytes);
-    std::vector<std::uint8_t> rgba(pixels.begin(), pixels.end());
-    for (std::size_t row = area.top; row < area.bottom; ++row) {
-        for (std::size_t column = area.left; column < area.right; ++column) {
-            auto& high = rgba[row * row_bytes + column * 4];
-            high = static_cast<std::uint8_t>(std::clamp(high + delta, 0, 255));
-        }
-    }
-    auto cpu_words = decode_climate_pixels(rgba);
-    return ClimateTransfer{std::move(cpu_words), std::move(rgba)};
+    return shift_climate_pixels(baseline.subspan(dds_header_bytes), area, shift_c);
 }
 
 std::optional<ClimateTransfer> prepare_climate_transfer(

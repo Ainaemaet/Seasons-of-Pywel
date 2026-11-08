@@ -73,6 +73,32 @@ struct ClimateTransfer {
 struct ClimateTexelRect {
     // DDS coordinates, with right and bottom exclusive.
     std::size_t left, top, right, bottom;
+
+    bool operator==(const ClimateTexelRect&) const = default;
+};
+
+struct OwnedClimateUpload {
+    ClimateTextureLifetime lifetime;
+    ClimateUploadObservation observation;
+};
+
+class OriginalClimateMap {
+public:
+    // The adapter supplies independently qualified ownership for the texture
+    // and for the immutable original upload. This retains its own pixel copy.
+    static std::optional<OriginalClimateMap> admit(
+        ClimateTextureLifetime texture, std::span<const std::uint8_t> baseline,
+        const OwnedClimateUpload& original_upload);
+
+    ClimateTextureLifetime texture() const noexcept { return texture_; }
+    std::span<const std::uint32_t> cpu_words() const noexcept { return original_.cpu_words; }
+    std::optional<ClimateTransfer> prepare_shift(ClimateTexelRect area, float shift_c) const;
+
+private:
+    OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original);
+
+    ClimateTextureLifetime texture_;
+    ClimateTransfer original_;
 };
 
 // Generate both representations from the same admitted baseline. The caller
