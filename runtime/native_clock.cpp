@@ -15,6 +15,11 @@ constexpr std::uint32_t clear_write = 0x98308df;
 constexpr std::uint32_t ordinary_completion_write = 0x8565ed;
 constexpr std::uint32_t alternate_completion_write = 0x859754;
 constexpr std::uint32_t registered_time_write = 0x22a9bf2;
+constexpr std::uint32_t selection_return = 0x85724e;
+constexpr std::uint32_t clear_return = 0x85711c;
+constexpr std::uint32_t frame_transition_return = 0xbdffc2;
+constexpr std::uint32_t producer_time_return = 0xb4091d;
+constexpr std::uint64_t client_field_vtable = 0x594db40;
 
 }  // namespace
 
@@ -100,6 +105,91 @@ std::optional<NativeFieldCapture> ClientFieldCollector::capture(
         result.registered_time = clock->record;
     }
     return result;
+}
+
+ClientFieldFrame::ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,
+                                   std::uint16_t index, std::uint8_t phase) noexcept
+    : route_(route), previous_index_(previous_index), index_(index), phase_(phase)
+{
+}
+
+std::optional<ClientFieldFrame> ClientFieldFrame::admit(const NativeClientFieldCopy& copy) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    if (!present(copy.frame_owner, 0x1268) || !present(copy.controller, 0x15d)
+        || !present(copy.time_producer, 0x28) || !present(copy.wrapper, 8) || !present(copy.field, 0x2bc)
+        || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - client_field_vtable) {
+        return std::nullopt;
+    }
+    const auto owner = copy.frame_owner.bytes;
+    const auto controller = copy.controller.bytes;
+    const auto producer = copy.time_producer.bytes;
+    const auto field = copy.field.bytes;
+    if (value_at<std::uint64_t>(owner, 0x11a0) != copy.time_producer.address
+        || value_at<std::uint64_t>(owner, 0x11c0) != copy.controller.address
+        || value_at<std::uint64_t>(owner, 0x1260) != copy.wrapper.address
+        || value_at<std::uint64_t>(controller, 0xc0) != copy.wrapper.address
+        || value_at<std::uint64_t>(producer, 0x18) != copy.controller.address
+        || value_at<std::uint64_t>(producer, 0x20) != copy.wrapper.address
+        || value_at<std::uint64_t>(copy.wrapper.bytes, 0) != copy.field.address
+        || value_at<std::uint64_t>(field, 0) != copy.image_base + client_field_vtable) {
+        return std::nullopt;
+    }
+    return ClientFieldFrame({copy.frame_owner.address, copy.controller.address, copy.time_producer.address,
+                             copy.wrapper.address, copy.field.address},
+                            value_at<std::uint16_t>(field, 0x2b8), value_at<std::uint16_t>(field, 0x2ba),
+                            controller[0x15c]);
+}
+
+std::optional<RoutedClientFieldSelection> ClientFieldFrame::select(ClientFieldCollector& collector,
+                                                                  const NativeFieldSite& site) const noexcept
+{
+    if (site.receiver != route_.field || site.return_rva != selection_return) {
+        return std::nullopt;
+    }
+    const auto selected = collector.observe_selection(site.write_rva, route_.field, index_);
+    return selected ? std::optional{RoutedClientFieldSelection{*selected, route_}} : std::nullopt;
+}
+
+void ClientFieldFrame::clear(ClientFieldCollector& collector, const NativeFieldSite& site,
+                             const RoutedClientFieldSelection& selected) const noexcept
+{
+    if (site.receiver == route_.field && site.return_rva == clear_return && selected.route == route_
+        && selected.selection.owner == route_.field && index_ == unselected_index
+        && previous_index_ == selected.selection.identity.index) {
+        collector.observe_clear(site.write_rva, selected.selection);
+    }
+}
+
+bool ClientFieldFrame::complete(ClientFieldCollector& collector, const NativeFieldSite& site,
+                                const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) const noexcept
+{
+    if (site.receiver != route_.controller || !phase(selected)
+        || (site.write_rva == ordinary_completion_write && site.return_rva != frame_transition_return)) {
+        return false;
+    }
+    return collector.observe_completion(site.write_rva, selected.selection, previous_phase, phase_);
+}
+
+std::optional<CopiedClientFieldPhase> ClientFieldFrame::phase(const RoutedClientFieldSelection& selected) const noexcept
+{
+    if (selected.route != route_ || selected.selection.owner != route_.field
+        || index_ == unselected_index || selected.selection.identity.index != index_) {
+        return std::nullopt;
+    }
+    return CopiedClientFieldPhase{selected.selection, phase_};
+}
+
+std::optional<CopiedClientFieldTime> ClientFieldFrame::time(
+    const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
+    std::span<const std::uint8_t> record) const noexcept
+{
+    if (site.write_rva != registered_time_write || site.return_rva != producer_time_return
+        || site.receiver != route_.field || producer != route_.producer || phase_ != terminal_phase || !phase(selected)) {
+        return std::nullopt;
+    }
+    return CopiedClientFieldTime{selected.selection, site.write_rva, record};
 }
 
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept

@@ -109,3 +109,26 @@ and refuses preparation when the field retires or the request is superseded.
 The bootstrap disk profile includes the two exact terminal stores. The
 fixture replays copied events. Native interception and the event order at
 an installed observer remain unverified.
+
+## Copied owner route
+
+For the pinned image, the frame calls the transition controller at
+0xbdffbd and the owner update at 0xbdffea. The transition's clear helper
+call at 0x856069 and select helper call at 0x8560f9 both take the same
+controller. Each helper loads the wrapper from controller +0xc0 and uses
+its pointee as the ClientField receiver. The select call at 0x857249 and
+clear call at 0x857117 establish distinct return witnesses for the stores.
+
+The owner update reaches the time producer at 0xa2f4a8. Its call at
+0xb40918 loads the pointee of producer +0x20 and takes the registered
+clock before any UI override. Initialization stores the same controller
+at producer +0x18. At the registered copy, RBX retains the field receiver,
+while RDI is the destination and YMM0 holds the 32 copied bytes.
+
+The offline route decoder requires these links to agree in the supplied
+copies and checks the ClientField vtable. The selection token keeps the
+whole route as well as the generation and index. The caller must copy the
+actual native receivers, caller return sites and previous completion phase,
+in order. This fixture does not establish a safe live interception point
+or cross-thread ordering. An observer must also handle loss of the route
+before queued work can publish.

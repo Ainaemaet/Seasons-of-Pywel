@@ -2,6 +2,7 @@
 #include "native_clock.hpp"
 
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -165,6 +166,118 @@ void check_field_collector()
             "phase departure let the old lifetime become ready again");
 }
 
+
+template<class T, std::size_t N>
+void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, T value)
+{
+    require(offset <= N && sizeof(T) <= N - offset, "field route fixture offset is invalid");
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+}
+
+void check_field_route()
+{
+    using namespace pywel;
+    std::array<std::uint8_t, 0x1268> owner{};
+    std::array<std::uint8_t, 0x15d> controller{};
+    std::array<std::uint8_t, 0x28> producer{};
+    std::array<std::uint8_t, 8> wrapper{};
+    std::array<std::uint8_t, 0x2bc> field{};
+    const NativeClientFieldCopy copy{
+        0x140000000, {0x110000, owner}, {0x120000, controller}, {0x130000, producer},
+        {0x140000, wrapper}, {0x150000, field}
+    };
+    put(owner, 0x11a0, copy.time_producer.address);
+    put(owner, 0x11c0, copy.controller.address);
+    put(owner, 0x1260, copy.wrapper.address);
+    put(controller, 0xc0, copy.wrapper.address);
+    put(producer, 0x18, copy.controller.address);
+    put(producer, 0x20, copy.wrapper.address);
+    put(wrapper, 0, copy.field.address);
+    put(field, 0, copy.image_base + 0x594db40);
+    put(field, 0x2ba, std::uint16_t{4});
+    controller[0x15c] = 9;
+
+    auto wrong = copy;
+    wrong.frame_owner.bytes = wrong.frame_owner.bytes.first(0x1267);
+    require(!ClientFieldFrame::admit(wrong), "truncated owner admitted");
+    wrong = copy;
+    wrong.field.address++;
+    require(!ClientFieldFrame::admit(wrong), "wrapper linked to a different field");
+    put(producer, 0x20, copy.wrapper.address + 8);
+    require(!ClientFieldFrame::admit(copy), "mixed controller and producer wrappers admitted");
+    put(producer, 0x20, copy.wrapper.address);
+    put(producer, 0x18, copy.controller.address + 8);
+    require(!ClientFieldFrame::admit(copy), "mixed producer and frame controllers admitted");
+    put(producer, 0x18, copy.controller.address);
+    put(field, 0, copy.image_base + 0x594db48);
+    require(!ClientFieldFrame::admit(copy), "unqualified field type admitted");
+    put(field, 0, copy.image_base + 0x594db40);
+
+    ClientFieldCollector collector;
+    const NativeFieldSite select{0xaaae2f, 0x85724e, copy.field.address};
+    const NativeFieldSite terminal{0x8565ed, 0xbdffc2, copy.controller.address};
+    const NativeFieldSite time{0x22a9bf2, 0xb4091d, copy.field.address};
+    const NativeFieldSite clear{0x98308df, 0x85711c, copy.field.address};
+    const auto selecting = ClientFieldFrame::admit(copy);
+    require(selecting.has_value(), "valid selection route refused");
+    require(!selecting->select(collector, {select.write_rva, select.return_rva, copy.controller.address})
+            && !selecting->select(collector, {select.write_rva, 0, select.receiver}),
+            "unrelated receiver or caller selected the field");
+    const auto selected = selecting->select(collector, select);
+    require(selected && selected->selection.identity.index == 4, "selection did not copy its written index");
+
+    controller[0x15c] = 0x18;
+    const auto completed = ClientFieldFrame::admit(copy);
+    require(completed.has_value(), "valid completed route refused");
+    wrong = copy;
+    wrong.frame_owner.address++;
+    const auto other_owner = ClientFieldFrame::admit(wrong);
+    require(other_owner && !other_owner->phase(*selected)
+            && !other_owner->complete(collector, terminal, *selected, 0x17),
+            "a different frame owner inherited the selection");
+    require(!completed->complete(collector, {terminal.write_rva, 0, terminal.receiver}, *selected, 0x17)
+            && !completed->complete(collector, {terminal.write_rva, terminal.return_rva, copy.field.address},
+                                    *selected, 0x17)
+            && completed->complete(collector, terminal, *selected, 0x17),
+            "ordinary completion was not bound to the frame call and controller");
+
+    std::array<std::uint8_t, native_field_time_bytes> record{};
+    record[0] = 64;
+    const auto clock = completed->time(time, copy.time_producer.address, *selected, record);
+    require(clock.has_value() && !completed->time(time, copy.time_producer.address + 8, *selected, record)
+            && !completed->time({time.write_rva, 0, time.receiver}, copy.time_producer.address, *selected, record)
+            && !completed->time({0x22a9c07, time.return_rva, time.receiver}, copy.time_producer.address,
+                                *selected, record),
+            "registered clock was not bound to its copy branch and producer");
+    const auto phase = completed->phase(*selected);
+    require(phase.has_value(), "valid completed selection lacked a phase");
+    const auto snapshot = collector.capture(*phase, *phase, clock);
+    require(snapshot && snapshot->registered_time.size() == native_field_time_bytes,
+            "the routed field and clock did not produce a qualified capture");
+
+    put(field, 0x2b8, std::uint16_t{3});
+    put(field, 0x2ba, std::uint16_t{0xffff});
+    const auto wrong_previous = ClientFieldFrame::admit(copy);
+    require(wrong_previous.has_value(), "clear fixture missing");
+    wrong_previous->clear(collector, clear, *selected);
+    require(collector.is_current(selected->selection.identity), "clear for another index retired the field");
+    put(field, 0x2b8, std::uint16_t{4});
+    const auto cleared = ClientFieldFrame::admit(copy);
+    require(cleared.has_value(), "clear route refused");
+    cleared->clear(collector, clear, *selected);
+    require(!collector.is_current(selected->selection.identity), "routed clear did not retire the field");
+
+    const auto next = selecting->select(collector, select);
+    require(next && next->selection.identity != selected->selection.identity,
+            "reused route did not get a new generation");
+    require(!completed->complete(collector, terminal, *selected, 0x17)
+            && completed->complete(collector, terminal, *next, 0x17),
+            "late routed completion displaced the new lifetime");
+    require(!completed->complete(collector, {0x859754, 0x965263e, copy.controller.address}, *next, 1)
+            && !collector.is_current(next->selection.identity),
+            "alternate completion failed to retire the routed selection");
+}
+
 }  // namespace
 
 int main()
@@ -172,7 +285,8 @@ try {
     check_clock();
     check_field_time();
     check_field_collector();
-    std::cout << "Verified native ticks, copied FieldTime and client field lifecycle checks\n";
+    check_field_route();
+    std::cout << "Verified native ticks, copied FieldTime, client field lifecycle and owner routes\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

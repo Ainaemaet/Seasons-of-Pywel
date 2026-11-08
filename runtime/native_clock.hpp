@@ -1,5 +1,7 @@
 #pragma once
 
+#include "native_bytes.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -80,6 +82,63 @@ private:
     std::optional<ClientFieldSelection> selection_;
     std::uint64_t generation_ = 0;
     bool complete_ = false;
+};
+
+struct NativeClientFieldCopy {
+    std::uint64_t image_base;
+    CopiedNativeBytes frame_owner;
+    CopiedNativeBytes controller;
+    CopiedNativeBytes time_producer;
+    CopiedNativeBytes wrapper;
+    CopiedNativeBytes field;
+};
+
+struct NativeFieldSite {
+    std::uint32_t write_rva;
+    std::uint32_t return_rva;
+    std::uint64_t receiver;
+};
+
+struct ClientFieldOwnerRoute {
+    std::uint64_t frame_owner;
+    std::uint64_t controller;
+    std::uint64_t producer;
+    std::uint64_t wrapper;
+    std::uint64_t field;
+
+    bool operator==(const ClientFieldOwnerRoute&) const = default;
+};
+
+struct RoutedClientFieldSelection {
+    ClientFieldSelection selection;
+    ClientFieldOwnerRoute route;
+};
+
+// Decode only supplied copies. The adapter takes them in native order from the
+// current frame owner and carries the original token with any deferred event.
+class ClientFieldFrame {
+public:
+    static std::optional<ClientFieldFrame> admit(const NativeClientFieldCopy& copy) noexcept;
+
+    std::optional<RoutedClientFieldSelection> select(ClientFieldCollector& collector,
+                                                     const NativeFieldSite& site) const noexcept;
+    void clear(ClientFieldCollector& collector, const NativeFieldSite& site,
+               const RoutedClientFieldSelection& selected) const noexcept;
+    bool complete(ClientFieldCollector& collector, const NativeFieldSite& site,
+                  const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) const noexcept;
+    std::optional<CopiedClientFieldPhase> phase(const RoutedClientFieldSelection& selected) const noexcept;
+    std::optional<CopiedClientFieldTime> time(
+        const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
+        std::span<const std::uint8_t> record) const noexcept;
+
+private:
+    ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,
+                     std::uint16_t index, std::uint8_t phase) noexcept;
+
+    ClientFieldOwnerRoute route_;
+    std::uint16_t previous_index_;
+    std::uint16_t index_;
+    std::uint8_t phase_;
 };
 
 // Takes a copied 2.04.08 world clock value whose owner has been qualified.
