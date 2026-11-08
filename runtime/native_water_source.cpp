@@ -1,8 +1,6 @@
 #include "native_water_source.hpp"
 
 #include <algorithm>
-#include <bit>
-#include <cstring>
 #include <limits>
 
 namespace pywel {
@@ -17,19 +15,8 @@ constexpr std::uint64_t pami_header_vtable = 0x6096508;
 constexpr std::size_t max_components = 64;
 constexpr std::size_t max_path_bytes = 256;
 
-template<class T>
-T value_at(std::span<const std::uint8_t> bytes, std::size_t offset) noexcept
-{
-    static_assert(std::endian::native == std::endian::little);
-    T value;
-    std::memcpy(&value, bytes.data() + offset, sizeof(value));
-    return value;
-}
-
-bool present(CopiedNativeBytes range, std::size_t minimum) noexcept
-{
-    return range.address != 0 && range.bytes.size() >= minimum;
-}
+using native_bytes::present;
+using native_bytes::value_at;
 
 bool is_hda_path(std::string_view path) noexcept
 {

@@ -1,13 +1,9 @@
 #pragma once
 
+#include "native_bytes.hpp"
 #include "season_world.hpp"
 
 namespace pywel {
-
-struct CopiedNativeBytes {
-    std::uint64_t address;
-    std::span<const std::uint8_t> bytes;
-};
 
 struct PamiResourceLifetime {
     std::uint64_t header;

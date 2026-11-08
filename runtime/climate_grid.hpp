@@ -1,5 +1,7 @@
 #pragma once
 
+#include "native_bytes.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -19,6 +21,39 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
 // Sample the default 80-unit map using the 2.04.08 CPU sampler geometry.
 std::optional<float> sample_climate_day_high(
     std::span<const std::uint32_t> words, float world_x, float world_z) noexcept;
+
+struct ClimateTextureLifetime {
+    std::uint64_t owner;
+    std::uint64_t file_texture;
+    std::uint64_t graphics_texture;
+    std::uint64_t generation;
+
+    bool operator==(const ClimateTextureLifetime&) const = default;
+};
+
+struct ClimateTextureLoadResult {
+    std::uint32_t return_rva;
+    bool succeeded;
+    ClimateTextureLifetime lifetime;
+};
+
+struct NativeClimateTextureCopy {
+    std::uint64_t image_base;
+    std::uint64_t generation;
+    CopiedNativeBytes named_reference;
+    CopiedNativeBytes path_string;
+    CopiedNativeBytes path_text;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes file_texture;
+    CopiedNativeBytes graphics_texture;
+};
+
+// Match the positive 2.04.08 file-texture load result to a later named
+// reference and its still-owned copies. A collector assigns the generation
+// to the owner and its current texture link, changing it on replacement.
+// This establishes a named owner and engine readiness, not a GPU fence.
+std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
+    const ClimateTextureLoadResult& load, const NativeClimateTextureCopy& copy) noexcept;
 
 enum class ClimateUploadFormat { unknown, rgba8 };
 

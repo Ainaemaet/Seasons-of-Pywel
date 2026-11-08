@@ -1,6 +1,7 @@
 #include "climate_grid.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -100,6 +101,79 @@ void check_day_high()
             "NaN Z accepted");
 }
 
+void check_native_owner()
+{
+    constexpr std::uint64_t image_base = 0x140000000;
+    constexpr char path[] = "texture/climate_texture_1.dds";
+    std::array<std::uint8_t, sizeof(path)> path_text{};
+    std::ranges::copy(path, path_text.begin());
+    std::array<std::uint8_t, 8> path_string{};
+    std::array<std::uint8_t, 0x38> reference{};
+    std::array<std::uint8_t, 0x80> owner{};
+    std::array<std::uint8_t, 0x30> file{};
+    std::array<std::uint8_t, 0xaf> graphics{};
+    const auto put = [](auto& data, std::size_t offset, std::uint64_t word) {
+        for (std::size_t i = 0; i < sizeof(word); ++i) {
+            data[offset + i] = static_cast<std::uint8_t>(word >> (8 * i));
+        }
+    };
+    const pywel::NativeClimateTextureCopy copy{
+        image_base, 9, {0x110000, reference}, {0x120000, path_string},
+        {0x130000, path_text}, {0x140000, owner}, {0x150000, file}, {0x160000, graphics}
+    };
+    put(reference, 0, image_base + 0x5ff4828);
+    put(reference, 0x28, copy.path_string.address);
+    put(reference, 0x30, copy.owner.address);
+    put(path_string, 0, copy.path_text.address);
+    put(owner, 0x30, copy.graphics_texture.address);
+    put(owner, 0x78, copy.file_texture.address);
+    put(file, 0, image_base + 0x60c5fa8);
+    put(file, 0x28, copy.owner.address);
+    graphics[0xae] = 1;
+    const pywel::ClimateTextureLoadResult load{
+        0x3a4fa27, true, {copy.owner.address, copy.file_texture.address, copy.graphics_texture.address, 9}
+    };
+    using pywel::qualify_climate_texture_owner;
+    require(qualify_climate_texture_owner(load, copy) == load.lifetime, "matching named owner refused");
+
+    auto event = load;
+    event.succeeded = false;
+    require(!qualify_climate_texture_owner(event, copy), "failed loader result accepted");
+    event = load;
+    event.return_rva = 0x3a4d12e;
+    require(!qualify_climate_texture_owner(event, copy), "unrelated loader return accepted");
+    event = load;
+    event.lifetime.generation--;
+    require(!qualify_climate_texture_owner(event, copy), "retired lifetime accepted at the same addresses");
+    event = load;
+    event.lifetime.graphics_texture++;
+    require(!qualify_climate_texture_owner(event, copy), "load result for another graphics texture accepted");
+
+    auto incomplete = copy;
+    incomplete.owner.bytes = incomplete.owner.bytes.first(0x7f);
+    require(!qualify_climate_texture_owner(load, incomplete), "short owner accepted");
+    incomplete = copy;
+    incomplete.path_text.bytes = incomplete.path_text.bytes.first(sizeof(path) - 1);
+    require(!qualify_climate_texture_owner(load, incomplete), "unterminated path accepted");
+    path_text[0] = 'T';
+    require(!qualify_climate_texture_owner(load, copy), "wrong named asset accepted");
+    path_text[0] = 't';
+    put(reference, 0x30, 0);
+    require(!qualify_climate_texture_owner(load, copy), "cleared reference accepted");
+    put(reference, 0x30, copy.owner.address);
+    put(owner, 0x78, 0);
+    require(!qualify_climate_texture_owner(load, copy), "missing file wrapper accepted");
+    put(owner, 0x78, copy.file_texture.address);
+    put(file, 0, image_base + 0x60c5d00);
+    require(!qualify_climate_texture_owner(load, copy), "base wrapper table accepted");
+    put(file, 0, image_base + 0x60c5fa8);
+    put(file, 0x28, copy.owner.address + 8);
+    require(!qualify_climate_texture_owner(load, copy), "foreign file wrapper backlink accepted");
+    put(file, 0x28, copy.owner.address);
+    graphics[0xae] = 0;
+    require(!qualify_climate_texture_owner(load, copy), "unready graphics object accepted");
+}
+
 void check_transfer(const Bytes& baseline, const Bytes& winter)
 {
     constexpr std::size_t pitch = 2304;
@@ -175,6 +249,7 @@ try {
     const auto winter = read_fixture(argv[2]);
     check_fixture(baseline);
     check_fixture(winter);
+    check_native_owner();
     check_transfer(baseline, winter);
     check_day_high();
 
@@ -182,7 +257,7 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 10 upload or candidate refusals and 14 sampler cases\n"
+                 "the paired climate payload, 12 named-owner refusals, 10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
 }

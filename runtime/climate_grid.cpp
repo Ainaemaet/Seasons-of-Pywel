@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace pywel {
@@ -115,6 +116,47 @@ std::optional<float> sample_climate_day_high(
     const float normalized = interpolate(row_temperature(z->neighbor), row_temperature(z->center),
                                          z->toward_center);
     return std::clamp((normalized * 2.0f - 1.0f) * 50.0f, -50.0f, 50.0f);
+}
+
+std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
+    const ClimateTextureLoadResult& load, const NativeClimateTextureCopy& copy) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint32_t file_load_return = 0x3a4fa27;
+    constexpr std::uint64_t reference_table = 0x5ff4828;
+    constexpr std::uint64_t file_texture_table = 0x60c5fa8;
+    constexpr char climate_path[] = "texture/climate_texture_1.dds";
+
+    const ClimateTextureLifetime lifetime{
+        copy.owner.address, copy.file_texture.address, copy.graphics_texture.address, copy.generation
+    };
+    if (load.return_rva != file_load_return || !load.succeeded || load.lifetime != lifetime
+        || lifetime.generation == 0 || copy.image_base == 0
+        || copy.image_base > std::numeric_limits<std::uint64_t>::max() - file_texture_table
+        || !present(copy.named_reference, 0x38) || !present(copy.path_string, 8)
+        || !present(copy.path_text, sizeof(climate_path))
+        || !present(copy.owner, 0x80) || !present(copy.file_texture, 0x30)
+        || !present(copy.graphics_texture, 0xaf)) {
+        return std::nullopt;
+    }
+
+    const auto reference = copy.named_reference.bytes;
+    const auto owner = copy.owner.bytes;
+    const auto file = copy.file_texture.bytes;
+    if (value_at<std::uint64_t>(reference, 0) != copy.image_base + reference_table
+        || value_at<std::uint64_t>(reference, 0x28) != copy.path_string.address
+        || value_at<std::uint64_t>(copy.path_string.bytes, 0) != copy.path_text.address
+        || !std::ranges::equal(copy.path_text.bytes.first(sizeof(climate_path)), climate_path)
+        || value_at<std::uint64_t>(reference, 0x30) != lifetime.owner
+        || value_at<std::uint64_t>(owner, 0x30) != lifetime.graphics_texture
+        || value_at<std::uint64_t>(owner, 0x78) != lifetime.file_texture
+        || value_at<std::uint64_t>(file, 0) != copy.image_base + file_texture_table
+        || value_at<std::uint64_t>(file, 0x28) != lifetime.owner
+        || copy.graphics_texture.bytes[0xae] == 0) {
+        return std::nullopt;
+    }
+    return lifetime;
 }
 
 std::optional<ClimateTransfer> prepare_climate_transfer(
