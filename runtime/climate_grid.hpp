@@ -70,6 +70,17 @@ struct ClimateTransfer {
     std::vector<std::uint8_t> rgba_rows;
 };
 
+struct ClimateTexelRect {
+    // DDS coordinates, with right and bottom exclusive.
+    std::size_t left, top, right, bottom;
+};
+
+// Generate both representations from the same admitted baseline. The caller
+// supplies the original graphics copy for this texture lifetime.
+std::optional<ClimateTransfer> prepare_climate_shift(
+    std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
+    ClimateTexelRect area, float shift_c);
+
 // The baseline must come from the admitted local archive. The observation
 // is an immutable copy of a completed named upload, including row padding.
 std::optional<ClimateTransfer> prepare_climate_transfer(

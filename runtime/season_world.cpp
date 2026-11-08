@@ -1,7 +1,5 @@
 #include "season_world.hpp"
 
-#include "climate_grid.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -10,6 +8,14 @@
 
 namespace pywel {
 namespace {
+
+std::optional<SeasonReading> read_field_calendar(
+    const CalendarSettings& settings, const NativeFieldCapture& field) noexcept
+{
+    const auto clock = decode_native_field_time(field.registered_time);
+    const auto day = clock ? std::optional<std::int64_t>{clock->day} : std::nullopt;
+    return read_calendar(settings, day);
+}
 
 bool valid_water_identity(const AuthoredWaterIdentity& body) noexcept
 {
@@ -65,9 +71,7 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         || (fixed_ice && !valid_ice_cover(*fixed_ice))) {
         return std::nullopt;
     }
-    const auto clock = decode_native_field_time(snapshot.field.registered_time);
-    const auto game_day = clock ? std::optional<std::int64_t>{clock->day} : std::nullopt;
-    const auto calendar = read_calendar(settings, game_day);
+    const auto calendar = read_field_calendar(settings, snapshot.field);
     if (!fixed_ice && (!calendar || snapshot.baseline_climate.size() != climate_texels)) {
         return std::nullopt;
     }
@@ -131,6 +135,25 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         curtains.emplace_back(frozen ? CurtainCover::frozen : CurtainCover::flowing);
     }
     return SeasonWorldPlan{calendar, std::move(water), std::move(curtains)};
+}
+
+std::optional<SeasonalClimatePlan> prepare_seasonal_climate_plan(
+    const CalendarSettings& settings, const NativeFieldCapture& field,
+    std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
+    ClimateTexelRect area)
+{
+    if (!is_qualified_native_field(field)) {
+        return std::nullopt;
+    }
+    const auto calendar = read_field_calendar(settings, field);
+    if (!calendar) {
+        return std::nullopt;
+    }
+    auto transfer = prepare_climate_shift(baseline, original_upload, area, calendar->temperature_shift_c);
+    if (!transfer) {
+        return std::nullopt;
+    }
+    return SeasonalClimatePlan{field.before.identity, *calendar, std::move(*transfer)};
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,

@@ -9,6 +9,9 @@
 namespace pywel {
 namespace {
 
+constexpr std::size_t dds_header_bytes = 128;
+constexpr std::size_t row_bytes = climate_side * 4;
+
 std::uint32_t little_endian_word(const std::uint8_t* bytes)
 {
     return std::uint32_t{bytes[0]} | (std::uint32_t{bytes[1]} << 8)
@@ -39,6 +42,51 @@ bool admitted_header(std::span<const std::uint8_t> dds)
     }
     return little_endian_word(dds.data() + 108) == 0x1000u
         && little_endian_word(dds.data() + 112) == 0u;
+}
+
+std::vector<std::uint32_t> decode_climate_pixels(std::span<const std::uint8_t> pixels)
+{
+    std::vector<std::uint32_t> grid(climate_texels);
+    const auto* file_pixel = pixels.data();
+    for (std::size_t row = 0; row < climate_side; ++row) {
+        const std::size_t grid_row = (climate_side - 1 - row) * climate_side;
+        for (std::size_t column = 0; column < climate_side; ++column, file_pixel += 4) {
+            grid[grid_row + column] = (std::uint32_t{file_pixel[0]} << 24)
+                | (std::uint32_t{file_pixel[1]} << 16)
+                | (std::uint32_t{file_pixel[2]} << 8) | std::uint32_t{file_pixel[3]};
+        }
+    }
+    return grid;
+}
+
+bool matches_original_upload(std::span<const std::uint8_t> baseline,
+                             const ClimateUploadObservation& upload)
+{
+    if (upload.asset != "0002/texture/climate_texture_1.dds"
+            || upload.format != ClimateUploadFormat::rgba8
+            || upload.width != climate_side || upload.height != climate_side
+            || upload.depth != 1 || upload.subresource != 0
+            || upload.row_pitch < row_bytes || upload.offset > upload.bytes.size()) {
+        return false;
+    }
+
+    const auto available = upload.bytes.size() - upload.offset;
+    if (available < row_bytes || upload.row_pitch > (available - row_bytes) / (climate_side - 1)) {
+        return false;
+    }
+    if (!admitted_header(baseline)) {
+        return false;
+    }
+
+    const auto native_pixels = baseline.subspan(dds_header_bytes);
+    for (std::size_t row = 0; row < climate_side; ++row) {
+        const auto native_row = native_pixels.subspan(row * row_bytes, row_bytes);
+        const auto observed_row = upload.bytes.subspan(upload.offset + row * upload.row_pitch, row_bytes);
+        if (!std::ranges::equal(native_row, observed_row)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 struct SampleAxis {
@@ -77,17 +125,7 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
     if (!admitted_header(dds)) {
         return std::nullopt;
     }
-    std::vector<std::uint32_t> grid(climate_texels);
-    const auto* file_pixel = dds.data() + 128;
-    for (std::size_t row = 0; row < climate_side; ++row) {
-        const std::size_t grid_row = (climate_side - 1 - row) * climate_side;
-        for (std::size_t column = 0; column < climate_side; ++column, file_pixel += 4) {
-            grid[grid_row + column] = (std::uint32_t{file_pixel[0]} << 24)
-                | (std::uint32_t{file_pixel[1]} << 16)
-                | (std::uint32_t{file_pixel[2]} << 8) | std::uint32_t{file_pixel[3]};
-        }
-    }
-    return grid;
+    return decode_climate_pixels(dds.subspan(dds_header_bytes));
 }
 
 std::optional<float> sample_climate_day_high(
@@ -159,39 +197,41 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
     return lifetime;
 }
 
+std::optional<ClimateTransfer> prepare_climate_shift(
+    std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
+    ClimateTexelRect area, float shift_c)
+{
+    if (area.left >= area.right || area.top >= area.bottom
+        || area.right > climate_side || area.bottom > climate_side
+        || !(std::abs(shift_c) <= 100.0f) || !matches_original_upload(baseline, original_upload)) {
+        return std::nullopt;
+    }
+
+    const auto delta = static_cast<int>(std::lround(static_cast<double>(shift_c) * 255.0 / 100.0));
+    const auto pixels = baseline.subspan(dds_header_bytes);
+    std::vector<std::uint8_t> rgba(pixels.begin(), pixels.end());
+    for (std::size_t row = area.top; row < area.bottom; ++row) {
+        for (std::size_t column = area.left; column < area.right; ++column) {
+            auto& high = rgba[row * row_bytes + column * 4];
+            high = static_cast<std::uint8_t>(std::clamp(high + delta, 0, 255));
+        }
+    }
+    auto cpu_words = decode_climate_pixels(rgba);
+    return ClimateTransfer{std::move(cpu_words), std::move(rgba)};
+}
+
 std::optional<ClimateTransfer> prepare_climate_transfer(
     std::span<const std::uint8_t> baseline,
     std::span<const std::uint8_t> winter,
     const ClimateUploadObservation& upload)
 {
-    constexpr std::size_t dds_header_bytes = 128;
-    constexpr std::size_t row_bytes = climate_side * 4;
-    if (upload.asset != "0002/texture/climate_texture_1.dds"
-            || upload.format != ClimateUploadFormat::rgba8
-            || upload.width != climate_side || upload.height != climate_side
-            || upload.depth != 1 || upload.subresource != 0
-            || upload.row_pitch < row_bytes || upload.offset > upload.bytes.size()) {
-        return std::nullopt;
-    }
-
-    const auto available = upload.bytes.size() - upload.offset;
-    if (available < row_bytes || upload.row_pitch > (available - row_bytes) / (climate_side - 1)) {
-        return std::nullopt;
-    }
-    if (!admitted_header(baseline) || winter.size() != baseline.size()
-            || !std::ranges::equal(baseline.first(dds_header_bytes), winter.first(dds_header_bytes))) {
+    if (!matches_original_upload(baseline, upload) || winter.size() != baseline.size()
+        || !std::ranges::equal(baseline.first(dds_header_bytes), winter.first(dds_header_bytes))) {
         return std::nullopt;
     }
 
     const auto native_pixels = baseline.subspan(dds_header_bytes);
     const auto winter_pixels = winter.subspan(dds_header_bytes);
-    for (std::size_t row = 0; row < climate_side; ++row) {
-        const auto native_row = native_pixels.subspan(row * row_bytes, row_bytes);
-        const auto observed_row = upload.bytes.subspan(upload.offset + row * upload.row_pitch, row_bytes);
-        if (!std::ranges::equal(native_row, observed_row)) {
-            return std::nullopt;
-        }
-    }
     for (std::size_t pixel = 0; pixel < native_pixels.size(); pixel += 4) {
         if (winter_pixels[pixel] > native_pixels[pixel]
                 || !std::ranges::equal(native_pixels.subspan(pixel + 1, 3),
@@ -200,11 +240,7 @@ std::optional<ClimateTransfer> prepare_climate_transfer(
         }
     }
 
-    auto grid = decode_climate_grid(winter);
-    if (!grid) {
-        return std::nullopt;
-    }
-    return ClimateTransfer{std::move(*grid), {winter_pixels.begin(), winter_pixels.end()}};
+    return ClimateTransfer{decode_climate_pixels(winter_pixels), {winter_pixels.begin(), winter_pixels.end()}};
 }
 
 }  // namespace pywel

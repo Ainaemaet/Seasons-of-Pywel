@@ -1,5 +1,6 @@
 #pragma once
 
+#include "climate_grid.hpp"
 #include "native_clock.hpp"
 #include "seasonal_policy.hpp"
 
@@ -76,6 +77,19 @@ struct SeasonWorldPlan {
 std::optional<SeasonWorldPlan> evaluate_season_world(
     const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot,
     const WaterSettings& water_settings = {});
+
+struct SeasonalClimatePlan {
+    NativeFieldIdentity field;
+    SeasonReading calendar;
+    ClimateTransfer transfer;
+};
+
+// Use a qualified field and the original same-lifetime graphics observation.
+// The returned CPU and render bytes are a plan for an adapter to publish.
+std::optional<SeasonalClimatePlan> prepare_seasonal_climate_plan(
+    const CalendarSettings& settings, const NativeFieldCapture& field,
+    std::span<const std::uint8_t> baseline, const ClimateUploadObservation& original_upload,
+    ClimateTexelRect area);
 
 struct WaterChangeRequest {
     NativeFieldIdentity field;

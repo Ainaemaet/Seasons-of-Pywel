@@ -22,7 +22,7 @@ void require(bool pass, const char* message)
     }
 }
 
-std::vector<std::uint32_t> load_baseline(const char* path)
+std::vector<std::uint8_t> load_baseline(const char* path)
 {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     require(input && input.tellg() == static_cast<std::streamoff>(climate_dds_bytes), "wrong climate fixture size");
@@ -30,9 +30,7 @@ std::vector<std::uint32_t> load_baseline(const char* path)
     input.seekg(0);
     require(static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()),
                                          static_cast<std::streamsize>(bytes.size()))), "could not read climate fixture");
-    auto grid = decode_climate_grid(bytes);
-    require(grid.has_value(), "invalid climate fixture");
-    return std::move(*grid);
+    return bytes;
 }
 
 template<class T, std::size_t N>
@@ -468,6 +466,71 @@ void verify_water_level_publication(const NativeFieldCapture& field, const Autho
             "retry re-published an already committed height batch");
 }
 
+void verify_seasonal_climate(std::span<const std::uint8_t> baseline)
+{
+    const auto pixels = baseline.subspan(128);
+    const ClimateUploadObservation upload{
+        "0002/texture/climate_texture_1.dds", ClimateUploadFormat::rgba8,
+        climate_side, climate_side, 1, 0, 0, climate_side * 4, pixels
+    };
+    const NativeFieldIdentity identity{11, 4};
+    const NativeFieldState terminal{identity, 0x18};
+    std::array<std::uint8_t, native_field_time_bytes> time{};
+    time[0] = 61;
+    NativeFieldCapture field{terminal, terminal, identity, time};
+    constexpr ClimateTexelRect area{125, 307, 134, 316};
+    CalendarSettings settings{};
+
+    const auto verify_plan = [&](Season season, int delta, bool fixed) {
+        const auto plan = prepare_seasonal_climate_plan(settings, field, baseline, upload, area);
+        require(plan && plan->field == identity && plan->calendar.season == season
+                && plan->calendar.day.has_value() != fixed, "wrong climate field or calendar");
+        const auto& transfer = plan->transfer;
+        require(transfer.cpu_words.size() == climate_texels && transfer.rgba_rows.size() == pixels.size(),
+                "the prepared CPU and render extents differ");
+        for (std::size_t row = 0; row < climate_side; ++row) {
+            for (std::size_t column = 0; column < climate_side; ++column) {
+                const std::size_t at = (row * climate_side + column) * 4;
+                const bool inside = row >= area.top && row < area.bottom && column >= area.left && column < area.right;
+                const auto high = static_cast<std::uint32_t>(std::clamp(pixels[at] + (inside ? delta : 0), 0, 255));
+                require(transfer.rgba_rows[at] == high
+                        && std::ranges::equal(pixels.subspan(at + 1, 3), std::span(transfer.rgba_rows).subspan(at + 1, 3)),
+                        "the render shift touched an unexpected channel or texel");
+                const auto word = (high << 24) | (std::uint32_t{pixels[at + 1]} << 16)
+                    | (std::uint32_t{pixels[at + 2]} << 8) | pixels[at + 3];
+                require(transfer.cpu_words[(climate_side - 1 - row) * climate_side + column] == word,
+                        "the CPU word differs from the prepared render pixel");
+            }
+        }
+    };
+    verify_plan(Season::winter, -31, false);
+    field.registered_time = {};
+    require(!prepare_seasonal_climate_plan(settings, field, baseline, upload, area),
+            "automatic climate prepared without a registered day");
+    settings.fixed_season = Season::winter;
+    verify_plan(Season::winter, -61, true);
+    settings.fixed_season = Season::summer;
+    verify_plan(Season::summer, 10, true);
+    settings.fixed_season = Season::winter;
+    verify_plan(Season::winter, -61, true);
+
+    auto changed = upload;
+    changed.asset = "0015/terrain/global/climate_texture_1.dds";
+    require(!prepare_seasonal_climate_plan(settings, field, baseline, changed, area),
+            "the climate plan admitted the terrain texture");
+    std::vector<std::uint8_t> drifted(pixels.begin(), pixels.end());
+    drifted.back() ^= 1;
+    changed = upload;
+    changed.bytes = drifted;
+    require(!prepare_seasonal_climate_plan(settings, field, baseline, changed, area),
+            "the climate plan used an altered original upload");
+    require(!prepare_seasonal_climate_plan(settings, field, baseline, upload, {125, 307, 513, 316}),
+            "the climate plan used an out-of-bounds region");
+    field.after.identity.generation++;
+    require(!prepare_seasonal_climate_plan(settings, field, baseline, upload, area),
+            "fixed climate accepted a field that changed during capture");
+}
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -668,8 +731,13 @@ try {
         std::cerr << "Usage: test-season-world <native climate fixture DDS>\n";
         return 2;
     }
-    verify(load_baseline(argv[1]));
-    std::cout << "Verified world-plan, water-part, reach, publication and source checks using the native Nas River climate fixture\n";
+    const auto baseline = load_baseline(argv[1]);
+    const auto grid = pywel::decode_climate_grid(baseline);
+    require(grid.has_value(), "invalid climate fixture");
+    verify(*grid);
+    verify_seasonal_climate(baseline);
+    std::cout << "Verified seasonal climate, world-plan, water-part, reach, publication and source checks "
+                 "using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
