@@ -70,3 +70,32 @@ frame calls, getter, select and clear edges, and named loading condition.
 An eventual observer must obtain readiness and clock from the same
 current owner in a verified native phase. The bootstrap remains a disk
 check, with no native calls, hooks or live reads.
+
+## Ordinary completion and copied observations
+
+For the pinned image, the frame controller dispatch at 0x855d66 handles
+phases 1 through 0x17. Its ordinary terminal edge writes 0x18 at
+0x8565ed and dispatches a byte-valued notification at 0x85662a. This
+follows the stage-0x17 guard at 0x85658d through 0x8565d6. The same
+terminal value and notification also occur in a separate finalization
+routine at 0x859754 and 0x859789. A caller at 0x9652639 can invoke that
+routine while an earlier phase is active. A terminal phase alone is
+therefore insufficient.
+
+The offline world evaluator requires a copied ordinary-completion identity
+and matching before/after terminal observations for the same selected
+ClientField lifetime. The collector must issue a new nonzero generation
+for a new lifetime or transition, including when a field index is reused,
+and invalidate old completion before taking further copies. The frame
+controller's optional guarded object and the separate script loading
+condition both read a byte at +0xc3. Their object identity and the
+semantics of that byte across both paths remain open.
+
+At 0x22a9bd0 the getter branches to fallback on an unselected index.
+It also falls back if the indexed registry entry's +0x6a byte is zero.
+Otherwise it copies the 32 bytes at entry +0x48. The copied-field
+interface accepts time only from this registered branch. A fixed season
+can operate on a qualified field without a clock. An ordinary
+completion capture, the current identity, and the source of the clock
+must still be observed by the eventual collector. This change does not
+install that collector or qualify alternate completion paths.

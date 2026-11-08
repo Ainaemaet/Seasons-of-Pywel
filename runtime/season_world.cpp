@@ -9,10 +9,11 @@ namespace pywel {
 std::optional<SeasonWorldPlan> evaluate_season_world(
     const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot)
 {
-    if (!snapshot.field_loaded || snapshot.baseline_climate.size() != climate_texels) {
+    if (!is_qualified_native_field(snapshot.field) || snapshot.baseline_climate.size() != climate_texels) {
         return std::nullopt;
     }
-    const auto game_day = snapshot.clock ? std::optional<std::int64_t>{snapshot.clock->day} : std::nullopt;
+    const auto clock = decode_native_field_time(snapshot.field.registered_time);
+    const auto game_day = clock ? std::optional<std::int64_t>{clock->day} : std::nullopt;
     const auto calendar = read_calendar(settings, game_day);
     if (!calendar) {
         return std::nullopt;

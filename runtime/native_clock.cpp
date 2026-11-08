@@ -7,6 +7,17 @@
 
 namespace pywel {
 
+bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept
+{
+    constexpr std::uint8_t terminal_phase = 0x18;
+    constexpr std::uint16_t unselected_index = 0xffff;
+    const auto& before = capture.before;
+    const auto& after = capture.after;
+    return before.transition_phase == terminal_phase && after.transition_phase == terminal_phase
+        && before.identity.generation != 0 && before.identity.index != unselected_index
+        && before.identity == after.identity && capture.normal_completion == before.identity;
+}
+
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept
 {
     constexpr std::uint64_t ticks_per_day = 75'600'000;

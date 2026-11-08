@@ -46,7 +46,10 @@ void verify(std::span<const std::uint32_t> climate)
     const std::optional<std::size_t> feeds[]{0u, 1u, 2u, 3u, std::nullopt};
     std::array<std::uint8_t, native_field_time_bytes> field_time{};
     field_time[0] = 64;
-    SeasonWorldSnapshot snapshot{true, decode_native_field_time(field_time), climate, sites, contacts, feeds};
+    const NativeFieldIdentity identity{8, 0};
+    const NativeFieldState terminal{identity, 0x18};
+    const NativeFieldCapture capture{terminal, terminal, identity, field_time};
+    SeasonWorldSnapshot snapshot{capture, climate, sites, contacts, feeds};
     const CalendarSettings calendar;
     auto plan = evaluate_season_world(calendar, snapshot);
     require(plan && plan->calendar.season == Season::winter && plan->calendar.day &&
@@ -64,24 +67,46 @@ void verify(std::span<const std::uint32_t> climate)
     require(plan && plan->water[0] == IceCover::thin && plan->curtains[0] == CurtainCover::flowing,
             "thin river should leave the curtain flowing");
     field_time[0] = 91;
-    snapshot.clock = decode_native_field_time(field_time);
     plan = evaluate_season_world(calendar, snapshot);
     require(plan && plan->calendar.season == Season::spring && plan->water[0] == IceCover::open &&
             plan->curtains[0] == CurtainCover::flowing, "spring did not thaw the river and curtains");
 
-    snapshot.clock.reset();
+    snapshot.field.registered_time = {};
     require(!evaluate_season_world(calendar, snapshot), "day mode admitted an unavailable clock");
     auto fixed = calendar;
     fixed.fixed_season = Season::winter;
     require(evaluate_season_world(fixed, snapshot).has_value(), "fixed winter incorrectly needs a clock");
-    snapshot.field_loaded = false;
     field_time[0] = 1;
     field_time[4] = 12;
     field_time[22] = 12;
-    snapshot.clock = decode_native_field_time(field_time);
+    snapshot.field = capture;
+    snapshot.field.normal_completion.reset();
     require(!evaluate_season_world(calendar, snapshot) && !evaluate_season_world(fixed, snapshot),
-            "unloaded field accepted the day-one noon fallback or fixed profile");
-    snapshot.field_loaded = true;
+            "terminal phase without ordinary completion admitted the field");
+
+    snapshot.field = capture;
+    snapshot.field.before.transition_phase = 0x17;
+    require(!evaluate_season_world(calendar, snapshot), "admitted a capture started during a transition");
+    snapshot.field = capture;
+    snapshot.field.after.transition_phase = 0x01;
+    require(!evaluate_season_world(calendar, snapshot), "admitted a capture ended during a transition");
+    snapshot.field = capture;
+    snapshot.field.after.identity.generation++;
+    require(!evaluate_season_world(calendar, snapshot), "admitted a reused index from a different lifetime");
+    snapshot.field = capture;
+    snapshot.field.normal_completion->index++;
+    require(!evaluate_season_world(calendar, snapshot), "admitted completion for another index");
+    snapshot.field = capture;
+    snapshot.field.normal_completion->generation++;
+    require(!evaluate_season_world(calendar, snapshot), "admitted completion from another lifetime");
+    const NativeFieldIdentity unselected{8, 0xffff};
+    snapshot.field = {{unselected, 0x18}, {unselected, 0x18}, unselected, field_time};
+    require(!evaluate_season_world(calendar, snapshot), "admitted an unselected field");
+    const NativeFieldIdentity unassigned{0, 0};
+    snapshot.field = {{unassigned, 0x18}, {unassigned, 0x18}, unassigned, field_time};
+    require(!evaluate_season_world(calendar, snapshot), "admitted a field without a lifetime identity");
+
+    snapshot.field = capture;
     const auto day_one = evaluate_season_world(calendar, snapshot);
     require(day_one && day_one->calendar.season == Season::summer && day_one->calendar.day &&
             day_one->calendar.day->number == 1, "loaded field refused a legitimate day one");
@@ -107,7 +132,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 13 world-plan checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 20 world-plan checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
