@@ -13,6 +13,7 @@ constexpr std::uint64_t scene_vtable = 0x590d1b8;
 constexpr std::uint64_t mesh_vtable = 0x601c330;
 constexpr std::uint64_t pami_ref_vtable = 0x6015150;
 constexpr std::uint64_t pami_parent_vtable = 0x6096520;
+constexpr std::uint64_t pami_header_vtable = 0x6096508;
 constexpr std::size_t max_components = 64;
 constexpr std::size_t max_path_bytes = 256;
 
@@ -42,6 +43,24 @@ bool is_hda_path(std::string_view path) noexcept
     return std::ranges::all_of(stem, [](char ch) {
         return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
     });
+}
+
+std::optional<std::string_view> copied_hda_path(
+    std::uint64_t owner_link, CopiedNativeBytes string_data, CopiedNativeBytes path_text) noexcept
+{
+    if (!present(string_data, 8) || !present(path_text, 1)
+        || owner_link != string_data.address
+        || value_at<std::uint64_t>(string_data.bytes, 0) != path_text.address) {
+        return std::nullopt;
+    }
+    const auto text = path_text.bytes.first(std::min(path_text.bytes.size(), max_path_bytes));
+    const auto end = std::ranges::find(text, 0);
+    if (end == text.end()) {
+        return std::nullopt;
+    }
+    const std::string_view path(reinterpret_cast<const char*>(text.data()),
+                                static_cast<std::size_t>(end - text.begin()));
+    return is_hda_path(path) ? std::optional{path} : std::nullopt;
 }
 
 char windows_path_char(char ch) noexcept
@@ -77,8 +96,7 @@ std::optional<ObservedWaterSource> decode_native_water_source(
     if (copy.initialization_return_rva != scene_init_return
         || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - pami_parent_vtable
         || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x170)
-        || !present(copy.mesh_scene_link, 0x10) || !present(copy.path_string, 8)
-        || !present(copy.path_text, 1)) {
+        || !present(copy.mesh_scene_link, 0x10)) {
         return std::nullopt;
     }
     const auto scene = copy.scene.bytes;
@@ -92,9 +110,7 @@ std::optional<ObservedWaterSource> decode_native_water_source(
         || value_at<std::uint64_t>(scene, 0x210) != copy.component_list.address
         || value_at<std::uint64_t>(mesh, 0x60) != copy.mesh_scene_link.address
         || copy.scene.address > std::numeric_limits<std::uint64_t>::max() - 0x28
-        || value_at<std::uint64_t>(copy.mesh_scene_link.bytes, 8) != copy.scene.address + 0x28
-        || value_at<std::uint64_t>(mesh, 0x160) != copy.path_string.address
-        || value_at<std::uint64_t>(copy.path_string.bytes, 0) != copy.path_text.address) {
+        || value_at<std::uint64_t>(copy.mesh_scene_link.bytes, 8) != copy.scene.address + 0x28) {
         return std::nullopt;
     }
 
@@ -108,36 +124,39 @@ std::optional<ObservedWaterSource> decode_native_water_source(
         return std::nullopt;
     }
 
-    const auto text = copy.path_text.bytes.first(std::min(copy.path_text.bytes.size(), max_path_bytes));
-    const auto end = std::ranges::find(text, 0);
-    if (end == text.end()) {
-        return std::nullopt;
-    }
-    const std::string_view path(reinterpret_cast<const char*>(text.data()),
-                                static_cast<std::size_t>(end - text.begin()));
+    const auto path = copied_hda_path(value_at<std::uint64_t>(mesh, 0x160), copy.path_string, copy.path_text);
     const auto uuid = value_at<std::array<std::uint8_t, 16>>(scene, 0x200);
-    if (!is_hda_path(path) || std::ranges::all_of(uuid, [](auto byte) { return byte == 0; })) {
+    if (!path || std::ranges::all_of(uuid, [](auto byte) { return byte == 0; })) {
         return std::nullopt;
     }
     return ObservedWaterSource{copy.image_base, {value_at<std::uint64_t>(mesh, 0x168), copy.resource_generation},
-                               path, uuid};
+                               *path, uuid};
 }
 
 std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
-    const ObservedWaterSource& source, CopiedNativeBytes parent,
+    const ObservedWaterSource& source, const RetainedPamiCopy& retained,
     const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored) noexcept
 {
-    if (source.resource != delivered.resource || source.resource.header == 0 || source.resource.generation == 0
+    const auto parent = retained.parent;
+    if (source.resource != delivered.resource || source.resource != retained.resource
+        || source.resource.header < 0x28 || source.resource.generation == 0
         || (authored.root != WaterArchiveRoot::base && authored.root != WaterArchiveRoot::dlc_01)
         || source.pami_path != authored.pami_path || delivered.pami_path != authored.pami_path
         || !matches_package_read(delivered, authored)
         || delivered.decoded_sha256 != authored.decoded_sha256
         || std::ranges::all_of(authored.decoded_sha256, [](auto byte) { return byte == 0; })
-        || !present(parent, 0x59) || source.resource.header < 0x28
+        || !present(parent, 0x1e0)
         || parent.address != source.resource.header - 0x28
         || source.image_base == 0 || source.image_base > std::numeric_limits<std::uint64_t>::max() - pami_parent_vtable
         || value_at<std::uint64_t>(parent.bytes, 0) != source.image_base + pami_parent_vtable
-        || parent.bytes[0x3d] != 0 || parent.bytes[0x58] < 5) {
+        || value_at<std::uint64_t>(parent.bytes, 0x28) != source.image_base + pami_header_vtable
+        || parent.bytes[0x3d] != 0 || parent.bytes[0x58] < 5
+        || std::ranges::all_of(source.scene_uuid, [](auto byte) { return byte == 0; })) {
+        return std::nullopt;
+    }
+    const auto path = copied_hda_path(value_at<std::uint64_t>(parent.bytes, 0x1d8),
+                                      retained.path_string, retained.path_text);
+    if (!path || *path != source.pami_path) {
         return std::nullopt;
     }
     return AuthoredWaterIdentity{authored.root, source.pami_path, source.scene_uuid};

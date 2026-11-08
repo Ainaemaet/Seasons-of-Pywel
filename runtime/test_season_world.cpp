@@ -45,15 +45,21 @@ struct WaterSourceFixture {
     std::array<std::uint8_t, 0x21c> scene{};
     std::array<std::uint8_t, 16> list{};
     std::array<std::uint8_t, 0x170> mesh{};
-    std::array<std::uint8_t, 0x59> parent{};
+    std::array<std::uint8_t, 0x1e0> parent{};
     std::array<std::uint8_t, 16> weak{};
     std::array<std::uint8_t, 8> string_data{};
     std::array<std::uint8_t, 64> path{};
-    const std::uint64_t parent_address = 0x180000;
+    std::array<std::uint8_t, 8> parent_string{};
+    std::array<std::uint8_t, 64> parent_path{};
     NativeWaterSourceCopy copy{
         0x140000000, 0x3df53e4, 21,
         {0x110000, scene}, {0x120000, list}, {0x130000, mesh},
         {0x140000, weak}, {0x150000, string_data}, {0x160000, path}
+    };
+
+    RetainedPamiCopy retained{
+        {0x180028, copy.resource_generation},
+        {0x180000, parent}, {0x190000, parent_string}, {0x1a0000, parent_path}
     };
 
     explicit WaterSourceFixture(const AuthoredWaterIdentity& authored)
@@ -68,13 +74,17 @@ struct WaterSourceFixture {
         put(mesh, 0x60, copy.mesh_scene_link.address);
         put(mesh, 0x138, copy.image_base + 0x6015150);
         put(mesh, 0x160, copy.path_string.address);
-        put(mesh, 0x168, parent_address + 0x28);
+        put(mesh, 0x168, retained.resource.header);
         put(parent, 0, copy.image_base + 0x6096520);
+        put(parent, 0x28, copy.image_base + 0x6096508);
+        put(parent, 0x1d8, retained.path_string.address);
+        put(parent_string, 0, retained.path_text.address);
         parent[0x58] = 5;
         put(weak, 8, copy.scene.address + 0x28);
         put(string_data, 0, copy.path_text.address);
         require(authored.pami_path.size() < path.size(), "fixture path is too long");
         std::memcpy(path.data(), authored.pami_path.data(), authored.pami_path.size());
+        parent_path = path;
     }
 
     void verify_refusals()
@@ -135,7 +145,7 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
 {
     const auto source = decode_native_water_source(fixture.copy);
     require(source.has_value(), "missing copied source identity");
-    const CopiedNativeBytes parent{fixture.parent_address, fixture.parent};
+    const auto& parent = fixture.retained;
     const AuthoredWaterAsset river{nas.root, nas.pami_path,
         "H:/SteamLibrary/steamapps/common/Crimson Desert/0015/2.paz", 525020224, 951, 951, 48,
         digest("39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3")};
@@ -146,6 +156,35 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
     const auto joined = qualify_native_water_origin(*source, parent, delivery, river);
     require(joined == nas,
             "qualified payload did not match the authored water identity");
+
+    auto mismatched_parent = parent;
+    mismatched_parent.resource.generation--;
+    require(!qualify_native_water_origin(*source, mismatched_parent, delivery, river),
+            "accepted a parent copied from the prior lifetime");
+    mismatched_parent = parent;
+    mismatched_parent.parent.bytes = mismatched_parent.parent.bytes.first(0x1df);
+    require(!qualify_native_water_origin(*source, mismatched_parent, delivery, river),
+            "accepted a truncated parent without its retained request path");
+    mismatched_parent = parent;
+    mismatched_parent.path_string = fixture.copy.path_string;
+    require(!qualify_native_water_origin(*source, mismatched_parent, delivery, river),
+            "accepted the scene's path buffer as the parent's unrelated string storage");
+    mismatched_parent = parent;
+    mismatched_parent.path_text = fixture.copy.path_text;
+    require(!qualify_native_water_origin(*source, mismatched_parent, delivery, river),
+            "accepted the scene's path bytes at a different address");
+    mismatched_parent = parent;
+    mismatched_parent.path_text.bytes = mismatched_parent.path_text.bytes.first(nas.pami_path.size());
+    require(!qualify_native_water_origin(*source, mismatched_parent, delivery, river),
+            "accepted an unterminated parent path");
+    fixture.parent_path[20] = 'z';
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted a typed parent retained for a different path");
+    fixture.parent_path = fixture.path;
+    put(fixture.parent, 0x28, fixture.copy.image_base + 0x6096510);
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted the adjacent interface vtable as the retained resource header");
+    put(fixture.parent, 0x28, fixture.copy.image_base + 0x6096508);
 
     auto changed = delivery;
     changed.opened_paz_path = {};
@@ -199,14 +238,14 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
     const auto pending = decode_native_water_source(fixture.copy);
     require(pending && !qualify_native_water_origin(*pending, parent, delivery, river),
             "early Scene observation should exist without claiming provenance");
-    put(fixture.mesh, 0x168, fixture.parent_address + 0x28);
+    put(fixture.mesh, 0x168, fixture.retained.resource.header);
 
     auto sea = nas;
     sea.pami_path = "leveldata/hda/hda_77b21e715f6d007020.pami";
     WaterSourceFixture sea_fixture(sea);
     const auto sea_source = decode_native_water_source(sea_fixture.copy);
     require(sea_source.has_value(), "missing copied sea source");
-    const CopiedNativeBytes sea_parent{sea_fixture.parent_address, sea_fixture.parent};
+    const auto& sea_parent = sea_fixture.retained;
     const AuthoredWaterAsset base_asset{WaterArchiveRoot::base, sea.pami_path,
         "H:/SteamLibrary/steamapps/common/Crimson Desert/0015/3.paz", 380223264, 417, 417, 48,
         digest("8f9be8ad2db44f28069cadc86363a3d2bf5c6727222a6391a335773365db6a3e")};
@@ -427,7 +466,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 68 world-plan, water-part and source checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 75 world-plan, water-part and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -36,6 +36,13 @@ struct ObservedWaterSource {
     std::array<std::uint8_t, 16> scene_uuid;
 };
 
+struct RetainedPamiCopy {
+    PamiResourceLifetime resource;
+    CopiedNativeBytes parent;
+    CopiedNativeBytes path_string;
+    CopiedNativeBytes path_text;
+};
+
 using PamiDigest = std::array<std::uint8_t, 32>;
 
 struct DeliveredWaterAsset {
@@ -67,10 +74,10 @@ std::optional<ObservedWaterSource> decode_native_water_source(
     const NativeWaterSourceCopy& copy) noexcept;
 
 // Require a completed native package observation and a catalog row selected
-// for that root and path. Parent bytes must be copied while that resource is
-// still owned. The digest covers the decoded PAMI payload.
+// for that root and path. Copy the parent and its retained path while the
+// same resource lifetime is owned. The digest covers the decoded PAMI payload.
 std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
-    const ObservedWaterSource& source, CopiedNativeBytes parent,
+    const ObservedWaterSource& source, const RetainedPamiCopy& retained,
     const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored) noexcept;
 
 }  // namespace pywel
