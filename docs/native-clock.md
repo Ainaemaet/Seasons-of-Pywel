@@ -24,3 +24,25 @@ A positive day can therefore come from a fallback. Live use requires a
 verified loaded-world owner and lifecycle boundary before the calendar
 can treat a copied value as confirmed. The offline decoder does not
 read game memory or use the native call addresses.
+
+## Copied FieldTime records
+
+The exact 2.04.08 image registers 0x22a9bb0 as the CommonField method
+getCurrentFieldTime at 0x1623901. The UITimeOfDayEvent producer at
+0xb408d0 calls that getter and copies a 32-byte time record into its event.
+The UI producer has a local-clock override path, so its outgoing payload
+alone does not qualify a world snapshot.
+
+The native arithmetic writes little-endian 32-bit day, hour, minute,
+second and millisecond fields at offsets 0, 4, 8, 12 and 16. The inverse
+uses those same fields. The independent decoder accepts one copied
+32-byte record, validates these fields, and returns the same day and
+millisecond-of-day type as the tick decoder. It leaves ancillary bytes
+unused.
+
+The two native fallback records at 0x6ead998 and 0x6ead9b8 have identical
+bytes for day 1 at noon. A genuine loaded-field reading can have those
+same values. The world evaluator therefore keeps field readiness separate
+from clock decoding. This component supplies no native hook or lifetime
+guarantee. The loaded-field witness and the clock must still be captured
+from the same qualified owner.

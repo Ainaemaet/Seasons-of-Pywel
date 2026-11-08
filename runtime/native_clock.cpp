@@ -1,5 +1,8 @@
 #include "native_clock.hpp"
 
+#include <array>
+#include <bit>
+#include <cstring>
 #include <limits>
 
 namespace pywel {
@@ -23,6 +26,23 @@ std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexc
         display_time = within_day * 2 - (dusk - dawn);
     }
     return NativeClockReading{static_cast<std::uint32_t>(day), static_cast<std::uint32_t>(display_time)};
+}
+
+std::optional<NativeClockReading> decode_native_field_time(
+    std::span<const std::uint8_t> record) noexcept
+{
+    if (record.size() != native_field_time_bytes) {
+        return std::nullopt;
+    }
+
+    static_assert(std::endian::native == std::endian::little);
+    std::array<std::uint32_t, 5> values{};
+    std::memcpy(values.data(), record.data(), values.size() * sizeof(values[0]));
+    const auto [day, hour, minute, second, millisecond] = values;
+    if (day == 0 || hour >= 24 || minute >= 60 || second >= 60 || millisecond >= 1000) {
+        return std::nullopt;
+    }
+    return NativeClockReading{day, ((hour * 60 + minute) * 60 + second) * 1000 + millisecond};
 }
 
 }  // namespace pywel

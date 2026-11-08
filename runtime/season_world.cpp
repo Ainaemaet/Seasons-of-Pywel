@@ -1,7 +1,6 @@
 #include "season_world.hpp"
 
 #include "climate_grid.hpp"
-#include "native_clock.hpp"
 
 #include <utility>
 
@@ -13,8 +12,8 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
     if (!snapshot.field_loaded || snapshot.baseline_climate.size() != climate_texels) {
         return std::nullopt;
     }
-    const auto clock = snapshot.clock_ticks ? decode_native_clock(*snapshot.clock_ticks) : std::nullopt;
-    const auto calendar = read_calendar(settings, clock ? std::optional<std::int64_t>{clock->day} : std::nullopt);
+    const auto game_day = snapshot.clock ? std::optional<std::int64_t>{snapshot.clock->day} : std::nullopt;
+    const auto calendar = read_calendar(settings, game_day);
     if (!calendar) {
         return std::nullopt;
     }

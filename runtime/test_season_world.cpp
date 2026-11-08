@@ -34,7 +34,6 @@ std::vector<std::uint32_t> load_baseline(const char* path)
 
 void verify(std::span<const std::uint32_t> climate)
 {
-    constexpr std::uint64_t native_day = 75'600'000;
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
     require(bank && *bank > 25.28f && *bank < 25.29f, "wrong native Nas River input");
 
@@ -45,7 +44,9 @@ void verify(std::span<const std::uint32_t> climate)
     sites[3].world_x = std::numeric_limits<float>::infinity();
     const WaterContact contacts[]{{0, 1}, {1, 2}};
     const std::optional<std::size_t> feeds[]{0u, 1u, 2u, 3u, std::nullopt};
-    SeasonWorldSnapshot snapshot{true, native_day * 64, climate, sites, contacts, feeds};
+    std::array<std::uint8_t, native_field_time_bytes> field_time{};
+    field_time[0] = 64;
+    SeasonWorldSnapshot snapshot{true, decode_native_field_time(field_time), climate, sites, contacts, feeds};
     const CalendarSettings calendar;
     auto plan = evaluate_season_world(calendar, snapshot);
     require(plan && plan->calendar.season == Season::winter && plan->calendar.day &&
@@ -62,22 +63,29 @@ void verify(std::span<const std::uint32_t> climate)
     plan = evaluate_season_world(calendar, snapshot);
     require(plan && plan->water[0] == IceCover::thin && plan->curtains[0] == CurtainCover::flowing,
             "thin river should leave the curtain flowing");
-    snapshot.clock_ticks = native_day * 91;
+    field_time[0] = 91;
+    snapshot.clock = decode_native_field_time(field_time);
     plan = evaluate_season_world(calendar, snapshot);
     require(plan && plan->calendar.season == Season::spring && plan->water[0] == IceCover::open &&
             plan->curtains[0] == CurtainCover::flowing, "spring did not thaw the river and curtains");
 
-    snapshot.clock_ticks = std::nullopt;
+    snapshot.clock.reset();
     require(!evaluate_season_world(calendar, snapshot), "day mode admitted an unavailable clock");
     auto fixed = calendar;
     fixed.fixed_season = Season::winter;
     require(evaluate_season_world(fixed, snapshot).has_value(), "fixed winter incorrectly needs a clock");
     snapshot.field_loaded = false;
-    snapshot.clock_ticks = native_day + 37'800'000;
+    field_time[0] = 1;
+    field_time[4] = 12;
+    field_time[22] = 12;
+    snapshot.clock = decode_native_field_time(field_time);
     require(!evaluate_season_world(calendar, snapshot) && !evaluate_season_world(fixed, snapshot),
-            "unloaded field accepted a plausible day one or fixed profile");
-
+            "unloaded field accepted the day-one noon fallback or fixed profile");
     snapshot.field_loaded = true;
+    const auto day_one = evaluate_season_world(calendar, snapshot);
+    require(day_one && day_one->calendar.season == Season::summer && day_one->calendar.day &&
+            day_one->calendar.day->number == 1, "loaded field refused a legitimate day one");
+
     snapshot.baseline_climate = {};
     require(!evaluate_season_world(fixed, snapshot), "world plan used an unavailable climate map");
     snapshot.baseline_climate = climate;
@@ -99,7 +107,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 12 world-plan checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 13 world-plan checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

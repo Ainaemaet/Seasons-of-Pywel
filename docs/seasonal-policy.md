@@ -77,8 +77,9 @@ evidence.
 
 The world evaluator connects the native-clock decoder, calendar, base climate
 sampler, regional temperature and connected Auto ice rules. It takes copied
-data from one loaded field. A day-driven profile needs qualified clock ticks.
-Fixed seasons can proceed without ticks when the field and climate are ready.
+data from one loaded field. A day-driven profile needs a qualified decoded
+clock reading. Fixed seasons can proceed without one when the field and
+climate are ready.
 The adapter must establish field readiness independently of the native
 formatter's fallback clock.
 
@@ -89,7 +90,7 @@ remains open. Unknown feed identity or an unavailable upstream result yields
 no curtain request. Out-of-range body links refuse the snapshot.
 
 The offline fixture uses the exact native climate at the recorded Nas River
-mark. It supplies synthetic contacts, weather, feed links and clock ticks to
+mark. It supplies synthetic contacts, weather, feed links and clock records to
 verify the combined decision path. This is an Auto ice request calculation.
 The game integration must still qualify actual field snapshots, upstream
 ownership, and the publication of paired visual and physical changes.

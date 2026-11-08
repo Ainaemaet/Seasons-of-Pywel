@@ -1,5 +1,6 @@
 #pragma once
 
+#include "native_clock.hpp"
 #include "seasonal_policy.hpp"
 
 #include <cstdint>
@@ -21,7 +22,7 @@ struct SeasonWorldSnapshot {
     // Both witnesses come from the same qualified loaded field. The native
     // formatter can return day one at noon when no world clock is available.
     bool field_loaded;
-    std::optional<std::uint64_t> clock_ticks;
+    std::optional<NativeClockReading> clock;
     std::span<const std::uint32_t> baseline_climate;
     std::span<const LocatedWaterSite> water;
     std::span<const WaterContact> contacts;
