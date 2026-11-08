@@ -2,6 +2,7 @@
 #include "native_water_source.hpp"
 #include "season_world.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -362,6 +363,111 @@ void verify_water_level_reach(const NativeFieldCapture& field, const AuthoredWat
     require(!prepare_water_level_batch(incomplete, members), "accepted a field change during the batch capture");
 }
 
+void verify_water_level_publication(const NativeFieldCapture& field, const AuthoredWaterIdentity& nas)
+{
+    // Placement identities are authored. Reach closure and every publication
+    // outcome in this fixture are simulated.
+    const AuthoredWaterIdentity middle{
+        WaterArchiveRoot::base, "leveldata/hda/hda_2e89776c5ed808ee448dded30.pami",
+        {0x6c, 0x77, 0x89, 0x2e, 0xee, 0x08, 0xd8, 0x5e, 0xd3, 0xde, 0x8d, 0x44, 0, 0, 0, 0}
+    };
+    const AuthoredWaterIdentity downstream{
+        WaterArchiveRoot::base, "leveldata/hda/hda_e0b12e465205008d30.pami",
+        {0x46, 0x2e, 0xb1, 0xe0, 0x8d, 0, 0x05, 0x52, 0x03, 0, 0, 0, 0, 0, 0, 0}
+    };
+    const std::array bodies{nas, middle, downstream};
+    const WaterLevelReach reach{field, 12, bodies};
+    std::array<WaterLevelMember, 3> members{};
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        const WaterChangeRequest committed{field.before.identity, bodies[i], 10, {IceCover::open, 0}};
+        const WaterChangeRequest desired{field.before.identity, bodies[i], 12, {IceCover::thick, 3}};
+        members[i] = {WaterKind::river, committed, desired, prepared_parts(desired)};
+    }
+    const auto prepared = prepare_water_level_batch(reach, members);
+    require(prepared && prepared->size() == 3, "three-body reach did not prepare");
+
+    const auto original = std::array{members[0].committed, members[1].committed, members[2].committed};
+    const auto raised = std::array{members[0].desired, members[1].desired, members[2].desired};
+    struct PublishedState {
+        std::array<WaterChangeRequest, 3> visible;
+        std::array<WaterChangeRequest, 3> physical;
+    };
+    PublishedState active{original, original};
+    const auto attempt = [&](const WaterLevelReach& fresh_reach,
+                             const std::array<WaterLevelMember, 3>& fresh, bool staging_failed = false) {
+        if (!revalidate_water_level_batch(*prepared, fresh_reach, fresh)) {
+            return false;
+        }
+        auto staged = active;
+        for (const auto& change : *prepared) {
+            const auto body = std::ranges::find(bodies, change.expected.body);
+            require(body != bodies.end(), "fixture lost a placement");
+            const auto i = static_cast<std::size_t>(body - bodies.begin());
+            staged.visible[i] = change.desired;
+            staged.physical[i] = change.desired;
+        }
+        if (staging_failed) {
+            return false;
+        }
+        active = staged;
+        return true;
+    };
+    const auto preserved = [&] { return active.visible == original && active.physical == original; };
+
+    auto fresh = members;
+    fresh[1].parts.collision.reset();
+    require(!attempt(reach, fresh) && preserved(), "lost collision changed the published reach");
+    fresh = members;
+    fresh[1].committed.revision++;
+    require(!attempt(reach, fresh) && preserved(), "a member changed after preparation");
+    fresh = members;
+    auto changed_reach = reach;
+    auto changed_bodies = bodies;
+    changed_bodies[2].scene_uuid[0]++;
+    changed_reach.complete_members = changed_bodies;
+    fresh[2].committed.body = changed_bodies[2];
+    fresh[2].desired.body = changed_bodies[2];
+    fresh[2].parts = prepared_parts(fresh[2].desired);
+    require(prepare_water_level_batch(changed_reach, fresh).has_value()
+            && !attempt(changed_reach, fresh) && preserved(), "substituted placement reused the old batch");
+
+    fresh = members;
+    auto new_lifetime = reach;
+    new_lifetime.field.before.identity.generation++;
+    new_lifetime.field.after.identity = new_lifetime.field.before.identity;
+    new_lifetime.field.normal_completion = new_lifetime.field.before.identity;
+    for (auto& member : fresh) {
+        member.committed.field = new_lifetime.field.before.identity;
+        member.desired.field = new_lifetime.field.before.identity;
+        member.parts = prepared_parts(member.desired);
+    }
+    require(prepare_water_level_batch(new_lifetime, fresh).has_value()
+            && !attempt(new_lifetime, fresh) && preserved(), "reloaded field reused the old batch");
+
+    fresh = members;
+    auto newer = reach;
+    newer.revision++;
+    for (auto& member : fresh) {
+        member.desired.revision = newer.revision;
+        member.parts = prepared_parts(member.desired);
+    }
+    require(!attempt(newer, fresh) && preserved(), "newer request accepted an older prepared batch");
+    require(!attempt(reach, members, true) && preserved(), "failed staging changed the published reach");
+
+    fresh = {members[2], members[0], members[1]};
+    const std::array reordered_bodies{downstream, middle, nas};
+    auto reordered = reach;
+    reordered.complete_members = reordered_bodies;
+    require(attempt(reordered, fresh) && active.visible == raised && active.physical == raised,
+            "retry with the same reordered membership did not publish together");
+    for (auto& member : members) {
+        member.committed = member.desired;
+        member.parts = {};
+    }
+    require(!attempt(reach, members) && active.visible == raised && active.physical == raised,
+            "retry re-published an already committed height batch");
+}
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -551,6 +657,7 @@ void verify(std::span<const std::uint32_t> climate)
     snapshot.upstream_feeds = invalid_feed;
     require(!evaluate_season_world(fixed, snapshot), "world plan accepted an invalid curtain feed");
     verify_water_level_reach(capture, nas);
+    verify_water_level_publication(capture, nas);
 }
 
 }  // namespace
@@ -562,7 +669,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 93 world-plan, water-part, reach and source checks using the native Nas River climate fixture\n";
+    std::cout << "Verified world-plan, water-part, reach, publication and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -150,8 +150,8 @@ std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
     }
 
     std::map<WaterBodyKey, const WaterLevelMember*> by_body;
-    for (const auto& member : members) {
-        if (!by_body.emplace(water_body_key(member.committed.body), &member).second) {
+    for (const auto& body : reach.complete_members) {
+        if (!by_body.try_emplace(water_body_key(body), nullptr).second) {
             return std::nullopt;
         }
     }
@@ -159,19 +159,15 @@ std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
     const auto field = reach.field.before.identity;
     const auto offset = members.front().desired.target.level_offset;
     bool height_changes = false;
-    std::vector<WaterLevelChange> batch;
-    batch.reserve(members.size());
-    for (const auto& body : reach.complete_members) {
-        const auto match = by_body.find(water_body_key(body));
-        if (match == by_body.end()) {
-            return std::nullopt;
-        }
-        const auto& [kind, committed, desired, parts] = *match->second;
-        by_body.erase(match);
-
+    for (const auto& member : members) {
+        const auto& committed = member.committed;
+        const auto& desired = member.desired;
+        const auto kind = member.kind;
+        const auto match = by_body.find(water_body_key(committed.body));
         const auto cover = fixed_water_cover(kind, desired.target.ice);
-        if (!valid_water_request(committed) || !valid_water_request(desired)
-            || committed.field != field || desired.field != field || desired.body != body
+        if (match == by_body.end() || match->second
+            || !valid_water_request(committed) || !valid_water_request(desired)
+            || committed.field != field || desired.field != field || desired.body != committed.body
             || committed.revision > reach.revision || desired.revision != reach.revision
             || desired.target.level_offset != offset || cover != desired.target.ice
             || (kind == WaterKind::sea
@@ -179,21 +175,37 @@ std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
             return std::nullopt;
         }
 
-        height_changes |= committed.target.level_offset != offset;
-        batch.push_back({committed, desired});
+        height_changes = height_changes || committed.target.level_offset != offset;
+        match->second = &member;
     }
     if (!height_changes) {
         return std::vector<WaterLevelChange>{};
     }
 
-    for (const auto& member : members) {
+    // Equal counts and unique matches leave one member at every map entry.
+    std::vector<WaterLevelChange> batch;
+    batch.reserve(members.size());
+    for (const auto& entry : by_body) {
+        const auto& member = *entry.second;
         if (member.committed.target != member.desired.target
             && (member.committed.revision == reach.revision
                 || !all_water_parts_prepared(member.desired, member.parts))) {
             return std::nullopt;
         }
+        batch.push_back({member.committed, member.desired});
     }
     return batch;
+}
+
+bool revalidate_water_level_batch(
+    std::span<const WaterLevelChange> prepared, const WaterLevelReach& current_reach,
+    std::span<const WaterLevelMember> current_members)
+{
+    if (prepared.empty()) {
+        return false;
+    }
+    const auto current = prepare_water_level_batch(current_reach, current_members);
+    return current && std::ranges::equal(prepared, *current);
 }
 
 }  // namespace pywel

@@ -119,13 +119,22 @@ struct WaterLevelMember {
 struct WaterLevelChange {
     WaterChangeRequest expected;
     WaterChangeRequest desired;
+
+    bool operator==(const WaterLevelChange&) const = default;
 };
 
 // Preflight one entire reach. Empty means no height change and nullopt means
-// refused. A nonempty batch includes unchanged members as commit guards. The
-// adapter must recheck membership and expected state before atomic publication.
-// Keep the input path storage alive while using the returned batch.
+// refused. A nonempty batch includes unchanged members as commit guards and
+// is ordered by archive root, asset path and placement UUID. Keep the input
+// path storage alive while using the returned batch.
 std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
     const WaterLevelReach& reach, std::span<const WaterLevelMember> members);
+
+// Compare a prepared batch with fresh reach, committed state and readiness
+// copies at the publication boundary. The adapter must keep that observation
+// stable until the atomic publish. This guard does not publish native state.
+bool revalidate_water_level_batch(
+    std::span<const WaterLevelChange> prepared, const WaterLevelReach& current_reach,
+    std::span<const WaterLevelMember> current_members);
 
 }  // namespace pywel
