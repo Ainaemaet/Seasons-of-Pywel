@@ -136,3 +136,27 @@ native atomic publication and seasonal runoff are separate work.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.
+
+
+## Copied native water source
+
+The pinned 2.04.08 image has a Scene initialization call at 0x3df53df.
+The caller passes the same Scene at 0x3df53cd and keeps its pointer on
+return. The copied-source decoder admits this return point. The separate
+guarded streaming consumer at 0x3df7140 includes removal dispatch.
+Its caller return is insufficient to identify newly registered water.
+
+The decoder takes a bounded Scene copy, its component pointer list, a
+typed Mesh and its typed PAMI reference. The Scene UUID is at +0x200.
+The Scene lists components through +0x210 and +0x218. The Mesh backlink
+at +0x60 resolves through the weak cell's +8 to the same Scene header.
+The PAMI reference starts at Mesh +0x138 and its path slot is at +0x160.
+The result is a view into the copied path buffer.
+
+The reference loader passes the virtual path to the resource manager
+and retains the returned resource handle. The path alone cannot identify
+the physical archive that supplied its bytes. The decoder requires a
+separately resolved archive root and leaves unknown roots unresolved.
+Initialization establishes a source observation. It does not establish
+live registration, streaming lock ownership or the later lifetime of
+a Scene. Those checks stay with the eventual collector.

@@ -1,7 +1,9 @@
 #include "climate_grid.hpp"
+#include "native_water_source.hpp"
 #include "season_world.hpp"
 
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -32,6 +34,84 @@ std::vector<std::uint32_t> load_baseline(const char* path)
     return std::move(*grid);
 }
 
+template<class T, std::size_t N>
+void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, const T& value)
+{
+    require(offset <= N && sizeof(T) <= N - offset, "invalid fixture offset");
+    std::memcpy(bytes.data() + offset, &value, sizeof(T));
+}
+
+struct WaterSourceFixture {
+    std::array<std::uint8_t, 0x21c> scene{};
+    std::array<std::uint8_t, 16> list{};
+    std::array<std::uint8_t, 0x168> mesh{};
+    std::array<std::uint8_t, 16> weak{};
+    std::array<std::uint8_t, 8> string_data{};
+    std::array<std::uint8_t, 64> path{};
+    NativeWaterSourceCopy copy{
+        0x140000000, 0x3df53e4, WaterArchiveRoot::base,
+        {0x110000, scene}, {0x120000, list}, {0x130000, mesh},
+        {0x140000, weak}, {0x150000, string_data}, {0x160000, path}
+    };
+
+    explicit WaterSourceFixture(const AuthoredWaterIdentity& authored)
+    {
+        put(scene, 0x0, copy.image_base + 0x590d1b8);
+        put(scene, 0x200, authored.scene_uuid);
+        put(scene, 0x210, copy.component_list.address);
+        put(scene, 0x218, std::uint32_t{2});
+        put(list, 0, std::uint64_t{0x170000});
+        put(list, 8, copy.mesh.address);
+        put(mesh, 0, copy.image_base + 0x601c330);
+        put(mesh, 0x60, copy.mesh_scene_link.address);
+        put(mesh, 0x138, copy.image_base + 0x6015150);
+        put(mesh, 0x160, copy.path_string.address);
+        put(weak, 8, copy.scene.address + 0x28);
+        put(string_data, 0, copy.path_text.address);
+        require(authored.pami_path.size() < path.size(), "fixture path is too long");
+        std::memcpy(path.data(), authored.pami_path.data(), authored.pami_path.size());
+    }
+
+    void verify_refusals()
+    {
+        auto wrong = copy;
+        wrong.initialization_return_rva = 0x3defd8b;
+        require(!decode_native_water_source(wrong), "removal consumer masqueraded as initialization");
+        wrong = copy;
+        wrong.archive_root.reset();
+        require(!decode_native_water_source(wrong), "inferred the root from a path");
+        wrong = copy;
+        wrong.archive_root = WaterArchiveRoot::dlc_01;
+        const auto dlc = decode_native_water_source(wrong);
+        require(dlc && dlc->root == WaterArchiveRoot::dlc_01, "lost resolved archive provenance");
+        wrong = copy;
+        wrong.scene.bytes = wrong.scene.bytes.first(0x21b);
+        require(!decode_native_water_source(wrong), "accepted a truncated Scene");
+        wrong = copy;
+        wrong.component_list.address++;
+        require(!decode_native_water_source(wrong), "accepted unrelated component storage");
+        wrong = copy;
+        wrong.mesh_scene_link.address++;
+        require(!decode_native_water_source(wrong), "accepted unrelated Mesh owner storage");
+        wrong = copy;
+        wrong.path_text.bytes = wrong.path_text.bytes.first(30);
+        require(!decode_native_water_source(wrong), "accepted an unterminated PAMI path");
+        put(weak, 8, copy.scene.address + 0x30);
+        require(!decode_native_water_source(copy), "accepted a Mesh with the wrong Scene backlink");
+        put(weak, 8, copy.scene.address + 0x28);
+        put(list, 0, copy.mesh.address);
+        require(!decode_native_water_source(copy), "accepted duplicate Mesh membership");
+        put(list, 0, std::uint64_t{0x170000});
+        put(mesh, 0x138, copy.image_base + 0x6015158);
+        require(!decode_native_water_source(copy), "accepted an unrelated resource reference type");
+        put(mesh, 0x138, copy.image_base + 0x6015150);
+        const auto initial = path[0];
+        path[0] = '/';
+        require(!decode_native_water_source(copy), "accepted a noncanonical archive path");
+        path[0] = initial;
+    }
+};
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -42,9 +122,13 @@ void verify(std::span<const std::uint32_t> climate)
         WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
         {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
     };
+    WaterSourceFixture source_fixture(nas);
+    const auto decoded_source = decode_native_water_source(source_fixture.copy);
+    require(decoded_source && *decoded_source == nas, "failed to decode the known Nas River identity");
+    source_fixture.verify_refusals();
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,
                                  RegionClimate::temperate, -1.0f, -8.0f, 6.0f, std::nullopt,
-                                 WaterSourceBinding{nas, nas, identity}};
+                                 WaterSourceBinding{nas, *decoded_source, identity}};
     auto sites = std::array{river, river, river, river};
     sites[1].source->authored.scene_uuid[0]++;
     sites[1].source->registered = sites[1].source->authored;
@@ -225,7 +309,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 39 world-plan and water-part checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 51 world-plan, water-part and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

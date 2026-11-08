@@ -1,0 +1,100 @@
+#include "native_water_source.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <limits>
+
+namespace pywel {
+namespace {
+
+constexpr std::uint32_t scene_init_return = 0x3df53e4;
+constexpr std::uint64_t scene_vtable = 0x590d1b8;
+constexpr std::uint64_t mesh_vtable = 0x601c330;
+constexpr std::uint64_t pami_ref_vtable = 0x6015150;
+constexpr std::size_t max_components = 64;
+constexpr std::size_t max_path_bytes = 256;
+
+template<class T>
+T value_at(std::span<const std::uint8_t> bytes, std::size_t offset) noexcept
+{
+    static_assert(std::endian::native == std::endian::little);
+    T value;
+    std::memcpy(&value, bytes.data() + offset, sizeof(value));
+    return value;
+}
+
+bool present(CopiedNativeBytes range, std::size_t minimum) noexcept
+{
+    return range.address != 0 && range.bytes.size() >= minimum;
+}
+
+bool is_hda_path(std::string_view path) noexcept
+{
+    constexpr std::string_view prefix = "leveldata/hda/hda_";
+    constexpr std::string_view suffix = ".pami";
+    if (!path.starts_with(prefix) || !path.ends_with(suffix)
+        || path.size() <= prefix.size() + suffix.size()) {
+        return false;
+    }
+    const auto stem = path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
+    return std::ranges::all_of(stem, [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+    });
+}
+
+}  // namespace
+
+std::optional<AuthoredWaterIdentity> decode_native_water_source(
+    const NativeWaterSourceCopy& copy) noexcept
+{
+    if (copy.initialization_return_rva != scene_init_return
+        || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - mesh_vtable
+        || (copy.archive_root != WaterArchiveRoot::base && copy.archive_root != WaterArchiveRoot::dlc_01)
+        || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x168)
+        || !present(copy.mesh_scene_link, 0x10) || !present(copy.path_string, 8)
+        || !present(copy.path_text, 1)) {
+        return std::nullopt;
+    }
+    const auto scene = copy.scene.bytes;
+    const auto mesh = copy.mesh.bytes;
+    const auto count = value_at<std::uint32_t>(scene, 0x218);
+    if (value_at<std::uint64_t>(scene, 0) != copy.image_base + scene_vtable
+        || value_at<std::uint64_t>(mesh, 0) != copy.image_base + mesh_vtable
+        || value_at<std::uint64_t>(mesh, 0x138) != copy.image_base + pami_ref_vtable
+        || count == 0 || count > max_components
+        || !present(copy.component_list, count * sizeof(std::uint64_t))
+        || value_at<std::uint64_t>(scene, 0x210) != copy.component_list.address
+        || value_at<std::uint64_t>(mesh, 0x60) != copy.mesh_scene_link.address
+        || copy.scene.address > std::numeric_limits<std::uint64_t>::max() - 0x28
+        || value_at<std::uint64_t>(copy.mesh_scene_link.bytes, 8) != copy.scene.address + 0x28
+        || value_at<std::uint64_t>(mesh, 0x160) != copy.path_string.address
+        || value_at<std::uint64_t>(copy.path_string.bytes, 0) != copy.path_text.address) {
+        return std::nullopt;
+    }
+
+    unsigned mesh_memberships = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (value_at<std::uint64_t>(copy.component_list.bytes, i * 8) == copy.mesh.address) {
+            ++mesh_memberships;
+        }
+    }
+    if (mesh_memberships != 1) {
+        return std::nullopt;
+    }
+
+    const auto text = copy.path_text.bytes.first(std::min(copy.path_text.bytes.size(), max_path_bytes));
+    const auto end = std::ranges::find(text, 0);
+    if (end == text.end()) {
+        return std::nullopt;
+    }
+    const std::string_view path(reinterpret_cast<const char*>(text.data()),
+                                static_cast<std::size_t>(end - text.begin()));
+    const auto uuid = value_at<std::array<std::uint8_t, 16>>(scene, 0x200);
+    if (!is_hda_path(path) || std::ranges::all_of(uuid, [](auto byte) { return byte == 0; })) {
+        return std::nullopt;
+    }
+    return AuthoredWaterIdentity{*copy.archive_root, path, uuid};
+}
+
+}  // namespace pywel
