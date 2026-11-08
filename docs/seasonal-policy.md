@@ -1,0 +1,42 @@
+# Regional temperature and freshwater ice
+
+The regional policy combines a qualified native daytime-high sample, the
+calendar shift, a supplied sum of regional adjustments, a nonpositive
+cold-wave adjustment and up to six degrees of eligible winter snow cooling.
+The result stays in the native temperature-map range. The caller must
+identify the region and provide the effects already resolved for that
+location. The model leaves an unclassified location unavailable.
+
+During winter, an arid region uses the Summer shift and skips deep-snow
+cooling. A location identified as permanently cold keeps its authored high.
+This slice leaves cold difficulty and night temperature to a separate
+policy. It does not infer region class from temperature alone.
+
+Auto ice consumes the composed daytime high. The independent thresholds
+come from the recorded freshwater behavior.
+
+| Body | Thin | Thick | Solid |
+| --- | ---: | ---: | ---: |
+| Lake or pond, normal or unknown depth | −2°C | −8°C | −16°C |
+| Lake or pond, known depth between 0 and 1 m | 0°C | −6°C | −14°C |
+| River | −6°C | −12°C | −20°C |
+| Swamp | −4°C | −10°C | −18°C |
+
+The thresholds are inclusive and apply in either warming or cooling.
+Freshwater variants are selected in Winter. Sea remains open under this
+policy. Missing temperature or water identity leaves an existing committed
+state alone. Rendering, waterfall source identity, linked bodies,
+collision and climate-dependent sea ice need their own integration.
+
+The CPU fixture reads the exact local Nas River control DDS. A fixed Winter
+shift and the documented Hernand adjustment give about 0.29°C at the
+recorded mark before weather. Supplying the maximum eligible snow cooling
+lowers that to about −5.71°C. That crosses the default ground-cover
+threshold while leaving the river above its Thin threshold. The
+fixture also supplies an additional one-degree cold wave, which moves the
+same inputs across the river threshold. These are separate offline inputs.
+
+The behavior references are the project’s recorded climate/Auto ice
+contract and retained build 179 settings. This module contains newly
+written policy code. The control DDS used by the fixture comes from the
+local game archive and stays outside source control.
