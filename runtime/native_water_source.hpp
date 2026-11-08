@@ -40,14 +40,24 @@ using PamiDigest = std::array<std::uint8_t, 32>;
 
 struct DeliveredWaterAsset {
     PamiResourceLifetime resource;
-    std::optional<WaterArchiveRoot> selected_root;
     std::string_view pami_path;
+    // Canonical drive-absolute path of the opened native PAZ, captured at
+    // successful delivery. A loose replacement has no package receipt.
+    std::string_view opened_paz_path;
+    std::span<const std::uint8_t> package_descriptor;
+    std::uint32_t decoded_bytes;
     PamiDigest decoded_sha256;
 };
 
 struct AuthoredWaterAsset {
     WaterArchiveRoot root;
     std::string_view pami_path;
+    // Verified against the PAMT in this exact physical archive root.
+    std::string_view absolute_paz_path;
+    std::uint32_t byte_offset;
+    std::uint32_t packed_bytes;
+    std::uint32_t decoded_bytes;
+    std::uint8_t packing;
     PamiDigest decoded_sha256;
 };
 

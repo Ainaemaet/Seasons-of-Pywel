@@ -121,22 +121,60 @@ PamiDigest digest(std::string_view hex)
     return bytes;
 }
 
+std::array<std::uint8_t, 20> pack_descriptor(const AuthoredWaterAsset& asset)
+{
+    std::array<std::uint8_t, 20> bytes{};
+    put(bytes, 0, asset.byte_offset);
+    put(bytes, 4, asset.packed_bytes);
+    put(bytes, 8, asset.decoded_bytes);
+    bytes[12] = asset.packing;
+    return bytes;
+}
+
 AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, WaterSourceFixture& fixture)
 {
     const auto source = decode_native_water_source(fixture.copy);
     require(source.has_value(), "missing copied source identity");
     const CopiedNativeBytes parent{fixture.parent_address, fixture.parent};
     const AuthoredWaterAsset river{nas.root, nas.pami_path,
+        "H:/SteamLibrary/steamapps/common/Crimson Desert/0015/2.paz", 525020224, 951, 951, 48,
         digest("39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3")};
-    const DeliveredWaterAsset delivery{source->resource, nas.root, nas.pami_path, river.decoded_sha256};
+    auto river_descriptor = pack_descriptor(river);
+    const DeliveredWaterAsset delivery{source->resource, nas.pami_path,
+        R"(h:\SteamLibrary\steamapps\common\crimson desert\0015\2.PAZ)",
+        river_descriptor, river.decoded_bytes, river.decoded_sha256};
     const auto joined = qualify_native_water_origin(*source, parent, delivery, river);
     require(joined == nas,
             "qualified payload did not match the authored water identity");
 
     auto changed = delivery;
-    changed.selected_root.reset();
+    changed.opened_paz_path = {};
     require(!qualify_native_water_origin(*source, parent, changed, river),
             "accepted matching bytes without an observed physical package");
+    changed = delivery;
+    changed.opened_paz_path = "H:/somewhere-else/0015/2.paz";
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted the same pack ordinal in a different installation");
+    changed = delivery;
+    changed.opened_paz_path = river.pami_path;
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted a loose replacement as a native package read");
+    changed = delivery;
+    changed.package_descriptor = changed.package_descriptor.first(19);
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted a truncated package descriptor");
+    changed = delivery;
+    changed.decoded_bytes--;
+    require(!qualify_native_water_origin(*source, parent, changed, river),
+            "accepted an incomplete decoded payload");
+    put(river_descriptor, 0, river.byte_offset + 1);
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted a different offset in the same package");
+    river_descriptor = pack_descriptor(river);
+    river_descriptor[12] = 0;
+    require(!qualify_native_water_origin(*source, parent, delivery, river),
+            "accepted a descriptor with a different packing method");
+    river_descriptor = pack_descriptor(river);
     changed = delivery;
     changed.resource.generation--;
     require(!qualify_native_water_origin(*source, parent, changed, river),
@@ -170,11 +208,14 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
     require(sea_source.has_value(), "missing copied sea source");
     const CopiedNativeBytes sea_parent{sea_fixture.parent_address, sea_fixture.parent};
     const AuthoredWaterAsset base_asset{WaterArchiveRoot::base, sea.pami_path,
+        "H:/SteamLibrary/steamapps/common/Crimson Desert/0015/3.paz", 380223264, 417, 417, 48,
         digest("8f9be8ad2db44f28069cadc86363a3d2bf5c6727222a6391a335773365db6a3e")};
     const AuthoredWaterAsset dlc_asset{WaterArchiveRoot::dlc_01, sea.pami_path,
+        "H:/SteamLibrary/steamapps/common/Crimson Desert/dlc/dlc_01/0015/1.paz", 206547648, 363, 363, 48,
         digest("afa079afb22b0100e3a4023011a552b638a65d1ba66c300f6bef7eadbc1169bc")};
-    const DeliveredWaterAsset dlc_delivery{sea_source->resource, WaterArchiveRoot::dlc_01,
-                                          sea.pami_path, dlc_asset.decoded_sha256};
+    const auto dlc_descriptor = pack_descriptor(dlc_asset);
+    const DeliveredWaterAsset dlc_delivery{sea_source->resource, sea.pami_path,
+        dlc_asset.absolute_paz_path, dlc_descriptor, dlc_asset.decoded_bytes, dlc_asset.decoded_sha256};
     require(!qualify_native_water_origin(*sea_source, sea_parent, dlc_delivery, base_asset),
             "shared path admitted the wrong native archive");
     sea.root = WaterArchiveRoot::dlc_01;
@@ -386,7 +427,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 62 world-plan, water-part and source checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 68 world-plan, water-part and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

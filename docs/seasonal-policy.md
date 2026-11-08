@@ -172,3 +172,18 @@ The future collector still has to connect physical delivery to the
 resource lifetime. It also owns native Scene registration, streaming
 guard and retirement checks. The independent decoder reads only
 caller-owned copied bytes.
+
+
+The synchronous package worker calls 0x1589d20 to resolve the virtual
+request. It receives a concrete filename from 0x155a3f0, which formats
+the selected root, group and PAZ ordinal. The worker passes that
+filename to its file opener. It copies the offset, packed length,
+decoded length and packing byte to the retained file descriptor.
+
+The independent source gate compares a completed observation's
+canonical absolute PAZ filename and descriptor with the verified
+entry from that physical archive. It still requires the full decoded
+payload digest and the matching PAMI resource lifetime. A bare
+basename, loose replacement or different offset cannot qualify.
+This check is for copied observations. The live link from the package
+reader's successful delivery to the retained PAMI handle remains open.

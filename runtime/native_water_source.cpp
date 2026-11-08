@@ -44,6 +44,31 @@ bool is_hda_path(std::string_view path) noexcept
     });
 }
 
+char windows_path_char(char ch) noexcept
+{
+    if (ch == '\\') {
+        return '/';
+    }
+    return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + 'a' - 'A') : ch;
+}
+
+bool matches_package_read(const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored) noexcept
+{
+    const auto path = authored.absolute_paz_path;
+    const auto descriptor = delivered.package_descriptor;
+    if (path.size() < 8 || windows_path_char(path[0]) < 'a' || windows_path_char(path[0]) > 'z'
+        || path[1] != ':' || windows_path_char(path[2]) != '/' || !path.ends_with(".paz")
+        || !std::ranges::equal(delivered.opened_paz_path, path, {}, windows_path_char, windows_path_char)
+        || descriptor.size() != 20 || authored.packed_bytes == 0 || authored.decoded_bytes == 0
+        || delivered.decoded_bytes != authored.decoded_bytes) {
+        return false;
+    }
+    return value_at<std::uint32_t>(descriptor, 0) == authored.byte_offset
+        && value_at<std::uint32_t>(descriptor, 4) == authored.packed_bytes
+        && value_at<std::uint32_t>(descriptor, 8) == authored.decoded_bytes
+        && descriptor[0xc] == authored.packing;
+}
+
 }  // namespace
 
 std::optional<ObservedWaterSource> decode_native_water_source(
@@ -104,8 +129,8 @@ std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
 {
     if (source.resource != delivered.resource || source.resource.header == 0 || source.resource.generation == 0
         || (authored.root != WaterArchiveRoot::base && authored.root != WaterArchiveRoot::dlc_01)
-        || delivered.selected_root != authored.root || source.pami_path != authored.pami_path
-        || delivered.pami_path != authored.pami_path
+        || source.pami_path != authored.pami_path || delivered.pami_path != authored.pami_path
+        || !matches_package_read(delivered, authored)
         || delivered.decoded_sha256 != authored.decoded_sha256
         || std::ranges::all_of(authored.decoded_sha256, [](auto byte) { return byte == 0; })
         || !present(parent, 0x59) || source.resource.header < 0x28
