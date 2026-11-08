@@ -23,11 +23,11 @@ std::filesystem::path module_path(HMODULE module)
     return std::filesystem::path(std::move(path));
 }
 
-void record_boot(const std::filesystem::path& directory, pywel::HostStatus status)
+void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
-    char line[128]{};
-    const int length = std::snprintf(line, sizeof(line), "Pywel Climate bootstrap: %s\r\n",
-                                     pywel::describe_host(status));
+    char line[256]{};
+    const auto message = pywel::describe_startup(status);
+    const int length = std::snprintf(line, sizeof(line), "Pywel Climate bootstrap: %s\r\n", message.c_str());
     if (length <= 0 || static_cast<std::size_t>(length) >= sizeof(line)) {
         return;
     }
@@ -59,7 +59,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) noexcept
 }
 
 // Ultimate ASI Loader invokes this after loading the DLL with its normal
-// deferred loading setting. Bootstrap uses only bounded on-disk verification.
+// deferred loading setting. Bootstrap uses bounded on-disk reads.
 extern "C" __declspec(dllexport) void InitializeASI() noexcept
 {
     if (!self || initialized.test_and_set(std::memory_order_relaxed)) {
@@ -67,11 +67,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
     }
     try {
         const auto host = module_path(nullptr);
-        const auto status = pywel::inspect_game_file(host);
-        if (status != pywel::HostStatus::other_process) {
-            const auto plugin = module_path(self);
-            if (plugin.has_parent_path()) {
-                record_boot(plugin.parent_path(), status);
+        const auto plugin = module_path(self);
+        if (plugin.has_parent_path()) {
+            const auto directory = plugin.parent_path();
+            const auto status = pywel::inspect_startup(host, directory);
+            if (status.host != pywel::HostStatus::other_process) {
+                record_boot(directory, status);
             }
         }
     } catch (...) {

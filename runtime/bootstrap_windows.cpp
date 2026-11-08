@@ -4,10 +4,12 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cwchar>
 #include <fstream>
+#include <sstream>
 
 namespace pywel {
 namespace {
@@ -63,6 +65,17 @@ constexpr std::array disk_windows{
 constexpr std::array<std::uint8_t, 32> disk_profile{
     0xc3, 0x13, 0x75, 0xb6, 0xe4, 0x39, 0x84, 0xdd, 0xba, 0xe1, 0x35, 0x3f, 0xda, 0xe2, 0xe3, 0xb8,
     0x11, 0x8b, 0x87, 0x97, 0x17, 0x5d, 0xf5, 0xb3, 0x3e, 0x27, 0x3d, 0x7b, 0x32, 0xd3, 0x6b, 0x4d,
+};
+
+struct ProfileFile {
+    HANDLE handle;
+
+    ~ProfileFile()
+    {
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
 };
 
 struct Hasher {
@@ -130,6 +143,92 @@ const char* describe_host(HostStatus status) noexcept
     case HostStatus::crypto_error: return "SHA-256 unavailable";
     }
     return "unrecognized host state";
+}
+
+StartupStatus inspect_startup(
+    const std::filesystem::path& image, const std::filesystem::path& plugin_directory)
+{
+    StartupStatus status{inspect_game_file(image)};
+    if (status.host != HostStatus::matching_disk_profile) {
+        return status;
+    }
+
+    const auto path = plugin_directory / calendar_profile_filename;
+    const ProfileFile file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    if (file.handle == INVALID_HANDLE_VALUE) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+            status.calendar = StartupCalendarStatus::default_calendar;
+            status.profile.settings = CalendarSettings{};
+        } else {
+            status.calendar = StartupCalendarStatus::profile_unreadable;
+        }
+        return status;
+    }
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER size{};
+    std::array<char, calendar_profile_limit + 1> bytes{};
+    if (GetFileType(file.handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.handle, &info)
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        || !GetFileSizeEx(file.handle, &size) || size.QuadPart < 0) {
+        status.calendar = StartupCalendarStatus::profile_unreadable;
+        return status;
+    }
+    const auto wanted = static_cast<DWORD>(std::min<LONGLONG>(size.QuadPart, static_cast<LONGLONG>(bytes.size())));
+    DWORD read = 0;
+    if (!ReadFile(file.handle, bytes.data(), wanted, &read, nullptr) || read != wanted) {
+        status.calendar = StartupCalendarStatus::profile_unreadable;
+        return status;
+    }
+
+    std::istringstream input(std::string(bytes.data(), read));
+    status.profile = read_calendar_profile(input);
+    if (!status.profile.settings) {
+        status.calendar = StartupCalendarStatus::invalid_profile;
+        return status;
+    }
+
+    status.fixed = read_calendar(*status.profile.settings, std::nullopt);
+    status.calendar = status.fixed ? StartupCalendarStatus::fixed_season : StartupCalendarStatus::waiting_for_day;
+    return status;
+}
+
+std::string describe_startup(const StartupStatus& status)
+{
+    std::string message = describe_host(status.host);
+    switch (status.calendar) {
+    case StartupCalendarStatus::not_checked:
+        break;
+    case StartupCalendarStatus::default_calendar:
+        message += ", no profile, waiting for a confirmed field day";
+        break;
+    case StartupCalendarStatus::profile_unreadable:
+        message += ", calendar profile unreadable";
+        break;
+    case StartupCalendarStatus::invalid_profile:
+        message += ", calendar profile refused (";
+        message += status.profile.error;
+        if (status.profile.line != 0) {
+            message += " on line " + std::to_string(status.profile.line);
+        }
+        message += ')';
+        break;
+    case StartupCalendarStatus::waiting_for_day:
+        message += ", waiting for a confirmed field day";
+        break;
+    case StartupCalendarStatus::fixed_season:
+        if (status.fixed) {
+            constexpr std::array<std::string_view, 4> names{"Spring", "Summer", "Autumn", "Winter"};
+            const auto index = static_cast<std::size_t>(status.fixed->season);
+            if (index < names.size()) {
+                message += ", fixed season requested ";
+                message += names[index];
+            }
+        }
+        break;
+    }
+    return message;
 }
 
 }  // namespace pywel

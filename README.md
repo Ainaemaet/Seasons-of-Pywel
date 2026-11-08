@@ -132,19 +132,26 @@ Ultimate ASI Loader. The installed 9.7.4 loader resolves and calls this
 export. Use the loader's normal deferred setting for this candidate.
 
 `DllMain` stores the module handle. At initialization the ASI checks the
-executable filename and length, then hashes 5,651 on-disk bytes from the
-qualified PE, climate loader, CPU sampling, and texture resolution windows.
-This is an admission check for the pinned 2.04.08 build. The status goes to a
-bounded log beside the plugin. The bootstrap installs no hooks and publishes
-no climate data.
+executable filename and length, then hashes 6,561 on-disk bytes from the pinned PE,
+climate loader, texture and field windows for game build 2.04.08.
+
+On a matching host, the bootstrap reads the optional local
+`PywelClimate.calendar` profile using the same parser as the offline checker.
+A missing profile selects the default calendar. Calendar mode waits for a
+confirmed field day. A fixed profile records the requested season. An
+unreadable or malformed profile leaves the request unset. The bounded
+`PywelClimate.bootstrap.log` beside the plugin records the startup result.
+The bootstrap has no native field collector or climate publisher.
 
 From an existing x64 MSVC developer prompt, with the output directory outside
 the game, set the source path and build:
 
 ```bat
-set "PYWEL_SRC=X:\Codex\PywelIndependent"
-cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /guard:cf /LD /Fe:PywelClimate.asi "%PYWEL_SRC%\runtime\bootstrap_windows.cpp" "%PYWEL_SRC%\runtime\asi_entry.cpp" bcrypt.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
-cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe "%PYWEL_SRC%\runtime\bootstrap_windows.cpp" "%PYWEL_SRC%\runtime\test_bootstrap_windows.cpp" bcrypt.lib
+set "PYWEL_SRC=X:\Codex\PywelIndependent\runtime"
+set "PYWEL_CALENDAR=%PYWEL_SRC%\calendar.cpp"
+set "PYWEL_PROFILE=%PYWEL_SRC%\calendar_profile.cpp"
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /guard:cf /LD /Fe:PywelClimate.asi "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\asi_entry.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" bcrypt.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\test_bootstrap_windows.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" bcrypt.lib
 ```
 
 The standalone fixture reads the game executable as a file. Its other inputs
