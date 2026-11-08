@@ -117,3 +117,32 @@ ASI disabled for the trial. Verify the exact staged DDS after each mount,
 before launching. For gameplay comparison use the same save and bank, and
 compare the scene at the same in-game time. Record ambient cold or any
 available temperature reading separately from the ground appearance.
+
+## Windows ASI bootstrap
+
+The independent x64 ASI uses the deferred `InitializeASI` entry point of
+Ultimate ASI Loader. The installed 9.7.4 loader resolves and calls this
+export. Use the loader's normal deferred setting for this candidate.
+
+`DllMain` stores the module handle. At initialization the ASI checks the
+executable filename and length, then hashes 3,682 on-disk bytes from the
+qualified PE, climate loader, CPU sampling, and graphics call windows. This
+is an admission check for the pinned 2.04.08 build. The status goes to a
+bounded log beside the plugin. The bootstrap installs no hooks and publishes
+no climate data.
+
+From an existing x64 MSVC developer prompt, with the output directory outside
+the game, set the source path and build:
+
+```bat
+set "PYWEL_SRC=X:\Codex\PywelIndependent"
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /guard:cf /LD /Fe:PywelClimate.asi "%PYWEL_SRC%\runtime\bootstrap_windows.cpp" "%PYWEL_SRC%\runtime\asi_entry.cpp" bcrypt.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe "%PYWEL_SRC%\runtime\bootstrap_windows.cpp" "%PYWEL_SRC%\runtime\test_bootstrap_windows.cpp" bcrypt.lib
+```
+
+The standalone fixture reads the game executable as a file. Its other inputs
+are scratch paths named `CrimsonDesert.exe` in separate directories for
+the short, same-size wrong-content, and missing-image cases.
+
+- [Ultimate ASI Loader entry point and loading configuration](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/master/readme.md?plain=1)
+- [Microsoft DLL entry point guidance](https://learn.microsoft.com/en-us/windows/win32/Dlls/dynamic-link-library-best-practices)
