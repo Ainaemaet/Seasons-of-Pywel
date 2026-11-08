@@ -92,6 +92,72 @@ struct WaterSourceFixture {
         parent_path = path;
     }
 
+    void verify_attachment_selection()
+    {
+        std::array<std::uint8_t, 0x250> selected_mesh{};
+        std::array<std::uint8_t, 0x30> cold{};
+        std::array<std::uint8_t, 0x30> summer{};
+        std::array<std::uint8_t, 0x10> owner_link{};
+        auto selected = NativeWaterAttachmentCopy{
+            0x36e37f9, copy.scene_generation, copy.resource_generation,
+            {copy.mesh.address, selected_mesh}, copy.mesh_scene_link,
+            {0x1b0000, cold}, {0x1d0000, owner_link}
+        };
+        auto companion = selected;
+        companion.selector_return_rva = 0x36e3d31;
+        companion.attachment = {0x1c0000, summer};
+        std::ranges::copy(mesh, selected_mesh.begin());
+        put(selected_mesh, 0x240, selected.attachment.address);
+        put(selected_mesh, 0x248, companion.attachment.address);
+        put(owner_link, 8, copy.mesh.address + 0x28);
+        put(cold, 0, copy.image_base + 0x6094e38);
+        put(summer, 0, copy.image_base + 0x6093528);
+        put(cold, 0x28, selected.attachment_mesh_link.address);
+        put(summer, 0x28, companion.attachment_mesh_link.address);
+        cold[0x16] = summer[0x16] = 1;
+        const auto source = decode_native_water_source(copy);
+        require(source.has_value(), "attachment fixture source did not decode");
+        require(match_native_water_attachment(*source, selected) == NativeWaterAttachmentRole::cold,
+                "typed primary slot was refused");
+        require(match_native_water_attachment(*source, companion) == NativeWaterAttachmentRole::summer,
+                "typed companion slot was refused");
+
+        auto invalid = selected;
+        invalid.selector_return_rva = 0x36e4548;
+        require(!match_native_water_attachment(*source, invalid), "constructor return alone admitted");
+        invalid = selected;
+        invalid.scene_generation--;
+        require(!match_native_water_attachment(*source, invalid), "stale attachment Scene lifetime admitted");
+        invalid = selected;
+        invalid.resource_generation--;
+        require(!match_native_water_attachment(*source, invalid), "stale attachment PAMI lifetime admitted");
+        invalid = selected;
+        invalid.mesh.address++;
+        require(!match_native_water_attachment(*source, invalid), "other attachment Mesh admitted");
+        invalid = selected;
+        invalid.mesh.bytes = invalid.mesh.bytes.first(0x249);
+        require(!match_native_water_attachment(*source, invalid), "truncated attachment slots admitted");
+        put(owner_link, 8, copy.mesh.address + 0x30);
+        require(!match_native_water_attachment(*source, selected), "attachment with another Mesh backlink admitted");
+        put(owner_link, 8, copy.mesh.address + 0x28);
+        put(weak, 8, copy.scene.address + 0x30);
+        require(!match_native_water_attachment(*source, selected), "Mesh with another Scene backlink admitted");
+        put(weak, 8, copy.scene.address + 0x28);
+        put(selected_mesh, 0x168, retained.resource.header + 8);
+        require(!match_native_water_attachment(*source, selected), "different retained PAMI header admitted");
+        put(selected_mesh, 0x168, retained.resource.header);
+        put(cold, 0, copy.image_base + 0x6092860);
+        require(!match_native_water_attachment(*source, selected), "base attachment type admitted");
+        put(cold, 0, copy.image_base + 0x6093528);
+        require(!match_native_water_attachment(*source, selected), "companion type in primary slot admitted");
+        put(cold, 0, copy.image_base + 0x6094e38);
+        put(selected_mesh, 0x248, selected.attachment.address);
+        require(!match_native_water_attachment(*source, selected), "same attachment in both slots admitted");
+        put(selected_mesh, 0x248, companion.attachment.address);
+        cold[0x16] = 0;
+        require(!match_native_water_attachment(*source, selected), "attachment without selector retain flag admitted");
+    }
+
     void verify_stream_removal()
     {
         std::array<std::uint8_t, 0xf58> core{};
@@ -848,6 +914,7 @@ void verify(std::span<const std::uint32_t> climate)
     require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
             && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");
     source_fixture.verify_refusals();
+    source_fixture.verify_attachment_selection();
     source_fixture.verify_stream_removal();
     const auto rooted = verify_pami_delivery(nas, source_fixture);
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,

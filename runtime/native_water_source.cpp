@@ -7,6 +7,8 @@ namespace pywel {
 namespace {
 
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
+constexpr std::uint32_t mesh_init_selector_return = 0x36e37f9;
+constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
 constexpr std::uint32_t stream_outer_return = 0x3e34f50;
 constexpr std::uint32_t stream_consumer_return = 0x3defd8b;
 constexpr std::uint32_t scene_removal_return = 0x3df750c;
@@ -16,11 +18,21 @@ constexpr std::uint64_t mesh_vtable = 0x601c330;
 constexpr std::uint64_t pami_ref_vtable = 0x6015150;
 constexpr std::uint64_t pami_parent_vtable = 0x6096520;
 constexpr std::uint64_t pami_header_vtable = 0x6096508;
+constexpr std::uint64_t cold_attachment_vtable = 0x6094e38;
+constexpr std::uint64_t summer_attachment_vtable = 0x6093528;
 constexpr std::size_t max_components = 64;
 constexpr std::size_t max_path_bytes = 256;
 
 using native_bytes::present;
 using native_bytes::value_at;
+
+bool matches_weak_owner(std::uint64_t link, CopiedNativeBytes copied_link,
+                        std::uint64_t owner) noexcept
+{
+    return present(copied_link, 0x10) && link == copied_link.address
+        && owner != 0 && owner <= std::numeric_limits<std::uint64_t>::max() - 0x28
+        && value_at<std::uint64_t>(copied_link.bytes, 8) == owner + 0x28;
+}
 
 bool is_hda_path(std::string_view path) noexcept
 {
@@ -86,8 +98,7 @@ std::optional<ObservedWaterSource> decode_native_water_source(
 {
     if (copy.initialization_return_rva != scene_init_return
         || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - pami_parent_vtable
-        || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x170)
-        || !present(copy.mesh_scene_link, 0x10)) {
+        || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x170)) {
         return std::nullopt;
     }
     const auto scene = copy.scene.bytes;
@@ -99,9 +110,7 @@ std::optional<ObservedWaterSource> decode_native_water_source(
         || count == 0 || count > max_components
         || !present(copy.component_list, count * sizeof(std::uint64_t))
         || value_at<std::uint64_t>(scene, 0x210) != copy.component_list.address
-        || value_at<std::uint64_t>(mesh, 0x60) != copy.mesh_scene_link.address
-        || copy.scene.address > std::numeric_limits<std::uint64_t>::max() - 0x28
-        || value_at<std::uint64_t>(copy.mesh_scene_link.bytes, 8) != copy.scene.address + 0x28) {
+        || !matches_weak_owner(value_at<std::uint64_t>(mesh, 0x60), copy.mesh_scene_link, copy.scene.address)) {
         return std::nullopt;
     }
 
@@ -121,7 +130,46 @@ std::optional<ObservedWaterSource> decode_native_water_source(
         return std::nullopt;
     }
     return ObservedWaterSource{copy.image_base, {value_at<std::uint64_t>(mesh, 0x168), copy.resource_generation},
-                               *path, uuid, copy.scene.address, copy.scene_generation};
+                               *path, uuid, copy.scene.address, copy.scene_generation, copy.mesh.address};
+}
+
+std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
+    const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept
+{
+    if ((copy.selector_return_rva != mesh_init_selector_return
+         && copy.selector_return_rva != mesh_update_selector_return)
+        || source.image_base == 0
+        || source.image_base > std::numeric_limits<std::uint64_t>::max() - cold_attachment_vtable
+        || source.scene_generation == 0 || copy.scene_generation != source.scene_generation
+        || source.resource.header <= 0x28 || source.resource.generation == 0
+        || copy.resource_generation != source.resource.generation
+        || !present(copy.mesh, 0x250) || copy.mesh.address != source.mesh_address
+        || !present(copy.attachment, 0x30)) {
+        return std::nullopt;
+    }
+
+    const auto mesh = copy.mesh.bytes;
+    const auto attachment = copy.attachment.bytes;
+    if (value_at<std::uint64_t>(mesh, 0) != source.image_base + mesh_vtable
+        || value_at<std::uint64_t>(mesh, 0x138) != source.image_base + pami_ref_vtable
+        || value_at<std::uint64_t>(mesh, 0x168) != source.resource.header
+        || !matches_weak_owner(value_at<std::uint64_t>(mesh, 0x60), copy.mesh_scene_link, source.scene_address)
+        || !matches_weak_owner(value_at<std::uint64_t>(attachment, 0x28),
+                               copy.attachment_mesh_link, source.mesh_address)
+        || attachment[0x16] != 1) {
+        return std::nullopt;
+    }
+
+    const auto table = value_at<std::uint64_t>(attachment, 0);
+    const bool primary = value_at<std::uint64_t>(mesh, 0x240) == copy.attachment.address;
+    const bool companion = value_at<std::uint64_t>(mesh, 0x248) == copy.attachment.address;
+    if (primary && !companion && table == source.image_base + cold_attachment_vtable) {
+        return NativeWaterAttachmentRole::cold;
+    }
+    if (companion && !primary && table == source.image_base + summer_attachment_vtable) {
+        return NativeWaterAttachmentRole::summer;
+    }
+    return std::nullopt;
 }
 
 bool matches_streamed_water_scene_removal(

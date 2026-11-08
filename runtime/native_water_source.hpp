@@ -34,7 +34,25 @@ struct ObservedWaterSource {
     std::array<std::uint8_t, 16> scene_uuid;
     std::uint64_t scene_address;
     std::uint64_t scene_generation;
+    std::uint64_t mesh_address;
 };
+
+enum class NativeWaterAttachmentRole { cold, summer };
+
+struct NativeWaterAttachmentCopy {
+    std::uint32_t selector_return_rva;
+    std::uint64_t scene_generation;
+    std::uint64_t resource_generation;
+    CopiedNativeBytes mesh;
+    CopiedNativeBytes mesh_scene_link;
+    CopiedNativeBytes attachment;
+    CopiedNativeBytes attachment_mesh_link;
+};
+
+// Identify a selected attachment from the named PAMI Mesh. The caller owns
+// all copies and generations. A selected object does not establish physics readiness.
+std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
+    const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept;
 
 struct NativeWaterRemovalCopy {
     std::uint32_t outer_return_rva;

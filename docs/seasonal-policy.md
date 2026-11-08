@@ -208,3 +208,26 @@ and carry the original token across deferred work.
 This identifies one removal dispatch. The actual held lock, coverage
 of other teardown paths, water registration, physics completion and
 publication remain separate qualifications.
+
+### Mesh water attachments
+
+The 2.04.08 Mesh selector at 0x36e4300 uses the retained child header
+at PAMI parent +0x90 for a named Mesh. Its alternate Mesh +0xe0 route
+is outside this source matcher. A nonzero child byte at +0x39e gates
+construction of the Summer companion. The selector places that object,
+with table 0x6093528, at Mesh +0x248. Other branches use the primary
+slot at +0x240. The two branches that construct Cold call 0x3a02a40,
+whose table is 0x6094e38. Slot occupancy alone cannot identify Cold.
+
+The offline matcher accepts the two verified selector returns and
+requires the original Mesh, Scene and PAMI generations. It checks the
+current Mesh-to-Scene and attachment-to-Mesh weak links, the retained
+PAMI header, and the matching slot, concrete table and retain flag.
+
+The Cold and Summer table entries at +0x3b8 reach different cleanup
+bodies. Cold collects its opaque +0x1b0 token when it differs from the
+all-ones sentinel. Summer collects entries from the array at +0x1b8
+and count at +0x1c0. Both dispatch through the owner at global
+0x70ddac8 +0x10750 when available, with a fallback virtual dispatch.
+Selection does not prove token registration, and dispatch does not
+prove completion.
