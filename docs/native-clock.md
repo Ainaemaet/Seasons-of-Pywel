@@ -130,5 +130,20 @@ copies and checks the ClientField vtable. The selection token keeps the
 whole route as well as the generation and index. The caller must copy the
 actual native receivers, caller return sites and previous completion phase,
 in order. This fixture does not establish a safe live interception point
-or cross-thread ordering. An observer must also handle loss of the route
-before queued work can publish.
+or cross-thread ordering.
+
+The planning session takes routed selection, clear and completion events,
+then checks both route copies around each planning frame. It qualifies the
+clock's own caller, producer and selection before using the day. A current
+frame whose owner, route or index disappears or changes retires the field
+and drops queued climate requests. Reacquisition requires a new selection
+and ordinary completion. A delayed frame or clear from an older generation
+cannot retire the new selection. The observer assigns increasing frame
+numbers at capture so a delayed or duplicate frame within the same selection
+cannot replace a newer plan.
+
+Only ordered observations from the authoritative current frame may report
+loss. Planning frames can be delayed and cannot report loss on their own.
+The Windows replay reads its settings through the exact bootstrap disk
+check and profile parser. Its field events are copied fixtures. The ASI
+does not subscribe to these events or publish native state.

@@ -189,20 +189,85 @@ SeasonSession::SeasonSession(std::optional<CalendarSettings> settings) noexcept
 {
 }
 
+std::optional<RoutedClientFieldSelection> SeasonSession::select_field(
+    const ClientFieldFrame& frame, const NativeFieldSite& site) noexcept
+{
+    const auto next = frame.select(fields_, site);
+    if (next) {
+        selected_ = next;
+        last_frame_ = 0;
+        requested_climate_.reset();
+    } else {
+        discard_retired_field();
+    }
+    return next;
+}
+
+void SeasonSession::clear_field(const ClientFieldFrame& frame, const NativeFieldSite& site,
+                                const RoutedClientFieldSelection& selected) noexcept
+{
+    if (selected_ == selected) {
+        frame.clear(fields_, site, selected);
+        discard_retired_field();
+    }
+}
+
+bool SeasonSession::complete_field(const ClientFieldFrame& frame, const NativeFieldSite& site,
+                                   const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) noexcept
+{
+    if (selected_ != selected) {
+        return false;
+    }
+    const bool complete = frame.complete(fields_, site, selected, previous_phase);
+    discard_retired_field();
+    return complete;
+}
+
+void SeasonSession::observe_current_field(const std::optional<ClientFieldFrame>& frame) noexcept
+{
+    if (!selected_) {
+        return;
+    }
+    const auto phase = frame ? frame->phase(*selected_) : std::nullopt;
+    if (phase) {
+        fields_.observe_phase(*phase);
+    } else {
+        fields_.retire(selected_->selection);
+    }
+    discard_retired_field();
+}
+
+void SeasonSession::discard_retired_field() noexcept
+{
+    if (selected_ && !fields_.tracks(selected_->selection)) {
+        selected_.reset();
+        requested_climate_.reset();
+    }
+}
+
 std::optional<SeasonalFieldPlan> SeasonSession::plan(
     const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
     const OriginalClimateMap& original, ClimateTexelRect area)
 {
-    if (!settings_) {
+    if (!settings_ || selected_ != frame.selection || frame.sequence <= last_frame_) {
         return std::nullopt;
     }
-    const auto field = fields_.capture(frame.before, frame.after, frame.clock);
+    const auto before = frame.before.phase(frame.selection);
+    const auto after = frame.after.phase(frame.selection);
+    if (!before || !after) {
+        return std::nullopt;
+    }
+    const auto clock = frame.clock
+        ? frame.after.time(frame.clock->site, frame.clock->producer, frame.clock->selection, frame.clock->record)
+        : std::nullopt;
+    const auto field = fields_.capture(*before, *after, clock);
     if (!field) {
         return std::nullopt;
     }
 
     // Only a qualified observation can replace the request. Old field work
     // cannot displace it, and cannot prepare after its lifetime is retired.
+    last_frame_ = frame.sequence;
     requested_climate_.reset();
     auto plan = plan_seasonal_field(*settings_,
         {*field, {}, frame.water, frame.contacts, frame.upstream_feeds}, water_settings, original, area);

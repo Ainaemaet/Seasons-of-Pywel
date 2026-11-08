@@ -3,6 +3,10 @@
 #include "native_water_source.hpp"
 #include "season_world.hpp"
 
+#ifdef _WIN32
+#include "bootstrap_windows.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -533,7 +537,74 @@ void verify_seasonal_climate(std::span<const std::uint8_t> baseline)
             "fixed climate accepted a field that changed during capture");
 }
 
-void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
+struct ReplaySettings {
+    std::optional<CalendarSettings> calendar;
+    std::optional<CalendarSettings> fixed;
+    std::optional<CalendarSettings> refused;
+};
+
+ReplaySettings replay_settings()
+{
+    std::istringstream calendar("[pywel-calendar-v1]\nseason=calendar\n");
+    std::istringstream fixed("[pywel-calendar-v1]\nseason=winter\n");
+    std::istringstream refused("[pywel-calendar-v1]\nseason=invalid\n");
+    return {read_calendar_profile(calendar).settings, read_calendar_profile(fixed).settings,
+            read_calendar_profile(refused).settings};
+}
+
+#ifdef _WIN32
+ReplaySettings replay_settings(const std::filesystem::path& image, const std::filesystem::path& directory)
+{
+    const auto calendar = inspect_startup(image, directory / "calendar");
+    const auto fixed = inspect_startup(image, directory / "fixed");
+    const auto refused = inspect_startup(image, directory / "malformed");
+    require(calendar.host == HostStatus::matching_disk_profile
+            && calendar.calendar == StartupCalendarStatus::waiting_for_day
+            && fixed.calendar == StartupCalendarStatus::fixed_season
+            && refused.calendar == StartupCalendarStatus::invalid_profile, "unexpected bootstrap replay results");
+    return {calendar.profile.settings, fixed.profile.settings, refused.profile.settings};
+}
+#endif
+
+struct SessionFieldFixture {
+    std::array<std::uint8_t, 0x1268> owner{};
+    std::array<std::uint8_t, 0x15d> controller{};
+    std::array<std::uint8_t, 0x28> producer{};
+    std::array<std::uint8_t, 8> wrapper{};
+    std::array<std::uint8_t, 0x2bc> field{};
+    NativeClientFieldCopy copy{
+        0x140000000, {0x110000, owner}, {0x120000, controller}, {0x130000, producer},
+        {0x140000, wrapper}, {0x150000, field}
+    };
+    NativeFieldSite select{0xaaae2f, 0x85724e, copy.field.address};
+    NativeFieldSite clear{0x98308df, 0x85711c, copy.field.address};
+    NativeFieldSite complete{0x8565ed, 0xbdffc2, copy.controller.address};
+    NativeFieldSite clock{0x22a9bf2, 0xb4091d, copy.field.address};
+
+    SessionFieldFixture()
+    {
+        put(owner, 0x11a0, copy.time_producer.address);
+        put(owner, 0x11c0, copy.controller.address);
+        put(owner, 0x1260, copy.wrapper.address);
+        put(controller, 0xc0, copy.wrapper.address);
+        put(producer, 0x18, copy.controller.address);
+        put(producer, 0x20, copy.wrapper.address);
+        put(wrapper, 0, copy.field.address);
+        put(field, 0, copy.image_base + 0x594db40);
+    }
+
+    ClientFieldFrame snapshot(std::uint16_t index, std::uint8_t phase, std::uint16_t previous = 0)
+    {
+        put(field, 0x2ba, index);
+        put(field, 0x2b8, previous);
+        controller[0x15c] = phase;
+        const auto result = ClientFieldFrame::admit(copy);
+        require(result.has_value(), "valid copied route refused in the session replay");
+        return *result;
+    }
+};
+
+void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const ReplaySettings& profiles)
 {
     constexpr ClimateTexelRect area{125, 307, 134, 316};
     const auto pixels = baseline.subspan(128);
@@ -549,18 +620,17 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     require(!OriginalClimateMap::admit(other_texture, baseline, upload),
             "accepted baseline pixels attributed to another texture lifetime");
 
-    std::istringstream calendar_input("[pywel-calendar-v1]\nseason=calendar\n");
-    const auto profile = read_calendar_profile(calendar_input);
-    require(profile.settings.has_value(), "calendar profile fixture was refused");
-    SeasonSession session(profile.settings);
-    auto& events = session.field_events();
-    const auto selection = events.observe_selection(0xaaae2f, 0x110000, 4);
-    require(selection.has_value(), "shared planner fixture did not select a field");
-    const auto identity = selection->identity;
-    const CopiedClientFieldPhase terminal{*selection, 0x18};
+    require(profiles.calendar && profiles.fixed && !profiles.refused, "profile fixtures had unexpected results");
+    SeasonSession session(profiles.calendar);
+    SessionFieldFixture native;
+    const auto selecting = native.snapshot(4, 9);
+    const auto selection = session.select_field(selecting, native.select);
+    require(selection.has_value(), "shared planner fixture did not select a routed field");
+    const auto identity = selection->selection.identity;
+    const auto terminal = native.snapshot(4, 0x18);
     std::array<std::uint8_t, native_field_time_bytes> time{};
     time[0] = 64;
-    const CopiedClientFieldTime clock{*selection, 0x22a9bf2, time};
+    const CopiedSeasonClock clock{native.clock, native.copy.time_producer.address, *selection, time};
     const AuthoredWaterIdentity nas{
         WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
         {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
@@ -568,9 +638,9 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     const std::array water{LocatedWaterSite{WaterKind::river, -10141, -4437,
         RegionClimate::temperate, -1, -8, 6, std::nullopt, WaterSourceBinding{nas, nas, identity}}};
     const std::optional<std::size_t> feeds[]{0};
-    CopiedSeasonFrame frame{terminal, terminal, clock, water, {}, feeds};
+    CopiedSeasonFrame frame{terminal, terminal, *selection, 1, clock, water, {}, feeds};
     require(!session.plan(frame, {}, *original, area), "planner ran before ordinary field completion");
-    require(events.observe_completion(0x8565ed, *selection, 0x17, 0x18),
+    require(session.complete_field(terminal, native.complete, *selection, 0x17),
             "ordinary completion did not admit the selected field");
     const auto winter = session.plan(frame, {}, *original, area);
     require(winter && winter->climate && winter->world.calendar
@@ -586,7 +656,11 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     require(changed_high && *changed_high > 1.36f && *changed_high < 1.37f,
             "prepared winter field did not change the climate map");
 
+    const auto stale_time = time;
+    auto stale_frame = frame;
+    stale_frame.clock->record = stale_time;
     time[0] = 65;
+    ++frame.sequence;
     const auto repeated = session.plan(frame, {}, *original, area);
     require(repeated && repeated->climate == winter->climate && repeated->world.calendar
             && repeated->world.calendar->day && repeated->world.calendar->day->number == 5
@@ -598,6 +672,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
             "a missing payload could not retry");
 
     time[0] = 124;
+    ++frame.sequence;
     const auto newer = session.plan(frame, {}, *original, area);
     require(newer && newer->climate && newer->climate != winter->climate
             && newer->world.calendar && newer->world.calendar->season == Season::summer
@@ -606,6 +681,9 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
             "the next summer did not replace both winter decisions");
     require(!session.prepare_climate(*winter->climate, *original),
             "a superseded climate request prepared its old payload");
+    require(!session.plan(stale_frame, {}, *original, area)
+            && !session.plan(frame, {}, *original, area),
+            "late or duplicate frame from the same selection replaced the summer plan");
     require(session.prepare_climate(*newer->climate, *original, winter->climate).has_value(),
             "a new climate request reused the wrong available payload");
 
@@ -617,7 +695,8 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     require(!prepare_pending_field_climate(changed, changed, *original),
             "a new texture lifetime reused old original pixels");
 
-    frame.clock->write_rva = 0x22a9c07;
+    frame.clock->site.write_rva = 0x22a9c07;
+    ++frame.sequence;
     const auto fixed_ice = session.plan(frame, {IceCover::open, 0}, *original, area);
     require(fixed_ice && fixed_ice->field == identity && !fixed_ice->climate
             && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
@@ -626,45 +705,79 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
             "work survived the loss of the current climate request");
 
     frame.clock = clock;
+    ++frame.sequence;
     const auto resumed = session.plan(frame, {}, *original, area);
     require(resumed && resumed->climate == newer->climate, "qualified clock could not restore the request");
-    events.observe_clear(0x98308df, *selection);
+    const auto cleared = native.snapshot(0xffff, 8, identity.index);
+    session.clear_field(cleared, native.clear, *selection);
     require(!session.prepare_climate(*newer->climate, *original),
             "cleared field could prepare without a new frame");
-    const auto next = events.observe_selection(0xaaae2f, selection->owner, identity.index);
-    require(next && next->identity != identity && !events.observe_completion(0x8565ed, *selection, 0x17, 0x18)
-            && events.observe_completion(0x8565ed, *next, 0x17, 0x18),
-            "reused index was not bound to fresh completion");
-    const CopiedClientFieldPhase next_terminal{*next, 0x18};
+    const auto next = session.select_field(selecting, native.select);
+    require(next && next->selection.identity != identity
+            && !session.complete_field(terminal, native.complete, *selection, 0x17)
+            && session.complete_field(terminal, native.complete, *next, 0x17),
+            "reused index was not bound to fresh routed completion");
     auto next_water = water;
-    next_water.front().source->registered_field = next->identity;
-    const CopiedSeasonFrame next_frame{next_terminal, next_terminal, CopiedClientFieldTime{*next, 0x22a9bf2, time},
-                                      next_water, {}, feeds};
+    next_water.front().source->registered_field = next->selection.identity;
+    CopiedSeasonFrame next_frame{terminal, terminal, *next, 1, clock, next_water, {}, feeds};
+    require(!session.plan(next_frame, {}, *original, area), "the retired field's clock entered the current plan");
+    next_frame.clock->selection = *next;
+    ++next_frame.sequence;
     const auto reloaded = session.plan(next_frame, {}, *original, area);
-    require(reloaded && reloaded->climate && reloaded->climate->field == next->identity
+    require(reloaded && reloaded->climate && reloaded->field == next->selection.identity
             && reloaded->world.water[0] == WaterTarget{IceCover::open, 0},
             "reused field did not produce its own climate and water plan");
+    session.clear_field(cleared, native.clear, *selection);
     require(!session.plan(frame, {}, *original, area) && !session.prepare_climate(*newer->climate, *original)
             && session.prepare_climate(*reloaded->climate, *original).has_value(),
-            "retired frame displaced the new field's work");
+            "retired frame or clear displaced the new field's work");
 
-    std::istringstream fixed_input("[pywel-calendar-v1]\nseason=winter\n");
-    std::istringstream malformed_input("[pywel-calendar-v1]\nseason=invalid\n");
-    const auto fixed = read_calendar_profile(fixed_input);
-    const auto malformed = read_calendar_profile(malformed_input);
-    require(fixed.settings && !malformed.settings, "profile replay fixtures had unexpected parser results");
-    for (const auto* parsed : {&fixed, &malformed}) {
-        SeasonSession restarted(parsed->settings);
-        auto& fresh_events = restarted.field_events();
-        const auto fresh = fresh_events.observe_selection(0xaaae2f, selection->owner, 5);
-        require(fresh && fresh_events.observe_completion(0x8565ed, *fresh, 0x17, 0x18),
+    // Current copies are authoritative. Queued observations cannot retire a newer field.
+    const auto owner_address = native.copy.frame_owner.address;
+    native.copy.frame_owner.address += 8;
+    const auto replaced = native.snapshot(4, 0x18);
+    auto mixed = next_frame;
+    mixed.after = replaced;
+    ++mixed.sequence;
+    require(!session.plan(mixed, {}, *original, area)
+            && session.prepare_climate(*reloaded->climate, *original).has_value(),
+            "mismatched queued frame retired the current route");
+    session.observe_current_field(replaced);
+    require(!session.prepare_climate(*reloaded->climate, *original) && !session.plan(next_frame, {}, *original, area),
+            "replaced owner left a climate or water plan eligible");
+
+    native.copy.frame_owner.address = owner_address;
+    const auto restored = session.select_field(selecting, native.select);
+    require(restored && session.complete_field(terminal, native.complete, *restored, 0x17),
+            "restored route did not require a fresh selection");
+    next_water.front().source->registered_field = restored->selection.identity;
+    next_frame.selection = *restored;
+    next_frame.sequence = 1;
+    next_frame.clock->selection = *restored;
+    const auto restored_plan = session.plan(next_frame, {}, *original, area);
+    require(restored_plan && restored_plan->climate, "restored route did not generate a fresh request");
+    put(native.producer, 0x20, native.copy.wrapper.address + 8);
+    const auto lost = ClientFieldFrame::admit(native.copy);
+    require(!lost, "broken current wrapper still admitted");
+    session.observe_current_field(lost);
+    require(!session.prepare_climate(*restored_plan->climate, *original), "lost route left climate work eligible");
+    session.observe_current_field(terminal);
+    require(!session.plan(next_frame, {}, *original, area)
+            && !session.complete_field(terminal, native.complete, *restored, 0x17),
+            "returning route revived a retired generation without selection");
+
+    for (const auto* settings : {&profiles.fixed, &profiles.refused}) {
+        SeasonSession restarted(*settings);
+        put(native.producer, 0x20, native.copy.wrapper.address);
+        const auto fresh = restarted.select_field(native.snapshot(5, 9), native.select);
+        const auto phase = native.snapshot(5, 0x18);
+        require(fresh && restarted.complete_field(phase, native.complete, *fresh, 0x17),
                 "startup profile replay did not establish a field");
-        const CopiedClientFieldPhase phase{*fresh, 0x18};
         auto fresh_water = water;
-        fresh_water.front().source->registered_field = fresh->identity;
-        const CopiedSeasonFrame no_time{phase, phase, std::nullopt, fresh_water, {}, feeds};
+        fresh_water.front().source->registered_field = fresh->selection.identity;
+        const CopiedSeasonFrame no_time{phase, phase, *fresh, 1, std::nullopt, fresh_water, {}, feeds};
         const auto result = restarted.plan(no_time, {IceCover::thick, 0}, *original, area);
-        if (parsed->settings) {
+        if (*settings) {
             require(result && result->climate && result->world.calendar
                     && result->world.calendar->season == Season::winter && !result->world.calendar->day
                     && result->world.water[0] == WaterTarget{IceCover::thick, 0},
@@ -871,16 +984,25 @@ void verify(std::span<const std::uint32_t> climate)
 
 int main(int argc, char** argv)
 try {
+#ifdef _WIN32
+    if (argc != 2 && argc != 4) {
+        std::cerr << "Usage: test-season-world <native climate fixture DDS> [game image profile directory]\n";
+        return 2;
+    }
+    const auto profiles = argc == 4 ? replay_settings(argv[2], argv[3]) : replay_settings();
+#else
     if (argc != 2) {
         std::cerr << "Usage: test-season-world <native climate fixture DDS>\n";
         return 2;
     }
+    const auto profiles = replay_settings();
+#endif
     const auto baseline = load_baseline(argv[1]);
     const auto grid = pywel::decode_climate_grid(baseline);
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
     verify_seasonal_climate(baseline);
-    verify_shared_field_plan(baseline);
+    verify_shared_field_plan(baseline, profiles);
     std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication and source checks "
                  "using the native Nas River climate fixture\n";
 }

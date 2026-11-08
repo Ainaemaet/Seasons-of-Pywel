@@ -119,10 +119,20 @@ std::optional<ClimateTransfer> prepare_pending_field_climate(
     const SeasonalClimateRequest& requested, const std::optional<SeasonalClimateRequest>& current,
     const OriginalClimateMap& original, const std::optional<SeasonalClimateRequest>& available = {});
 
+struct CopiedSeasonClock {
+    NativeFieldSite site;
+    std::uint64_t producer;
+    RoutedClientFieldSelection selection;
+    std::span<const std::uint8_t> record;
+};
+
 struct CopiedSeasonFrame {
-    CopiedClientFieldPhase before;
-    CopiedClientFieldPhase after;
-    std::optional<CopiedClientFieldTime> clock;
+    ClientFieldFrame before;
+    ClientFieldFrame after;
+    RoutedClientFieldSelection selection;
+    // Increasing within the selection, assigned when the frame is copied.
+    std::uint64_t sequence;
+    std::optional<CopiedSeasonClock> clock;
     std::span<const LocatedWaterSite> water;
     std::span<const WaterContact> contacts;
     std::span<const std::optional<std::size_t>> upstream_feeds;
@@ -135,7 +145,15 @@ class SeasonSession {
 public:
     explicit SeasonSession(std::optional<CalendarSettings> settings) noexcept;
 
-    ClientFieldCollector& field_events() noexcept { return fields_; }
+    std::optional<RoutedClientFieldSelection> select_field(
+        const ClientFieldFrame& frame, const NativeFieldSite& site) noexcept;
+    void clear_field(const ClientFieldFrame& frame, const NativeFieldSite& site,
+                     const RoutedClientFieldSelection& selected) noexcept;
+    bool complete_field(const ClientFieldFrame& frame, const NativeFieldSite& site,
+                        const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) noexcept;
+    // Use only the authoritative current route in native order. An absent or
+    // changed route retires the selection. A queued frame belongs in plan().
+    void observe_current_field(const std::optional<ClientFieldFrame>& frame) noexcept;
 
     std::optional<SeasonalFieldPlan> plan(
         const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
@@ -146,8 +164,12 @@ public:
         const std::optional<SeasonalClimateRequest>& available = {}) const;
 
 private:
+    void discard_retired_field() noexcept;
+
     const std::optional<CalendarSettings> settings_;
     ClientFieldCollector fields_;
+    std::optional<RoutedClientFieldSelection> selected_;
+    std::uint64_t last_frame_ = 0;
     std::optional<SeasonalClimateRequest> requested_climate_;
 };
 

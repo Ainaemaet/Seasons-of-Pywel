@@ -71,6 +71,8 @@ public:
     // Observe a current phase in native order, not a queued snapshot. A field
     // leaving terminal phase needs a new selection before another admission.
     void observe_phase(const CopiedClientFieldPhase& current) noexcept;
+    void retire(const ClientFieldSelection& selection) noexcept;
+    bool tracks(const ClientFieldSelection& selection) const noexcept;
     bool is_current(const NativeFieldIdentity& field) const noexcept;
 
     // The returned time view borrows the caller-owned clock record.
@@ -112,6 +114,8 @@ struct ClientFieldOwnerRoute {
 struct RoutedClientFieldSelection {
     ClientFieldSelection selection;
     ClientFieldOwnerRoute route;
+
+    bool operator==(const RoutedClientFieldSelection&) const = default;
 };
 
 // Decode only supplied copies. The adapter takes them in native order from the

@@ -49,9 +49,8 @@ std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
 
 void ClientFieldCollector::observe_clear(std::uint32_t write_rva, const ClientFieldSelection& selection) noexcept
 {
-    if (write_rva == clear_write && selection_ == selection) {
-        selection_.reset();
-        complete_ = false;
+    if (write_rva == clear_write) {
+        retire(selection);
     }
 }
 
@@ -59,13 +58,12 @@ bool ClientFieldCollector::observe_completion(
     std::uint32_t write_rva, const ClientFieldSelection& selection,
     std::uint8_t before, std::uint8_t after) noexcept
 {
-    if (selection_ != selection) {
+    if (!tracks(selection)) {
         return false;
     }
     if (write_rva == alternate_completion_write
         || (write_rva == ordinary_completion_write && (complete_ || before != 0x17 || after != terminal_phase))) {
-        selection_.reset();
-        complete_ = false;
+        retire(selection);
         return false;
     }
     if (write_rva != ordinary_completion_write) {
@@ -77,10 +75,22 @@ bool ClientFieldCollector::observe_completion(
 
 void ClientFieldCollector::observe_phase(const CopiedClientFieldPhase& current) noexcept
 {
-    if (complete_ && selection_ == current.selection && current.phase != terminal_phase) {
+    if (complete_ && current.phase != terminal_phase) {
+        retire(current.selection);
+    }
+}
+
+void ClientFieldCollector::retire(const ClientFieldSelection& selection) noexcept
+{
+    if (tracks(selection)) {
         selection_.reset();
         complete_ = false;
     }
+}
+
+bool ClientFieldCollector::tracks(const ClientFieldSelection& selection) const noexcept
+{
+    return selection_ == selection;
 }
 
 bool ClientFieldCollector::is_current(const NativeFieldIdentity& field) const noexcept

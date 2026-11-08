@@ -142,8 +142,9 @@ A missing profile selects the default calendar. Calendar mode waits for a
 confirmed field day. A fixed profile records the requested season. An
 unreadable or malformed profile leaves the request unset. The bounded
 `PywelClimate.bootstrap.log` beside the plugin records the startup result.
-The copied-frame session can use these parser results to plan climate and
-water offline. The ASI startup has no native event subscription or publisher.
+The Windows replay uses these same startup results with the copied-field
+session. The session retires pending work when the current owner route is
+lost. ASI startup has no native event subscription or publisher.
 
 From an existing x64 MSVC developer prompt, with the output directory outside
 the game, set the source path and build:
