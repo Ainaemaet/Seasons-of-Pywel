@@ -7,6 +7,10 @@ namespace pywel {
 namespace {
 
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
+constexpr std::uint32_t stream_outer_return = 0x3e34f50;
+constexpr std::uint32_t stream_consumer_return = 0x3defd8b;
+constexpr std::uint32_t scene_removal_return = 0x3df750c;
+constexpr std::uint64_t stream_core_vtable = 0x60ed268;
 constexpr std::uint64_t scene_vtable = 0x590d1b8;
 constexpr std::uint64_t mesh_vtable = 0x601c330;
 constexpr std::uint64_t pami_ref_vtable = 0x6015150;
@@ -117,7 +121,32 @@ std::optional<ObservedWaterSource> decode_native_water_source(
         return std::nullopt;
     }
     return ObservedWaterSource{copy.image_base, {value_at<std::uint64_t>(mesh, 0x168), copy.resource_generation},
-                               *path, uuid};
+                               *path, uuid, copy.scene.address, copy.scene_generation};
+}
+
+bool matches_streamed_water_scene_removal(
+    const ObservedWaterSource& source, const NativeWaterRemovalCopy& removal) noexcept
+{
+    if (removal.outer_return_rva != stream_outer_return || removal.consumer_return_rva != stream_consumer_return
+        || removal.removal_return_rva != scene_removal_return || source.scene_generation == 0
+        || removal.scene_generation != source.scene_generation || source.image_base == 0
+        || source.image_base > std::numeric_limits<std::uint64_t>::max() - stream_core_vtable
+        || !present(removal.core, 0xf58) || !present(removal.context, 0x60)
+        || !present(removal.scene, 0x210) || !present(removal.owner_link, 0x10)
+        || !present(removal.owner_header, 0x16) || removal.owner_header.address <= 0x28) {
+        return false;
+    }
+    return removal.scene.address == source.scene_address && removal.scene_argument == source.scene_address
+        && value_at<std::uint64_t>(removal.core.bytes, 0) == source.image_base + stream_core_vtable
+        && value_at<std::uint64_t>(removal.core.bytes, 0xf50) == removal.context.address
+        && value_at<std::uint64_t>(removal.context.bytes, 0x38) == removal.core.address
+        && value_at<std::uint64_t>(removal.context.bytes, 0x58) == removal.owner_header.address
+        && value_at<std::uint64_t>(removal.scene.bytes, 0) == source.image_base + scene_vtable
+        && value_at<std::array<std::uint8_t, 16>>(removal.scene.bytes, 0x200) == source.scene_uuid
+        && value_at<std::uint64_t>(removal.scene.bytes, 0x78) == removal.owner_link.address
+        && value_at<std::uint64_t>(removal.owner_link.bytes, 8) == removal.owner_header.address
+        && removal.owner_header.bytes[0x15] == 0
+        && removal.owner_argument == removal.owner_header.address - 0x28;
 }
 
 std::optional<AuthoredWaterIdentity> qualify_native_water_origin(

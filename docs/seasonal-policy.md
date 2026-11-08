@@ -187,3 +187,24 @@ payload digest and the matching PAMI resource lifetime. A bare
 basename, loose replacement or different offset cannot qualify.
 This check is for copied observations. The live link from the package
 reader's successful delivery to the retained PAMI handle remains open.
+
+### Streamed Scene removal
+
+In the pinned image, Core table 0x60ed268 dispatches slot +0xa0 to
+0x3e34e00. Its guard calls surround the context update at 0x3e34f4b,
+using Core +0xf50. The update calls the stream consumer at 0x3defd86.
+The consumer obtains a Scene owner from virtual +0x410 and dispatches
+removal at 0x3df7507. The other direct caller at 0x3e44dd5 belongs to a
+separate cleanup route.
+
+The offline matcher requires the three return witnesses and the
+copied Core/context links. It compares the Scene pointer, UUID and
+generation with the earlier source copy. It resolves the same owner
+header through Scene +0x78 and through context +0x58, then checks the
+live-header predicate and the actual removal arguments. The observer
+must assign the Scene generation independently of the PAMI generation
+and carry the original token across deferred work.
+
+This identifies one removal dispatch. The actual held lock, coverage
+of other teardown paths, water registration, physics completion and
+publication remain separate qualifications.

@@ -17,6 +17,8 @@ struct NativeWaterSourceCopy {
     std::uint64_t image_base;
     std::uint32_t initialization_return_rva;
     std::uint64_t resource_generation;
+    // One generation per Scene lifetime, separate from a shared PAMI.
+    std::uint64_t scene_generation;
     CopiedNativeBytes scene;
     CopiedNativeBytes component_list;
     CopiedNativeBytes mesh;
@@ -30,7 +32,28 @@ struct ObservedWaterSource {
     PamiResourceLifetime resource;
     std::string_view pami_path;
     std::array<std::uint8_t, 16> scene_uuid;
+    std::uint64_t scene_address;
+    std::uint64_t scene_generation;
 };
+
+struct NativeWaterRemovalCopy {
+    std::uint32_t outer_return_rva;
+    std::uint32_t consumer_return_rva;
+    std::uint32_t removal_return_rva;
+    std::uint64_t scene_generation;
+    std::uint64_t owner_argument;
+    std::uint64_t scene_argument;
+    CopiedNativeBytes core;
+    CopiedNativeBytes context;
+    CopiedNativeBytes scene;
+    CopiedNativeBytes owner_link;
+    CopiedNativeBytes owner_header;
+};
+
+// Match a copied removal dispatch from the verified streaming call chain.
+// The generation belongs to the dispatch's original Scene lifetime.
+bool matches_streamed_water_scene_removal(
+    const ObservedWaterSource& source, const NativeWaterRemovalCopy& removal) noexcept;
 
 struct RetainedPamiCopy {
     PamiResourceLifetime resource;

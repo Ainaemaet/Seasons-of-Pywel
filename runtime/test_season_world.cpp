@@ -57,7 +57,7 @@ struct WaterSourceFixture {
     std::array<std::uint8_t, 8> parent_string{};
     std::array<std::uint8_t, 64> parent_path{};
     NativeWaterSourceCopy copy{
-        0x140000000, 0x3df53e4, 21,
+        0x140000000, 0x3df53e4, 21, 7,
         {0x110000, scene}, {0x120000, list}, {0x130000, mesh},
         {0x140000, weak}, {0x150000, string_data}, {0x160000, path}
     };
@@ -90,6 +90,51 @@ struct WaterSourceFixture {
         require(authored.pami_path.size() < path.size(), "fixture path is too long");
         std::memcpy(path.data(), authored.pami_path.data(), authored.pami_path.size());
         parent_path = path;
+    }
+
+    void verify_stream_removal()
+    {
+        std::array<std::uint8_t, 0xf58> core{};
+        std::array<std::uint8_t, 0x60> context{};
+        std::array<std::uint8_t, 0x10> link{};
+        std::array<std::uint8_t, 0x16> header{};
+        const NativeWaterRemovalCopy removal{
+            0x3e34f50, 0x3defd8b, 0x3df750c, copy.scene_generation, 0x240000, copy.scene.address,
+            {0x210000, core}, {0x220000, context}, copy.scene, {0x230000, link}, {0x240028, header}
+        };
+        put(core, 0, copy.image_base + 0x60ed268);
+        put(core, 0xf50, removal.context.address);
+        put(context, 0x38, removal.core.address);
+        put(context, 0x58, removal.owner_header.address);
+        put(scene, 0x78, removal.owner_link.address);
+        put(link, 8, removal.owner_header.address);
+        const auto source = decode_native_water_source(copy);
+        require(source && matches_streamed_water_scene_removal(*source, removal),
+                "exact streamed Scene removal was refused");
+        auto other = removal;
+        other.removal_return_rva = 0x3e44dda;
+        require(!matches_streamed_water_scene_removal(*source, other), "other cleanup caller admitted");
+        other = removal;
+        other.outer_return_rva = 0;
+        require(!matches_streamed_water_scene_removal(*source, other), "unqualified outer caller admitted");
+        other = removal;
+        other.scene_generation--;
+        require(!matches_streamed_water_scene_removal(*source, other), "stale Scene lifetime admitted");
+        other = removal;
+        other.scene_argument++;
+        require(!matches_streamed_water_scene_removal(*source, other), "unrelated Scene argument admitted");
+        other = removal;
+        other.owner_argument++;
+        require(!matches_streamed_water_scene_removal(*source, other), "unrelated owner argument admitted");
+        put(context, 0x58, removal.owner_header.address + 8);
+        require(!matches_streamed_water_scene_removal(*source, removal), "mismatched owner link admitted");
+        put(context, 0x58, removal.owner_header.address);
+        header[0x15] = 1;
+        require(!matches_streamed_water_scene_removal(*source, removal), "retired owner admitted");
+        header[0x15] = 0;
+        scene[0x200] ^= 1;
+        require(!matches_streamed_water_scene_removal(*source, removal), "reused Scene with another UUID admitted");
+        scene[0x200] ^= 1;
     }
 
     void verify_refusals()
@@ -803,6 +848,7 @@ void verify(std::span<const std::uint32_t> climate)
     require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
             && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");
     source_fixture.verify_refusals();
+    source_fixture.verify_stream_removal();
     const auto rooted = verify_pami_delivery(nas, source_fixture);
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,
                                  RegionClimate::temperate, -1.0f, -8.0f, 6.0f, std::nullopt,
