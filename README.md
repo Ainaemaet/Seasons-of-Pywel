@@ -42,5 +42,6 @@ recovery set.
 - [DDS header reference](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header)
 - [Python LZ4 dependency](https://github.com/python-lz4/python-lz4)
 
-Next, qualify the current native climate consumer and its resource format
-before wiring this candidate into a separate runtime.
+The [native CPU climate layout](docs/native-climate.md) has a verified C++20
+decoder. Next, qualify the separate graphics route before wiring the CPU
+and rendered changes into a runtime.
