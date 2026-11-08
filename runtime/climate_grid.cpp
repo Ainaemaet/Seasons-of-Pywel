@@ -1,6 +1,8 @@
 #include "climate_grid.hpp"
 
+#include <algorithm>
 #include <array>
+#include <utility>
 
 namespace pywel {
 namespace {
@@ -55,6 +57,54 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
         }
     }
     return grid;
+}
+
+std::optional<ClimateTransfer> prepare_climate_transfer(
+    std::span<const std::uint8_t> baseline,
+    std::span<const std::uint8_t> winter,
+    const ClimateUploadObservation& upload)
+{
+    constexpr std::size_t dds_header_bytes = 128;
+    constexpr std::size_t row_bytes = climate_side * 4;
+    if (upload.asset != "0002/texture/climate_texture_1.dds"
+            || upload.format != ClimateUploadFormat::rgba8
+            || upload.width != climate_side || upload.height != climate_side
+            || upload.depth != 1 || upload.subresource != 0
+            || upload.row_pitch < row_bytes || upload.offset > upload.bytes.size()) {
+        return std::nullopt;
+    }
+
+    const auto available = upload.bytes.size() - upload.offset;
+    if (available < row_bytes || upload.row_pitch > (available - row_bytes) / (climate_side - 1)) {
+        return std::nullopt;
+    }
+    if (!admitted_header(baseline) || winter.size() != baseline.size()
+            || !std::ranges::equal(baseline.first(dds_header_bytes), winter.first(dds_header_bytes))) {
+        return std::nullopt;
+    }
+
+    const auto native_pixels = baseline.subspan(dds_header_bytes);
+    const auto winter_pixels = winter.subspan(dds_header_bytes);
+    for (std::size_t row = 0; row < climate_side; ++row) {
+        const auto native_row = native_pixels.subspan(row * row_bytes, row_bytes);
+        const auto observed_row = upload.bytes.subspan(upload.offset + row * upload.row_pitch, row_bytes);
+        if (!std::ranges::equal(native_row, observed_row)) {
+            return std::nullopt;
+        }
+    }
+    for (std::size_t pixel = 0; pixel < native_pixels.size(); pixel += 4) {
+        if (winter_pixels[pixel] > native_pixels[pixel]
+                || !std::ranges::equal(native_pixels.subspan(pixel + 1, 3),
+                                       winter_pixels.subspan(pixel + 1, 3))) {
+            return std::nullopt;
+        }
+    }
+
+    auto grid = decode_climate_grid(winter);
+    if (!grid) {
+        return std::nullopt;
+    }
+    return ClimateTransfer{std::move(*grid), {winter_pixels.begin(), winter_pixels.end()}};
 }
 
 }  // namespace pywel

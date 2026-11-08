@@ -39,3 +39,20 @@ The decoder returns caller-owned words. A future runtime needs to pair CPU
 and rendered changes through verified resource lifetimes and keep the native
 map available when either route refuses. This batch performs no calls into
 the game and installs no hooks.
+
+The independent transfer preflight takes an immutable observation of the
+named, completed RGBA upload. It compares every row with the decoded native
+file, respecting row pitch and the accessible byte range. This rejects
+matches based on just a prefix. Both returned representations come from the
+same winter candidate. Changing the DDS header, raising the temperature
+byte or altering any other channel rejects the whole pair.
+
+The upload fixture uses local copies of the actual native and winter DDS
+payloads. Its padded upload footprint is synthetic. It verifies identity,
+channel ordering and arithmetic without claiming that the game's live
+allocation, copy state or lifetime has been observed. The path-aware
+constructor at `0xc12fe0` calls `0x3650eb0` and returns a texture reference
+with table `0x5ff4828`. A reference alone gives no upload-completion evidence.
+
+- [D3D12 subresource footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint)
+- [D3D12 row size and row pitch](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
