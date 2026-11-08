@@ -94,3 +94,27 @@ mark. It supplies synthetic contacts, weather, feed links and clock records to
 verify the combined decision path. This is an Auto ice request calculation.
 The game integration must still qualify actual field snapshots, upstream
 ownership, and the publication of paired visual and physical changes.
+
+## Authored placements and registered water
+
+In the base 2.04.08 archive, the known Nas River placement in sector
+-40,-18 moved from record 160 to 159. Its SceneUID changed from 392475
+to 395523. The 16-byte scene UUID, world/tile transforms, HDA path, PAMI
+and surface mesh are identical to the retained placement. That continuity
+identifies this authored placement. The UUID has to be qualified against
+the current archive after each game update.
+
+An offline water site now requires the authored and copied native
+identities to agree on archive root, group 0015 PAMI path and scene UUID.
+The copied registration must also belong to the currently qualified
+field lifetime. The source uses the placement UUID, so repeated uses of a
+PAMI and separate base/DLC assets with the same path remain distinct.
+Missing or mismatched bindings leave the affected water and dependent
+curtain unchanged. Material classification still comes from the verified
+metadata pair. A curtain's upstream feed remains a separately qualified
+relationship.
+
+Current authored identity does not establish that the native registration
+callback can supply this binding. The offline evaluator accepts it only as
+copied evidence. The live collector and waterfall feed identification
+remain open.

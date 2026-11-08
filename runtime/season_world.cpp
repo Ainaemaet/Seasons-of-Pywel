@@ -2,9 +2,24 @@
 
 #include "climate_grid.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace pywel {
+namespace {
+
+bool matches_registered_water(const WaterSourceBinding& source,
+                              const NativeFieldIdentity& field) noexcept
+{
+    const auto& authored = source.authored;
+    return source.registered_field == field && authored == source.registered
+        && (authored.root == WaterArchiveRoot::base || authored.root == WaterArchiveRoot::dlc_01)
+        && authored.pami_path.starts_with("leveldata/hda/")
+        && authored.pami_path.ends_with(".pami")
+        && std::ranges::any_of(authored.scene_uuid, [](auto byte) { return byte != 0; });
+}
+
+}  // namespace
 
 std::optional<SeasonWorldPlan> evaluate_season_world(
     const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot)
@@ -22,6 +37,10 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
     std::vector<WaterSite> sites;
     sites.reserve(snapshot.water.size());
     for (const auto& site : snapshot.water) {
+        if (!site.source || !matches_registered_water(*site.source, snapshot.field.before.identity)) {
+            sites.push_back({WaterKind::unknown, std::nullopt, std::nullopt});
+            continue;
+        }
         const auto authored = sample_climate_day_high(snapshot.baseline_climate, site.world_x, site.world_z);
         const auto high = authored ? compose_day_high(*calendar, {
             *authored, site.climate, site.regional_adjustment_c, site.cold_wave_c, site.deep_snow_cooling_c,

@@ -3,9 +3,28 @@
 #include "native_clock.hpp"
 #include "seasonal_policy.hpp"
 
+#include <array>
 #include <cstdint>
+#include <string_view>
 
 namespace pywel {
+
+enum class WaterArchiveRoot { base, dlc_01 };
+
+struct AuthoredWaterIdentity {
+    WaterArchiveRoot root;
+    std::string_view pami_path;
+    std::array<std::uint8_t, 16> scene_uuid;
+
+    bool operator==(const AuthoredWaterIdentity&) const = default;
+};
+
+struct WaterSourceBinding {
+    // Paths are canonical group 0015 paths from their physical archive root.
+    AuthoredWaterIdentity authored;
+    AuthoredWaterIdentity registered;
+    NativeFieldIdentity registered_field;
+};
 
 struct LocatedWaterSite {
     WaterKind kind;
@@ -16,6 +35,8 @@ struct LocatedWaterSite {
     float cold_wave_c = 0.0f;
     float deep_snow_cooling_c = 0.0f;
     std::optional<float> depth_m;
+    // Present when the authored placement and native instance can be compared.
+    std::optional<WaterSourceBinding> source;
 };
 
 struct SeasonWorldSnapshot {

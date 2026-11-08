@@ -37,16 +37,28 @@ void verify(std::span<const std::uint32_t> climate)
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
     require(bank && *bank > 25.28f && *bank < 25.29f, "wrong native Nas River input");
 
+    const NativeFieldIdentity identity{8, 0};
+    const AuthoredWaterIdentity nas{
+        WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
+        {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
+    };
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,
-                                 RegionClimate::temperate, -1.0f, -8.0f, 6.0f, std::nullopt};
+                                 RegionClimate::temperate, -1.0f, -8.0f, 6.0f, std::nullopt,
+                                 WaterSourceBinding{nas, nas, identity}};
     auto sites = std::array{river, river, river, river};
+    sites[1].source->authored.scene_uuid[0]++;
+    sites[1].source->registered = sites[1].source->authored;
     sites[2].kind = WaterKind::sea;
+    sites[2].source->authored.pami_path = "leveldata/hda/hda_77b21e715f6d007020.pami";
+    sites[2].source->authored.scene_uuid[0]--;
+    sites[2].source->registered = sites[2].source->authored;
+    sites[3].source->authored.scene_uuid[1]++;
+    sites[3].source->registered = sites[3].source->authored;
     sites[3].world_x = std::numeric_limits<float>::infinity();
     const WaterContact contacts[]{{0, 1}, {1, 2}};
     const std::optional<std::size_t> feeds[]{0u, 1u, 2u, 3u, std::nullopt};
     std::array<std::uint8_t, native_field_time_bytes> field_time{};
     field_time[0] = 64;
-    const NativeFieldIdentity identity{8, 0};
     const NativeFieldState terminal{identity, 0x18};
     const NativeFieldCapture capture{terminal, terminal, identity, field_time};
     SeasonWorldSnapshot snapshot{capture, climate, sites, contacts, feeds};
@@ -60,6 +72,34 @@ void verify(std::span<const std::uint32_t> climate)
     require(plan->curtains == std::vector<std::optional<CurtainCover>>{
                 CurtainCover::frozen, CurtainCover::frozen, CurtainCover::flowing, std::nullopt, std::nullopt},
             "upstream cover, sea feed, or unresolved feed did not propagate correctly");
+
+    const auto require_preserved = [&](const char* message) {
+        const auto unresolved = evaluate_season_world(calendar, snapshot);
+        require(unresolved && !unresolved->water[0] && !unresolved->curtains[0]
+                && unresolved->water[1] == IceCover::thick
+                && unresolved->curtains[1] == CurtainCover::frozen, message);
+    };
+    sites[0].source.reset();
+    require_preserved("water with missing registration changed state");
+    sites[0] = river;
+    sites[0].source->registered_field.generation--;
+    require_preserved("stale registration changed water");
+    sites[0] = river;
+    sites[0].source->registered.scene_uuid[0]++;
+    require_preserved("another placement of the same PAMI changed water");
+    sites[0] = river;
+    sites[0].source->authored.scene_uuid = {};
+    sites[0].source->registered.scene_uuid = {};
+    require_preserved("matching empty scene UUIDs changed water");
+    sites[0] = river;
+    sites[0].source->registered.pami_path = sites[2].source->registered.pami_path;
+    require_preserved("another PAMI changed water");
+    sites[0] = river;
+    sites[2].source->registered.root = WaterArchiveRoot::dlc_01;
+    const auto mismatched_sea = evaluate_season_world(calendar, snapshot);
+    require(mismatched_sea && !mismatched_sea->water[2] && !mismatched_sea->curtains[2]
+            && mismatched_sea->water[0] == IceCover::thick, "same PAMI path from another archive root matched");
+    sites[2].source->registered = sites[2].source->authored;
 
     sites[0].cold_wave_c = -1.0f;
     sites[1].cold_wave_c = -1.0f;
@@ -132,7 +172,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 20 world-plan checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 26 world-plan checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
