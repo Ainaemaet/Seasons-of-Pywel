@@ -100,4 +100,32 @@ struct PreparedWaterParts {
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept;
 
+struct WaterLevelReach {
+    NativeFieldCapture field;
+    std::uint64_t revision;
+    // Qualified complete membership of one continuous level reach. An empty
+    // list means its boundaries or membership are still unconfirmed. Authored
+    // drops separate reaches. Include any sea sharing a continuous seam.
+    std::span<const AuthoredWaterIdentity> complete_members;
+};
+
+struct WaterLevelMember {
+    WaterKind kind;
+    WaterChangeRequest committed;
+    WaterChangeRequest desired;
+    PreparedWaterParts parts;
+};
+
+struct WaterLevelChange {
+    WaterChangeRequest expected;
+    WaterChangeRequest desired;
+};
+
+// Preflight one entire reach. Empty means no height change and nullopt means
+// refused. A nonempty batch includes unchanged members as commit guards. The
+// adapter must recheck membership and expected state before atomic publication.
+// Keep the input path storage alive while using the returned batch.
+std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
+    const WaterLevelReach& reach, std::span<const WaterLevelMember> members);
+
 }  // namespace pywel

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <tuple>
 #include <utility>
 
 namespace pywel {
@@ -25,6 +27,20 @@ bool valid_ice_cover(IceCover ice) noexcept
 {
     return ice == IceCover::open || ice == IceCover::thin
         || ice == IceCover::thick || ice == IceCover::solid;
+}
+
+bool valid_water_request(const WaterChangeRequest& request) noexcept
+{
+    return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
+        && valid_water_identity(request.body)
+        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset);
+}
+
+using WaterBodyKey = std::tuple<WaterArchiveRoot, std::string_view, std::array<std::uint8_t, 16>>;
+
+WaterBodyKey water_body_key(const AuthoredWaterIdentity& body) noexcept
+{
+    return {body.root, body.pami_path, body.scene_uuid};
 }
 
 std::optional<IceCover> fixed_water_cover(WaterKind kind, IceCover selected) noexcept
@@ -120,11 +136,64 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept
 {
-    return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
-        && valid_water_identity(request.body)
-        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset)
+    return valid_water_request(request)
         && parts.surface == request && parts.fluid == request && parts.collision == request
         && parts.queries == request && parts.navigation == request && parts.effects == request;
+}
+
+std::optional<std::vector<WaterLevelChange>> prepare_water_level_batch(
+    const WaterLevelReach& reach, std::span<const WaterLevelMember> members)
+{
+    if (!is_qualified_native_field(reach.field) || reach.revision == 0
+        || reach.complete_members.empty() || reach.complete_members.size() != members.size()) {
+        return std::nullopt;
+    }
+
+    std::map<WaterBodyKey, const WaterLevelMember*> by_body;
+    for (const auto& member : members) {
+        if (!by_body.emplace(water_body_key(member.committed.body), &member).second) {
+            return std::nullopt;
+        }
+    }
+
+    const auto field = reach.field.before.identity;
+    const auto offset = members.front().desired.target.level_offset;
+    bool height_changes = false;
+    std::vector<WaterLevelChange> batch;
+    batch.reserve(members.size());
+    for (const auto& body : reach.complete_members) {
+        const auto match = by_body.find(water_body_key(body));
+        if (match == by_body.end()) {
+            return std::nullopt;
+        }
+        const auto& [kind, committed, desired, parts] = *match->second;
+        by_body.erase(match);
+
+        const auto cover = fixed_water_cover(kind, desired.target.ice);
+        if (!valid_water_request(committed) || !valid_water_request(desired)
+            || committed.field != field || desired.field != field || desired.body != body
+            || committed.revision > reach.revision || desired.revision != reach.revision
+            || desired.target.level_offset != offset || cover != desired.target.ice
+            || (kind == WaterKind::sea
+                && (committed.target != WaterTarget{IceCover::open, 0.0} || offset != 0.0))) {
+            return std::nullopt;
+        }
+
+        height_changes |= committed.target.level_offset != offset;
+        batch.push_back({committed, desired});
+    }
+    if (!height_changes) {
+        return std::vector<WaterLevelChange>{};
+    }
+
+    for (const auto& member : members) {
+        if (member.committed.target != member.desired.target
+            && (member.committed.revision == reach.revision
+                || !all_water_parts_prepared(member.desired, member.parts))) {
+            return std::nullopt;
+        }
+    }
+    return batch;
 }
 
 }  // namespace pywel

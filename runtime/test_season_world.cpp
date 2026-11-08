@@ -267,6 +267,101 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
     return *joined;
 }
 
+PreparedWaterParts prepared_parts(const WaterChangeRequest& request)
+{
+    return {request, request, request, request, request, request};
+}
+
+void verify_water_level_reach(const NativeFieldCapture& field, const AuthoredWaterIdentity& nas)
+{
+    auto downstream = nas;
+    downstream.scene_uuid[0]++;
+    const std::array expected{nas, downstream};
+    const WaterLevelReach reach{field, 8, expected};
+    const auto identity = field.before.identity;
+    const WaterChangeRequest rising{identity, nas, 8, {IceCover::thick, 3}};
+    const WaterChangeRequest downstream_rising{identity, downstream, 8, {IceCover::solid, 3}};
+    const WaterLevelMember upstream_member{
+        WaterKind::river, {identity, nas, 7, {IceCover::open, 0}}, rising, prepared_parts(rising)
+    };
+    const WaterLevelMember downstream_member{
+        WaterKind::river, {identity, downstream, 6, {IceCover::solid, 0}}, downstream_rising,
+        prepared_parts(downstream_rising)
+    };
+    std::array members{downstream_member, upstream_member};
+    auto batch = prepare_water_level_batch(reach, members);
+    require(batch && batch->size() == 2
+            && (*batch)[0].expected == upstream_member.committed && (*batch)[0].desired == rising
+            && (*batch)[1].expected == downstream_member.committed && (*batch)[1].desired == downstream_rising,
+            "a qualified rise lost a member, old state, or requested ice mode");
+
+    auto incomplete = reach;
+    incomplete.complete_members = {};
+    require(!prepare_water_level_batch(incomplete, members), "accepted an unconfirmed reach");
+    require(!prepare_water_level_batch(reach, std::span(members).first(1)), "accepted a missing connected member");
+    incomplete = reach;
+    const std::array duplicate_expected{nas, nas};
+    incomplete.complete_members = duplicate_expected;
+    require(!prepare_water_level_batch(incomplete, members), "accepted duplicate expected membership");
+    members[0] = upstream_member;
+    require(!prepare_water_level_batch(reach, members), "accepted two preparations for one body");
+    members[0] = downstream_member;
+    members[0].committed.body.root = WaterArchiveRoot::dlc_01;
+    require(!prepare_water_level_batch(reach, members), "accepted a same-path placement from another root");
+    members[0] = downstream_member;
+    members[0].desired.body = nas;
+    members[0].parts = prepared_parts(members[0].desired);
+    require(!prepare_water_level_batch(reach, members), "allowed a member to prepare another body");
+    members[0] = downstream_member;
+    members[0].parts.queries->target.level_offset = 0;
+    require(!prepare_water_level_batch(reach, members), "accepted a rise with native-height swimming queries");
+    members[0] = downstream_member;
+    members[0].desired.target.level_offset = 2;
+    members[0].parts = prepared_parts(members[0].desired);
+    require(!prepare_water_level_batch(reach, members), "accepted a height discontinuity across a seam");
+    members[0] = downstream_member;
+    members[0].committed.field.generation--;
+    require(!prepare_water_level_batch(reach, members), "accepted a recycled field index");
+    members[0] = downstream_member;
+    members[0].committed.revision = 9;
+    require(!prepare_water_level_batch(reach, members), "allowed stale work to overwrite a newer revision");
+    members[0].committed.revision = 8;
+    require(!prepare_water_level_batch(reach, members), "changed an already committed revision");
+
+    members[0] = downstream_member;
+    members[0].committed.target = downstream_rising.target;
+    members[0].parts = {};
+    batch = prepare_water_level_batch(reach, members);
+    require(batch && batch->size() == 2 && (*batch)[1].expected == members[0].committed,
+            "dropped the unchanged downstream member from the compare-before-commit guards");
+    members[1].committed.target = rising.target;
+    members[1].parts = {};
+    batch = prepare_water_level_batch(reach, members);
+    require(batch && batch->empty(), "scheduled a batch for a reach already at the requested height");
+
+    members = {downstream_member, upstream_member};
+    members[0].kind = WaterKind::sea;
+    members[0].committed.target = {IceCover::open, 0};
+    members[0].desired.target = {IceCover::open, 0};
+    members[0].parts = {};
+    require(!prepare_water_level_batch(reach, members), "allowed a raised surface to meet an anchored sea seam");
+    members[0].desired.target.level_offset = 3;
+    members[0].parts = prepared_parts(members[0].desired);
+    require(!prepare_water_level_batch(reach, members), "raised the sea to force the seam to match");
+    members[0].desired.target.level_offset = 0;
+    members[1].committed.target = rising.target;
+    members[1].desired.target = {IceCover::open, 0};
+    members[1].parts = prepared_parts(members[1].desired);
+    batch = prepare_water_level_batch(reach, members);
+    require(batch && batch->size() == 2 && (*batch)[0].desired.target == WaterTarget{IceCover::open, 0}
+            && (*batch)[1].expected.target == WaterTarget{IceCover::open, 0},
+            "could not restore the native level at a continuous sea seam");
+
+    incomplete = reach;
+    incomplete.field.after.transition_phase = 0x17;
+    require(!prepare_water_level_batch(incomplete, members), "accepted a field change during the batch capture");
+}
+
 void verify(std::span<const std::uint32_t> climate)
 {
     const auto bank = sample_climate_day_high(climate, -10141.0f, -4437.0f);
@@ -455,6 +550,7 @@ void verify(std::span<const std::uint32_t> climate)
     const std::optional<std::size_t> invalid_feed[]{sites.size()};
     snapshot.upstream_feeds = invalid_feed;
     require(!evaluate_season_world(fixed, snapshot), "world plan accepted an invalid curtain feed");
+    verify_water_level_reach(capture, nas);
 }
 
 }  // namespace
@@ -466,7 +562,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 75 world-plan, water-part and source checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 93 world-plan, water-part, reach and source checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
