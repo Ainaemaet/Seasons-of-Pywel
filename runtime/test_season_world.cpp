@@ -64,10 +64,11 @@ void verify(std::span<const std::uint32_t> climate)
     SeasonWorldSnapshot snapshot{capture, climate, sites, contacts, feeds};
     const CalendarSettings calendar;
     auto plan = evaluate_season_world(calendar, snapshot);
-    require(plan && plan->calendar.season == Season::winter && plan->calendar.day &&
-            plan->calendar.day->number == 4, "world tick did not select settled winter");
-    require(plan->water == std::vector<std::optional<IceCover>>{
-                IceCover::thick, IceCover::thick, IceCover::open, std::nullopt},
+    require(plan && plan->calendar && plan->calendar->season == Season::winter && plan->calendar->day &&
+            plan->calendar->day->number == 4, "world tick did not select settled winter");
+    require(plan->water == std::vector<std::optional<WaterTarget>>{
+                WaterTarget{IceCover::thick, 0}, WaterTarget{IceCover::thick, 0},
+                WaterTarget{IceCover::open, 0}, std::nullopt},
             "river and sea did not keep distinct requests");
     require(plan->curtains == std::vector<std::optional<CurtainCover>>{
                 CurtainCover::frozen, CurtainCover::frozen, CurtainCover::flowing, std::nullopt, std::nullopt},
@@ -76,7 +77,7 @@ void verify(std::span<const std::uint32_t> climate)
     const auto require_preserved = [&](const char* message) {
         const auto unresolved = evaluate_season_world(calendar, snapshot);
         require(unresolved && !unresolved->water[0] && !unresolved->curtains[0]
-                && unresolved->water[1] == IceCover::thick
+                && unresolved->water[1] == WaterTarget{IceCover::thick, 0}
                 && unresolved->curtains[1] == CurtainCover::frozen, message);
     };
     sites[0].source.reset();
@@ -98,17 +99,17 @@ void verify(std::span<const std::uint32_t> climate)
     sites[2].source->registered.root = WaterArchiveRoot::dlc_01;
     const auto mismatched_sea = evaluate_season_world(calendar, snapshot);
     require(mismatched_sea && !mismatched_sea->water[2] && !mismatched_sea->curtains[2]
-            && mismatched_sea->water[0] == IceCover::thick, "same PAMI path from another archive root matched");
+            && mismatched_sea->water[0] == WaterTarget{IceCover::thick, 0}, "same PAMI path from another archive root matched");
     sites[2].source->registered = sites[2].source->authored;
 
     sites[0].cold_wave_c = -1.0f;
     sites[1].cold_wave_c = -1.0f;
     plan = evaluate_season_world(calendar, snapshot);
-    require(plan && plan->water[0] == IceCover::thin && plan->curtains[0] == CurtainCover::flowing,
+    require(plan && plan->water[0] == WaterTarget{IceCover::thin, 0} && plan->curtains[0] == CurtainCover::flowing,
             "thin river should leave the curtain flowing");
     field_time[0] = 91;
     plan = evaluate_season_world(calendar, snapshot);
-    require(plan && plan->calendar.season == Season::spring && plan->water[0] == IceCover::open &&
+    require(plan && plan->calendar && plan->calendar->season == Season::spring && plan->water[0] == WaterTarget{IceCover::open, 0} &&
             plan->curtains[0] == CurtainCover::flowing, "spring did not thaw the river and curtains");
 
     snapshot.field.registered_time = {};
@@ -148,10 +149,62 @@ void verify(std::span<const std::uint32_t> climate)
 
     snapshot.field = capture;
     const auto day_one = evaluate_season_world(calendar, snapshot);
-    require(day_one && day_one->calendar.season == Season::summer && day_one->calendar.day &&
-            day_one->calendar.day->number == 1, "loaded field refused a legitimate day one");
+    require(day_one && day_one->calendar && day_one->calendar->season == Season::summer && day_one->calendar->day &&
+            day_one->calendar->day->number == 1, "loaded field refused a legitimate day one");
 
+    snapshot.field.registered_time = {};
     snapshot.baseline_climate = {};
+    const WaterSettings solid{IceCover::solid, 3.0};
+    const auto solid_plan = evaluate_season_world(calendar, snapshot, solid);
+    require(solid_plan && !solid_plan->calendar
+            && solid_plan->water[0] == WaterTarget{IceCover::solid, 3.0}
+            && solid_plan->water[2] == WaterTarget{IceCover::open, 0}
+            && solid_plan->curtains[0] == CurtainCover::frozen,
+            "fixed solid must work without weather, keeping the sea at native level");
+
+    const auto thin_plan = evaluate_season_world(calendar, snapshot, {IceCover::thin, -3.0});
+    require(thin_plan && thin_plan->water[0] == WaterTarget{IceCover::thin, -3.0}
+            && thin_plan->curtains[0] == CurtainCover::flowing,
+            "fixed thin cover should preserve curtain flow");
+
+    const auto off_plan = evaluate_season_world(calendar, snapshot, {IceCover::open, 0});
+    require(off_plan && off_plan->water[0] == WaterTarget{IceCover::open, 0}
+            && off_plan->curtains[0] == CurtainCover::flowing,
+            "fixed off must request native height and liquid water");
+
+    sites[0].source.reset();
+    const auto unknown_plan = evaluate_season_world(calendar, snapshot, solid);
+    require(unknown_plan && !unknown_plan->water[0] && !unknown_plan->curtains[0],
+            "fixed ice changed an unqualified body");
+    sites[0] = river;
+    require(!evaluate_season_world(calendar, snapshot, {IceCover::thick, 3.01}),
+            "accepted an out of range offset");
+    require(!evaluate_season_world(calendar, snapshot, {IceCover::thick, std::numeric_limits<double>::quiet_NaN()}),
+            "accepted a nonfinite offset");
+
+    const WaterChangeRequest request{identity, nas, 7, *solid_plan->water[0]};
+    const PreparedWaterParts ready{request, request, request, request, request, request};
+    require(all_water_parts_prepared(request, ready), "refused fully prepared matching water parts");
+    auto partial = ready;
+    partial.fluid.reset();
+    require(!all_water_parts_prepared(request, partial), "accepted a surface change without fluid readiness");
+    partial = ready;
+    partial.collision->target.ice = IceCover::open;
+    require(!all_water_parts_prepared(request, partial), "accepted liquid collision for refrozen water");
+    partial = ready;
+    partial.queries->target.level_offset = 0;
+    require(!all_water_parts_prepared(request, partial), "accepted a raised surface with a native-height query");
+    partial = ready;
+    partial.navigation->field.generation--;
+    require(!all_water_parts_prepared(request, partial), "accepted a companion from another field lifetime");
+    partial = ready;
+    partial.effects->revision--;
+    require(!all_water_parts_prepared(request, partial), "accepted an older request with the same state");
+    partial = ready;
+    partial.fluid->body.scene_uuid[0]++;
+    require(!all_water_parts_prepared(request, partial), "accepted another placement using the same asset");
+
+    snapshot.field = capture;
     require(!evaluate_season_world(fixed, snapshot), "world plan used an unavailable climate map");
     snapshot.baseline_climate = climate;
     const WaterContact invalid_contact[]{{0, sites.size()}};
@@ -172,7 +225,7 @@ try {
         return 2;
     }
     verify(load_baseline(argv[1]));
-    std::cout << "Verified 26 world-plan checks using the native Nas River climate fixture\n";
+    std::cout << "Verified 39 world-plan and water-part checks using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

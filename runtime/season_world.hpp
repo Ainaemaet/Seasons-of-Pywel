@@ -51,15 +51,53 @@ struct SeasonWorldSnapshot {
 
 enum class CurtainCover { flowing, frozen };
 
+struct WaterSettings {
+    // Empty selects Auto. IceCover::open is the explicit Off setting.
+    std::optional<IceCover> fixed_ice;
+    // Delta from authored placement, in world units. Zero uses native height.
+    double fixed_level_offset = 0.0;
+};
+
+struct WaterTarget {
+    IceCover ice;
+    double level_offset;
+
+    bool operator==(const WaterTarget&) const = default;
+};
+
 struct SeasonWorldPlan {
-    SeasonReading calendar;
-    std::vector<std::optional<IceCover>> water;
+    std::optional<SeasonReading> calendar;
+    std::vector<std::optional<WaterTarget>> water;
     std::vector<std::optional<CurtainCover>> curtains;
 };
 
 // Produces desired states only. The game adapter owns snapshot qualification
 // and publication of paired graphics and physics changes.
 std::optional<SeasonWorldPlan> evaluate_season_world(
-    const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot);
+    const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot,
+    const WaterSettings& water_settings = {});
+
+struct WaterChangeRequest {
+    NativeFieldIdentity field;
+    AuthoredWaterIdentity body;
+    std::uint64_t revision;
+    WaterTarget target;
+
+    bool operator==(const WaterChangeRequest&) const = default;
+};
+
+struct PreparedWaterParts {
+    std::optional<WaterChangeRequest> surface;
+    std::optional<WaterChangeRequest> fluid;
+    std::optional<WaterChangeRequest> collision;
+    std::optional<WaterChangeRequest> queries;
+    std::optional<WaterChangeRequest> navigation;
+    std::optional<WaterChangeRequest> effects;
+};
+
+// Preparation proof for one body. Network coverage and native commit must
+// be qualified separately. IDs are copied from the preparation results.
+bool all_water_parts_prepared(const WaterChangeRequest& request,
+                              const PreparedWaterParts& parts) noexcept;
 
 }  // namespace pywel

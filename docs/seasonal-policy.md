@@ -77,9 +77,9 @@ evidence.
 
 The world evaluator connects the native-clock decoder, calendar, base climate
 sampler, regional temperature and connected Auto ice rules. It takes copied
-data from one loaded field. A day-driven profile needs a qualified decoded
-clock reading. Fixed seasons can proceed without one when the field and
-climate are ready.
+data from one loaded field. Day-driven Auto ice needs a qualified decoded
+clock reading. Auto ice with a fixed season can proceed without one when
+the field and climate are ready.
 The adapter must establish field readiness independently of the native
 formatter's fallback clock.
 
@@ -91,9 +91,8 @@ no curtain request. Out-of-range body links refuse the snapshot.
 
 The offline fixture uses the exact native climate at the recorded Nas River
 mark. It supplies synthetic contacts, weather, feed links and clock records to
-verify the combined decision path. This is an Auto ice request calculation.
-The game integration must still qualify actual field snapshots, upstream
-ownership, and the publication of paired visual and physical changes.
+verify the combined decision path. The game integration must still qualify
+actual field snapshots, upstream ownership, and publication.
 
 ## Authored placements and registered water
 
@@ -118,3 +117,22 @@ Current authored identity does not establish that the native registration
 callback can supply this binding. The offline evaluator accepts it only as
 copied evidence. The live collector and waterfall feed identification
 remain open.
+
+
+## Fixed ice, height requests and prepared parts
+
+Fixed Off, Thin, Thick and Solid select the cover for each qualified inland
+body independently of the calendar and climate map. Fixed Thick and Solid
+also request a frozen curtain when the upstream feed is known. Both Auto and
+Fixed keep qualified sea water open at its authored height.
+
+The evaluator can pair ice with an offset from the authored height between
+−3 and +3 world units. Zero requests the authored height. The preparation
+check requires the surface, fluid, collision, swimming queries, navigation
+and effects to report the current target, placement, field lifetime and
+request revision. This rejects stale readiness even if it was for the same
+cover and height. The check runs offline. Connected-network coverage,
+native atomic publication and seasonal runoff are separate work.
+
+The defaults and scope come from the recorded water controls and physical
+water contract. The independent implementation contains new source.

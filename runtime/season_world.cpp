@@ -3,42 +3,70 @@
 #include "climate_grid.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace pywel {
 namespace {
 
-bool matches_registered_water(const WaterSourceBinding& source,
-                              const NativeFieldIdentity& field) noexcept
+bool valid_water_identity(const AuthoredWaterIdentity& body) noexcept
 {
-    const auto& authored = source.authored;
-    return source.registered_field == field && authored == source.registered
-        && (authored.root == WaterArchiveRoot::base || authored.root == WaterArchiveRoot::dlc_01)
-        && authored.pami_path.starts_with("leveldata/hda/")
-        && authored.pami_path.ends_with(".pami")
-        && std::ranges::any_of(authored.scene_uuid, [](auto byte) { return byte != 0; });
+    return (body.root == WaterArchiveRoot::base || body.root == WaterArchiveRoot::dlc_01)
+        && body.pami_path.starts_with("leveldata/hda/") && body.pami_path.ends_with(".pami")
+        && std::ranges::any_of(body.scene_uuid, [](auto byte) { return byte != 0; });
+}
+
+bool valid_level_offset(double offset) noexcept
+{
+    return std::abs(offset) <= 3.0;
+}
+
+bool valid_ice_cover(IceCover ice) noexcept
+{
+    return ice == IceCover::open || ice == IceCover::thin
+        || ice == IceCover::thick || ice == IceCover::solid;
+}
+
+std::optional<IceCover> fixed_water_cover(WaterKind kind, IceCover selected) noexcept
+{
+    switch (kind) {
+    case WaterKind::sea: return IceCover::open;
+    case WaterKind::lake_or_pond:
+    case WaterKind::river:
+    case WaterKind::swamp: return selected;
+    case WaterKind::unknown: return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 }  // namespace
 
 std::optional<SeasonWorldPlan> evaluate_season_world(
-    const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot)
+    const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot, const WaterSettings& water_settings)
 {
-    if (!is_qualified_native_field(snapshot.field) || snapshot.baseline_climate.size() != climate_texels) {
+    const auto fixed_ice = water_settings.fixed_ice;
+    if (!is_qualified_native_field(snapshot.field) || !valid_level_offset(water_settings.fixed_level_offset)
+        || (fixed_ice && !valid_ice_cover(*fixed_ice))) {
         return std::nullopt;
     }
     const auto clock = decode_native_field_time(snapshot.field.registered_time);
     const auto game_day = clock ? std::optional<std::int64_t>{clock->day} : std::nullopt;
     const auto calendar = read_calendar(settings, game_day);
-    if (!calendar) {
+    if (!fixed_ice && (!calendar || snapshot.baseline_climate.size() != climate_texels)) {
         return std::nullopt;
     }
 
     std::vector<WaterSite> sites;
     sites.reserve(snapshot.water.size());
     for (const auto& site : snapshot.water) {
-        if (!site.source || !matches_registered_water(*site.source, snapshot.field.before.identity)) {
+        const auto& source = site.source;
+        if (!source || source->registered_field != snapshot.field.before.identity
+            || source->registered != source->authored || !valid_water_identity(source->authored)) {
             sites.push_back({WaterKind::unknown, std::nullopt, std::nullopt});
+            continue;
+        }
+        if (fixed_ice) {
+            sites.push_back({site.kind, std::nullopt, site.depth_m});
             continue;
         }
         const auto authored = sample_climate_day_high(snapshot.baseline_climate, site.world_x, site.world_z);
@@ -47,9 +75,25 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         }) : std::nullopt;
         sites.push_back({site.kind, high, site.depth_m});
     }
-    auto water = choose_connected_auto_ice(calendar->season, sites, snapshot.contacts);
-    if (!water) {
-        return std::nullopt;
+    std::vector<std::optional<IceCover>> covers;
+    if (fixed_ice) {
+        covers.reserve(sites.size());
+        for (const auto& site : sites) {
+            covers.push_back(fixed_water_cover(site.kind, *fixed_ice));
+        }
+    } else {
+        auto automatic = choose_connected_auto_ice(calendar->season, sites, snapshot.contacts);
+        if (!automatic) {
+            return std::nullopt;
+        }
+        covers = std::move(*automatic);
+    }
+
+    std::vector<std::optional<WaterTarget>> water;
+    water.reserve(covers.size());
+    for (std::size_t i = 0; i < covers.size(); ++i) {
+        const auto offset = sites[i].kind == WaterKind::sea ? 0.0 : water_settings.fixed_level_offset;
+        water.push_back(covers[i] ? std::optional{WaterTarget{*covers[i], offset}} : std::nullopt);
     }
 
     std::vector<std::optional<CurtainCover>> curtains;
@@ -59,10 +103,10 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
             curtains.emplace_back(std::nullopt);
             continue;
         }
-        if (*upstream >= water->size()) {
+        if (*upstream >= covers.size()) {
             return std::nullopt;
         }
-        const auto cover = (*water)[*upstream];
+        const auto cover = covers[*upstream];
         if (!cover) {
             curtains.emplace_back(std::nullopt);
             continue;
@@ -70,7 +114,17 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         const bool frozen = *cover == IceCover::thick || *cover == IceCover::solid;
         curtains.emplace_back(frozen ? CurtainCover::frozen : CurtainCover::flowing);
     }
-    return SeasonWorldPlan{*calendar, std::move(*water), std::move(curtains)};
+    return SeasonWorldPlan{calendar, std::move(water), std::move(curtains)};
+}
+
+bool all_water_parts_prepared(const WaterChangeRequest& request,
+                              const PreparedWaterParts& parts) noexcept
+{
+    return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
+        && valid_water_identity(request.body)
+        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset)
+        && parts.surface == request && parts.fluid == request && parts.collision == request
+        && parts.queries == request && parts.navigation == request && parts.effects == request;
 }
 
 }  // namespace pywel
