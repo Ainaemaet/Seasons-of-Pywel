@@ -1,0 +1,8 @@
+__pycache__/
+*.dds
+*.paz
+*.pamt
+*.asi
+*.exe
+*.zip
+out/

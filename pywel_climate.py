@@ -1,0 +1,117 @@
+"""Build a local winter climate candidate from an admitted Crimson Desert asset."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from struct import pack_into, unpack_from
+from tempfile import NamedTemporaryFile
+
+from lz4.block import LZ4BlockError, decompress
+
+
+SIDE = 512
+HEADER_BYTES = 128
+PIXEL_BYTES = SIDE * SIDE * 4
+RGBA_FORMAT = (32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
+ASSET = '0002:texture/climate_texture_1.dds'
+INDEX_BYTES = 7530
+INDEX_SHA = 'c0587fa8439b3e8b6dc4f5cf16b305a1557bc790824876a0664ab385523f8a47'
+ENTRY_OFFSET = 1716240
+ENTRY_BYTES = 708682
+ENTRY_SHA = '5a2d6db70c72483ab0db2ffafdde437659238356aae3d814459c2fdb1af721d5'
+NATIVE_SHA = 'a58a5ecf8e2633eac561b8449a2913847d7ecb55fec0c087fd1ff161294ac707'
+
+
+def digest(data: bytes) -> str:
+    return sha256(data).hexdigest()
+
+
+def read_native_climate(game: Path) -> bytes:
+    """Read one admitted asset, avoiding archive edits and general extraction."""
+    group = game / '0002'
+    with (group / '0.pamt').open('rb') as file:
+        index = file.read(INDEX_BYTES + 1)
+    if len(index) != INDEX_BYTES or digest(index) != INDEX_SHA:
+        raise ValueError('Unrecognized climate archive index. Qualify this game build first.')
+
+    with (group / '0.paz').open('rb') as file:
+        file.seek(ENTRY_OFFSET)
+        entry = file.read(ENTRY_BYTES)
+    if len(entry) != ENTRY_BYTES or digest(entry) != ENTRY_SHA:
+        raise ValueError('Climate archive entry differs from the admitted game data.')
+
+    header = bytearray(entry[:HEADER_BYTES])
+    # The game stores compressed and decoded sizes in DDS reserved words.
+    if unpack_from('<4I', header, 32) != (ENTRY_BYTES - HEADER_BYTES, PIXEL_BYTES, 0, 0):
+        raise ValueError('Unexpected climate storage layout.')
+    pixels = decompress(entry[HEADER_BYTES:], uncompressed_size=PIXEL_BYTES)
+    pack_into('<4I', header, 32, 0, 0, 0, 0)
+    climate = bytes(header) + pixels
+    if digest(climate) != NATIVE_SHA:
+        raise ValueError('Decoded climate data differs from the admitted texture.')
+    return climate
+
+
+def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int) -> tuple[bytes, int]:
+    """Lower the high-temperature byte in a half-open rectangle of native texels."""
+    if (len(climate) != HEADER_BYTES + PIXEL_BYTES or climate[:4] != b'DDS '
+            or unpack_from('<7I', climate, 4) != (124, 0x2100F, SIDE, SIDE, SIDE * 4, 1, 1)
+            or unpack_from('<8I', climate, 76) != RGBA_FORMAT
+            or unpack_from('<4I', climate, 32) != (0, 0, 0, 0)
+            or unpack_from('<2I', climate, 108) != (0x1000, 0)):
+        raise ValueError('Expected the decoded, single-level Crimson Desert RGBA climate texture.')
+    left, top, right, bottom = rect
+    if not (0 <= left < right <= SIDE and 0 <= top < bottom <= SIDE):
+        raise ValueError(f'Rectangle must be nonempty and within {SIDE} x {SIDE} texels.')
+    if not 0 <= cooling <= 100:
+        raise ValueError('Cooling must be an integer between 0 and 100 degrees.')
+
+    # Prior sampler research maps texel byte 0 onto -50..+50 degrees.
+    # Historical notes called it B, but this DDS header calls it red.
+    decrease = (cooling * 255 + 50) // 100
+    winter = bytearray(climate)
+    changed = 0
+    for y in range(top, bottom):
+        start = HEADER_BYTES + 4 * (y * SIDE + left)
+        for pixel in range(start, start + 4 * (right - left), 4):
+            cooler = max(0, winter[pixel] - decrease)
+            changed += cooler != winter[pixel]
+            winter[pixel] = cooler
+    return bytes(winter), changed
+
+
+def write_new_file(path: Path, data: bytes) -> None:
+    handle = NamedTemporaryFile(dir=path.parent, prefix='.pywel-', delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(data)
+        os.link(temporary, path)  # Publish atomically and refuse an existing path.
+    finally:
+        temporary.unlink()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('game', type=Path, help='Crimson Desert installation directory')
+    parser.add_argument('output', type=Path, help='A new .dds file outside the game directory')
+    parser.add_argument('--rect', type=int, nargs=4, required=True, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
+    parser.add_argument('--cooling', type=int, required=True, help='Degrees to subtract from the native daytime high (0–100)')
+    args = parser.parse_args()
+    try:
+        game = args.game.resolve(strict=True)
+        output = args.output.parent.resolve(strict=True) / args.output.name
+        if output.suffix.lower() != '.dds' or output.resolve().is_relative_to(game):
+            raise ValueError('Choose a new .dds output outside the game directory.')
+        climate = read_native_climate(game)
+        winter, changed = cool_rectangle(climate, tuple(args.rect), args.cooling)
+        write_new_file(output, winter)
+    except (OSError, ValueError, LZ4BlockError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    print(json.dumps({'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
+                      'winter_sha256': digest(winter), 'changed_texels': changed}))
+
+
+if __name__ == '__main__':
+    main()
