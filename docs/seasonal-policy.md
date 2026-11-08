@@ -48,3 +48,27 @@ The behavior references are the project’s recorded climate/Auto ice
 contract and retained build 179 settings. This module contains newly
 written policy code. The control DDS used by the fixture comes from the
 local game archive and stays outside source control.
+
+## Authored water materials
+
+The offline classifier reads a decoded HDA PAMI and its matching meshinfo.
+It checks for the length-prefixed fluid trigger name and reads the material
+names from the PAMI XML. It admits one exact authored label among Water,
+WaterPool, Swamp and Sea. A WaterVolume auxiliary material does not supply
+a surface type. A lava material can use TileType Water and still have a
+fluid trigger, so neither marker alone identifies water.
+
+The current group 0015 comparison found 4,860 admitted base-game labels
+and 76 DLC labels. The twelve other DLC fluid-marked pairs are lava. The
+base and DLC archives each contain a Sea record at the same virtual path
+with different PAMI content. Keep the physical root and virtual path
+together when using these results.
+
+The archive comparison uses a retained read-only extractor to verify the
+new classifier against native data. That extractor and the decoded assets
+stay outside the independent repository. The classifier accepts already
+decoded files and leaves missing or conflicting material data unclassified.
+A Water label establishes an authored surface category. The river identity
+at the recorded Nas River mark has separate placement evidence. Waterfall
+sources, ocean connectivity and runtime body placement each need their own
+evidence.
