@@ -1,0 +1,36 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+
+namespace pywel {
+
+enum class Season : std::uint8_t { spring, summer, autumn, winter };
+
+struct CalendarSettings {
+    // Indexed in the order of Season. Zero skips that season in day mode.
+    std::array<unsigned, 4> season_days{30, 30, 30, 30};
+    Season first_season = Season::summer;
+    unsigned changeover_days = 4;
+    std::optional<Season> fixed_season;
+};
+
+struct SeasonDay {
+    unsigned number;
+    unsigned length;
+};
+
+struct SeasonReading {
+    Season season;
+    Season previous_season;
+    std::optional<SeasonDay> day;
+    float changeover;
+    float temperature_shift_c;
+};
+
+// Day mode needs a confirmed positive game day. Fixed mode has no season day.
+std::optional<SeasonReading> read_calendar(
+    const CalendarSettings& settings, std::optional<std::int64_t> game_day) noexcept;
+
+}  // namespace pywel

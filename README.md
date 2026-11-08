@@ -46,6 +46,12 @@ The [native CPU climate layout](docs/native-climate.md) has a verified C++20
 decoder. Next, qualify the separate graphics route before wiring the CPU
 and rendered changes into a runtime.
 
+## Calendar
+
+The independent [calendar model](docs/calendar.md) handles day-driven and
+fixed seasons, including changeovers. Its tests run offline. The current
+game clock and settings integration are separate work.
+
 ## Local startup probes
 
 A single local texture package can test whether the existing mod manager
