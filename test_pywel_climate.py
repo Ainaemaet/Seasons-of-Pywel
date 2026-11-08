@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from pywel_climate import cool_rectangle, dmm_probe_zip, read_native_climate, world_probe_rectangle, write_new_file
+from pywel_climate import (
+    cool_rectangle, dmm_probe_zip, read_native_climate, shift_rectangle, world_probe_rectangle, write_new_file,
+)
 
 
 def sample(temperature: int = 200) -> bytes:
@@ -30,6 +32,28 @@ class ClimateTests(unittest.TestCase):
         winter, changed = cool_rectangle(sample(5), (0, 0, 1, 1), 25)
         self.assertEqual(winter[128:132], bytes((0, 91, 62, 201)))
         self.assertEqual(changed, 1)
+
+    def test_signed_shift_preserves_other_channels_and_clamps_warm_bytes(self):
+        original = sample(250)
+        summer, changed = shift_rectangle(original, (0, 0, 1, 1), 4)
+        self.assertEqual(summer, original[:128] + bytes((255,)) + original[129:])
+        self.assertEqual(changed, 1)
+        saturated = sample(255)
+        self.assertEqual(shift_rectangle(saturated, (0, 0, 1, 1), 4), (saturated, 0))
+
+    def test_fractional_shift_rounds_away_from_zero_at_half_byte(self):
+        original = sample(100)
+        for shift, expected in ((10, 126), (-10, 74), (1.5, 104), (-1.5, 96)):
+            with self.subTest(shift=shift):
+                candidate, changed = shift_rectangle(original, (0, 0, 1, 1), shift)
+                self.assertEqual(candidate[128:132], bytes((expected, 91, 62, 201)))
+                self.assertEqual(changed, 1)
+
+    def test_invalid_shifts_are_rejected(self):
+        original = sample()
+        for shift in (float('inf'), float('nan'), -100.1, 100.1):
+            with self.subTest(shift=shift), self.assertRaises(ValueError):
+                shift_rectangle(original, (0, 0, 1, 1), shift)
 
     def test_noop_preserves_exact_input(self):
         original = sample()

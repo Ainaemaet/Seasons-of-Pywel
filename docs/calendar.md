@@ -68,3 +68,22 @@ For MSVC, use `cl /std:c++20 /EHsc` with the same three files. The checker
 opens only its own profile filename in the supplied directory. The profile
 format is independent of `Seasons.ini`. A future in-game adapter will use the
 same model after the current native day source is qualified.
+
+## Generate a seasonal texture
+
+The profile checker’s `--shift` mode returns one numeric temperature shift.
+The DDS generator calls that mode so it uses the same fixed-season and
+calendar rules. The checker path is explicit. Calendar mode requires a
+supplied positive game day to generate a texture.
+
+```powershell
+python -B pywel_climate.py 'H:\SteamLibrary\steamapps\common\Crimson Desert' '.\seasonal.dds' --world-xz -10141 -4437 --calendar-profile '.\profile' --calendar-tool '.\pywel-calendar.exe'
+```
+
+Use a new output outside the game. The signed shift changes only the
+temperature byte in the selected rectangle, with rounding to the nearest
+byte and saturation at the native range. The raw DDS and optional
+single-asset ZIP are local test products. A fixed Winter profile uses −24°C.
+At the recorded Nas River bank this leaves a sampled daytime-high input of
+about 1.36°C, above the default snow-cover threshold. The stronger cold
+probe remains a separate diagnostic input.

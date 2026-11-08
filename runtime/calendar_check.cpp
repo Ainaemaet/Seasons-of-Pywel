@@ -5,12 +5,15 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace {
 
-int inspect_calendar(const std::filesystem::path& directory, const std::optional<std::string>& day_text)
+int inspect_calendar(const std::filesystem::path& directory, const std::optional<std::string>& day_text,
+                     bool print_shift)
 {
     std::optional<std::int64_t> day;
     if (day_text) {
@@ -40,7 +43,16 @@ int inspect_calendar(const std::filesystem::path& directory, const std::optional
     }
     const auto reading = pywel::read_calendar(*profile.settings, day);
     if (!reading) {
+        if (print_shift) {
+            std::cerr << "Calendar mode requires a confirmed game day\n";
+            return 2;
+        }
         std::cout << "Calendar mode is waiting for a confirmed game day\n";
+        return 0;
+    }
+    if (print_shift) {
+        std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)
+                  << reading->temperature_shift_c << '\n';
         return 0;
     }
 
@@ -63,15 +75,17 @@ int wmain(int argc, wchar_t** argv)
 int main(int argc, char** argv)
 #endif
 try {
-    if (argc != 2 && argc != 3) {
-        std::cerr << "Usage: pywel-calendar <profile directory> [game day]\n";
+    const bool print_shift = argc > 1 && std::filesystem::path(argv[1]) == "--shift";
+    const int directory = print_shift ? 2 : 1;
+    if (argc != directory + 1 && argc != directory + 2) {
+        std::cerr << "Usage: pywel-calendar [--shift] <profile directory> [game day]\n";
         return 2;
     }
     std::optional<std::string> day;
-    if (argc == 3) {
-        day = std::filesystem::path(argv[2]).string();
+    if (argc == directory + 2) {
+        day = std::filesystem::path(argv[directory + 1]).string();
     }
-    return inspect_calendar(argv[1], day);
+    return inspect_calendar(argv[directory], day, print_shift);
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

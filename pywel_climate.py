@@ -1,4 +1,4 @@
-"""Build a local winter climate candidate from an admitted Crimson Desert asset."""
+"""Build a local climate candidate from an admitted Crimson Desert asset."""
 import argparse
 from hashlib import sha256
 from io import BytesIO
@@ -7,6 +7,7 @@ from math import isfinite
 import os
 from pathlib import Path
 from struct import pack, pack_into, unpack, unpack_from
+from subprocess import TimeoutExpired, run
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -81,6 +82,13 @@ def world_probe_rectangle(x: float, z: float) -> tuple[int, int, int, int]:
 
 def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int) -> tuple[bytes, int]:
     """Lower the high-temperature byte in a half-open rectangle of native texels."""
+    if not 0 <= cooling <= 100:
+        raise ValueError('Cooling must be an integer between 0 and 100 degrees.')
+    return shift_rectangle(climate, rect, -cooling)
+
+
+def shift_rectangle(climate: bytes, rect: tuple[int, int, int, int], shift: float) -> tuple[bytes, int]:
+    """Apply a signed temperature shift to native texels in a half-open rectangle."""
     if (len(climate) != HEADER_BYTES + PIXEL_BYTES or climate[:4] != b'DDS '
             or unpack_from('<7I', climate, 4) != (124, 0x2100F, SIDE, SIDE, SIDE * 4, 1, 1)
             or unpack_from('<8I', climate, 76) != RGBA_FORMAT
@@ -90,21 +98,38 @@ def cool_rectangle(climate: bytes, rect: tuple[int, int, int, int], cooling: int
     left, top, right, bottom = rect
     if not (0 <= left < right <= SIDE and 0 <= top < bottom <= SIDE):
         raise ValueError(f'Rectangle must be nonempty and within {SIDE} x {SIDE} texels.')
-    if not 0 <= cooling <= 100:
-        raise ValueError('Cooling must be an integer between 0 and 100 degrees.')
+    if not -100 <= shift <= 100:
+        raise ValueError('Temperature shift must be a finite number between -100 and 100 degrees.')
 
-    # The qualified CPU sampler maps texel byte 0 onto -50..+50 degrees.
-    # Historical notes called it B, but this DDS header calls it red.
-    decrease = (cooling * 255 + 50) // 100
-    winter = bytearray(climate)
+    # The native sampler maps texel byte 0 onto -50..+50 degrees.
+    magnitude = int(abs(shift) * 255 / 100 + 0.5)
+    delta = -magnitude if shift < 0 else magnitude
+    candidate = bytearray(climate)
     changed = 0
     for y in range(top, bottom):
         start = HEADER_BYTES + 4 * (y * SIDE + left)
         for pixel in range(start, start + 4 * (right - left), 4):
-            cooler = max(0, winter[pixel] - decrease)
-            changed += cooler != winter[pixel]
-            winter[pixel] = cooler
-    return bytes(winter), changed
+            shifted = max(0, min(255, candidate[pixel] + delta))
+            changed += shifted != candidate[pixel]
+            candidate[pixel] = shifted
+    return bytes(candidate), changed
+
+
+def read_profile_shift(checker: Path, profile: Path, day: int | None) -> float:
+    """Ask the independently built C++ calendar checker for a single resolved shift."""
+    command = [str(checker.resolve(strict=True)), '--shift', str(profile.resolve(strict=True))]
+    if day is not None:
+        command.append(str(day))
+    result = run(command, capture_output=True, encoding='utf-8', errors='replace', timeout=10)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or 'Calendar checker could not resolve a shift.')
+    try:
+        shift = float(result.stdout.strip())
+    except ValueError as error:
+        raise ValueError('Calendar checker returned an invalid temperature shift.') from error
+    if not -100 <= shift <= 100:
+        raise ValueError('Calendar checker returned a temperature shift outside the supported range.')
+    return shift
 
 
 def dmm_probe_zip(dds: bytes) -> bytes:
@@ -141,23 +166,41 @@ def main() -> None:
     area.add_argument('--rect', type=int, nargs=4, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
     area.add_argument('--world-xz', type=float, nargs=2, metavar=('X', 'Z'),
                       help='Center a nine-texel square at a recorded game position')
-    parser.add_argument('--cooling', type=int, required=True, help='Degrees to subtract from the native daytime high (0–100)')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--cooling', type=int, help='Degrees to subtract from the native daytime high (0–100)')
+    mode.add_argument('--calendar-profile', type=Path, help='Directory containing PywelClimate.calendar')
+    parser.add_argument('--calendar-tool', type=Path, help='Path to the independently built pywel-calendar checker')
+    parser.add_argument('--game-day', type=int, help='Confirmed positive game day for a day-driven calendar profile')
     args = parser.parse_args()
+    if args.calendar_profile is not None and args.calendar_tool is None:
+        parser.error('--calendar-profile requires --calendar-tool')
+    if args.calendar_profile is None and (args.calendar_tool is not None or args.game_day is not None):
+        parser.error('--calendar-tool and --game-day require --calendar-profile')
     try:
         game = args.game.resolve(strict=True)
         output = args.output.parent.resolve(strict=True) / args.output.name
         suffix = '.zip' if args.dmm_probe else '.dds'
         if output.suffix.lower() != suffix or output.resolve().is_relative_to(game):
             raise ValueError(f'Choose a new {suffix} output outside the game directory.')
-        climate = read_native_climate(game)
         rect = tuple(args.rect) if args.rect is not None else world_probe_rectangle(*args.world_xz)
-        winter, changed = cool_rectangle(climate, rect, args.cooling)
-        artifact = dmm_probe_zip(winter) if args.dmm_probe else winter
+        shift = None
+        if args.calendar_profile is not None:
+            shift = read_profile_shift(args.calendar_tool, args.calendar_profile, args.game_day)
+        climate = read_native_climate(game)
+        if shift is None:
+            candidate, changed = cool_rectangle(climate, rect, args.cooling)
+        else:
+            candidate, changed = shift_rectangle(climate, rect, shift)
+        artifact = dmm_probe_zip(candidate) if args.dmm_probe else candidate
         write_new_file(output, artifact)
-    except (OSError, ValueError, LZ4BlockError) as error:
+    except (OSError, ValueError, LZ4BlockError, TimeoutExpired) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     result = {'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
-              'winter_sha256': digest(winter), 'changed_texels': changed, 'rect': rect}
+              'changed_texels': changed, 'rect': rect}
+    if shift is None:
+        result['winter_sha256'] = digest(candidate)
+    else:
+        result.update(seasonal_sha256=digest(candidate), temperature_shift_c=shift)
     if args.dmm_probe:
         result.update(package_entry=DMM_PROBE_ENTRY, package_sha256=digest(artifact))
     print(json.dumps(result))
