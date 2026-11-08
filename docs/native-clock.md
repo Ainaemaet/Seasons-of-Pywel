@@ -46,3 +46,27 @@ same values. The world evaluator therefore keeps field readiness separate
 from clock decoding. This component supplies no native hook or lifetime
 guarantee. The loaded-field witness and the clock must still be captured
 from the same qualified owner.
+
+## Client field ownership and update order
+
+During session initialization, 0xbdc205 copies the context's +0x38 field
+wrapper into the descriptor passed to the client owner initializer. That
+initializer stores the wrapper at owner +0x1260. It supplies that same
+wrapper to the time producer at owner +0x11a0, member +0x20, and to the
+transition controller at owner +0x11c0, member +0xc0. The independently
+traced session publication copies the same context +0x38 into its +0xc8.
+
+The CommonField base has separate ClientField and ServerField
+constructors. ClientField's time getter index virtual at +0x60 returns
+the 16-bit field at +0x2ba. A controller selection path writes this index.
+Its clear path copies the old index into +0x2b8 and writes 0xffff to
++0x2ba. The frame path advances the controller before calling the time
+producer. A valid selection index can precede loading completion, so
+these observations establish owner identity and update order only. They
+do not make the index a readiness signal.
+
+The bootstrap disk profile now covers the shared-reference assignments,
+frame calls, getter, select and clear edges, and named loading condition.
+An eventual observer must obtain readiness and clock from the same
+current owner in a verified native phase. The bootstrap remains a disk
+check, with no native calls, hooks or live reads.
