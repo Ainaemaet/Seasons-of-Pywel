@@ -94,8 +94,14 @@ semantics of that byte across both paths remain open.
 At 0x22a9bd0 the getter branches to fallback on an unselected index.
 It also falls back if the indexed registry entry's +0x6a byte is zero.
 Otherwise it copies the 32 bytes at entry +0x48. The copied-field
-interface accepts time only from this registered branch. A fixed season
-can operate on a qualified field without a clock. An ordinary
-completion capture, the current identity, and the source of the clock
-must still be observed by the eventual collector. This change does not
-install that collector or qualify alternate completion paths.
+collector accepts time only from the registered write at 0x22a9bf2.
+It issues a new generation at the selection store at 0xaaae2f, retires
+the matching token on the clear store at 0x98308df, and accepts ordinary
+completion only at 0x8565ed. Alternate finalization or an observed
+departure from terminal phase retires the matching lifetime. A fixed
+season can operate on a qualified field without a clock.
+
+The adapter must deliver events in native order and bind later callbacks
+to the token from their original selection. The collector processes
+caller-owned copies offline. Native interception and alternate completion
+qualification remain open.

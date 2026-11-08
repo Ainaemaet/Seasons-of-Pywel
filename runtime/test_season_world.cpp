@@ -547,11 +547,17 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     require(!OriginalClimateMap::admit(other_texture, baseline, upload),
             "accepted baseline pixels attributed to another texture lifetime");
 
-    const NativeFieldIdentity identity{11, 4};
-    const NativeFieldState terminal{identity, 0x18};
+    ClientFieldCollector collector;
+    const auto selection = collector.observe_selection(0xaaae2f, 0x110000, 4);
+    require(selection && collector.observe_completion(0x8565ed, *selection, 0x17, 0x18),
+            "shared planner fixture did not establish a field lifetime");
+    const auto identity = selection->identity;
+    const CopiedClientFieldPhase terminal{*selection, 0x18};
     std::array<std::uint8_t, native_field_time_bytes> time{};
     time[0] = 64;
-    const NativeFieldCapture field{terminal, terminal, identity, time};
+    const CopiedClientFieldTime clock{*selection, 0x22a9bf2, time};
+    const auto field = collector.capture(terminal, terminal, clock);
+    require(field.has_value(), "shared planner fixture could not capture the field");
     const AuthoredWaterIdentity nas{
         WaterArchiveRoot::base, "leveldata/hda/hda_55a3878b7a6f005440.pami",
         {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
@@ -559,7 +565,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     const std::array water{LocatedWaterSite{WaterKind::river, -10141, -4437,
         RegionClimate::temperate, -1, -8, 6, std::nullopt, WaterSourceBinding{nas, nas, identity}}};
     const std::optional<std::size_t> feeds[]{0};
-    SeasonWorldSnapshot snapshot{field, {}, water, {}, feeds};
+    SeasonWorldSnapshot snapshot{*field, {}, water, {}, feeds};
     const CalendarSettings settings;
     const auto winter = plan_seasonal_field(settings, snapshot, {}, *original, area);
     require(winter && winter->climate && winter->world.calendar
@@ -578,6 +584,9 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     // This shifted buffer would produce solid ice if the seasonal shift were applied twice.
     snapshot.baseline_climate = prepared->cpu_words;
     time[0] = 65;
+    const auto next_field = collector.capture(terminal, terminal, clock);
+    require(next_field.has_value(), "the field was unavailable at the next clock copy");
+    snapshot.field = *next_field;
     const auto repeated = plan_seasonal_field(settings, snapshot, {}, *original, area);
     require(repeated && repeated->climate == winter->climate && repeated->world.calendar
             && repeated->world.calendar->day && repeated->world.calendar->day->number == 5
@@ -608,7 +617,11 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline)
     changed.texture.generation++;
     require(!prepare_pending_field_climate(changed, changed, *original),
             "a new texture lifetime reused old original pixels");
-    snapshot.field.registered_time = {};
+    auto fallback = clock;
+    fallback.write_rva = 0x22a9c07;
+    const auto field_without_clock = collector.capture(terminal, terminal, fallback);
+    require(field_without_clock.has_value(), "fallback time invalidated an otherwise loaded field");
+    snapshot.field = *field_without_clock;
     const auto fixed_ice = plan_seasonal_field(settings, snapshot, {IceCover::open, 0}, *original, area);
     require(fixed_ice && !fixed_ice->climate && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
             "unavailable calendar blocked an independent fixed water request");

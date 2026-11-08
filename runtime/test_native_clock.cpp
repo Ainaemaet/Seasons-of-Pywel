@@ -94,13 +94,85 @@ void check_field_time()
     }
 }
 
+void check_field_collector()
+{
+    using namespace pywel;
+    constexpr std::uint64_t owner = 0x110000;
+    constexpr std::uint16_t index = 4;
+    ClientFieldCollector collector;
+    require(!collector.observe_selection(0xaaae21, owner, index), "accepted the selection window instead of its store");
+    const auto first = collector.observe_selection(0xaaae2f, owner, index);
+    require(first && first->identity.generation == 1 && first->identity.index == index,
+            "selection did not issue a nonzero lifetime");
+    const CopiedClientFieldPhase first_ready{*first, 0x18};
+    require(!collector.capture(first_ready, first_ready), "terminal phase alone admitted the field");
+    require(!collector.observe_completion(0x85662a, *first, 0x17, 0x18),
+            "ordinary notification was mistaken for the completion store");
+    require(collector.observe_completion(0x8565ed, *first, 0x17, 0x18), "ordinary completion refused");
+
+    std::array<std::uint8_t, native_field_time_bytes> record{};
+    record[0] = 1;
+    record[4] = 12;
+    record[22] = 12;
+    const CopiedClientFieldTime day_one{*first, 0x22a9bf2, record};
+    const auto loaded = collector.capture(first_ready, first_ready, day_one);
+    const auto reading = loaded ? decode_native_field_time(loaded->registered_time) : std::nullopt;
+    require(loaded && is_qualified_native_field(*loaded) && reading && reading->day == 1,
+            "registered day one was mistaken for a fallback");
+    auto clock = day_one;
+    clock.write_rva = 0x22a9c07;
+    const auto fallback = collector.capture(first_ready, first_ready, clock);
+    require(fallback && fallback->registered_time.empty(), "fallback bytes became a registered day");
+    clock = day_one;
+    clock.record = clock.record.first(31);
+    const auto truncated = collector.capture(first_ready, first_ready, clock);
+    require(truncated && truncated->registered_time.empty(), "truncated record became a registered day");
+    auto changed = first_ready;
+    changed.selection.owner++;
+    require(!collector.capture(first_ready, changed, day_one), "mixed owners admitted a snapshot");
+    changed = first_ready;
+    changed.phase = 0x17;
+    require(!collector.capture(changed, first_ready, day_one), "mixed phases admitted a snapshot");
+    collector.observe_clear(0x98308d1, *first);
+    require(collector.capture(first_ready, first_ready).has_value(), "a pre-clear read retired the selection");
+
+    const auto second = collector.observe_selection(0xaaae2f, owner, index);
+    require(second && second->identity.generation == 2, "reused index kept its previous generation");
+    const CopiedClientFieldPhase second_ready{*second, 0x18};
+    require(!collector.observe_completion(0x8565ed, *first, 0x17, 0x18)
+            && !collector.capture(second_ready, second_ready), "late completion admitted the replacement field");
+    require(collector.observe_completion(0x8565ed, *second, 0x17, 0x18), "replacement field failed to complete");
+    collector.observe_clear(0x98308df, *first);
+    const auto stale_clock = collector.capture(second_ready, second_ready, day_one);
+    require(stale_clock && stale_clock->registered_time.empty(), "late clear or stale clock contaminated the replacement");
+    collector.observe_clear(0x98308df, *second);
+    require(!collector.capture(second_ready, second_ready), "field clear did not retire the active token");
+
+    const auto third = collector.observe_selection(0xaaae2f, owner, index);
+    require(third && third->identity.generation == 3, "reselected field did not receive a fresh generation");
+    const CopiedClientFieldPhase third_ready{*third, 0x18};
+    require(!collector.observe_completion(0x859754, *third, 1, 0x18)
+            && !collector.observe_completion(0x8565ed, *third, 0x17, 0x18)
+            && !collector.capture(third_ready, third_ready), "alternate finalization kept the old lifetime eligible");
+
+    const auto fourth = collector.observe_selection(0xaaae2f, owner, index);
+    require(fourth && collector.observe_completion(0x8565ed, *fourth, 0x17, 0x18),
+            "ordinary completion did not recover after another selection");
+    collector.observe_phase({*fourth, 0x01});
+    const CopiedClientFieldPhase fourth_ready{*fourth, 0x18};
+    require(!collector.capture(fourth_ready, fourth_ready)
+            && !collector.observe_completion(0x8565ed, *fourth, 0x17, 0x18),
+            "phase departure let the old lifetime become ready again");
+}
+
 }  // namespace
 
 int main()
 try {
     check_clock();
     check_field_time();
-    std::cout << "Verified 18 native tick checks and 9 copied FieldTime checks\n";
+    check_field_collector();
+    std::cout << "Verified native ticks, copied FieldTime and client field lifecycle checks\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
