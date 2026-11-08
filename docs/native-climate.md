@@ -57,7 +57,24 @@ with table `0x5ff4828`. That constructor keeps the normalized path at offset
 0x28 and initializes offset 0x30 to null. The caller at `0x3acb4fb` creates
 the reference in guarded static storage at `0x74f8f00`. The caller at
 `0x10f2d8d3` constructs an embedded reference at owner offset 0x40. Both
-are request identities. The later resolver and upload completion remain open.
+are request identities.
+
+The same reference table dispatches through slot 0x2c0 to the resolver at
+0x3651400. It passes the path at offset 0x28 to the texture manager, whose
+slot 0x10 reaches the routine containing the native LoadTexture label.
+The resolver releases the old retained handle at reference offset 0x30 and
+moves the returned handle into that slot. Its readiness predicate at
+0x36513d0 requires both the handle and its inner texture, then reads the
+inner texture's byte at offset 0xae. This gives a native readiness signal.
+GPU copy completion and the data lifetime after that signal remain open.
+
+One named LoadTexture branch calls 0x3a4f870. Its fallback normalizes the
+original resource path through 0x28ceae0, also used by both CPU climate
+readers. The texture file reader has additional branches with different
+owners. The shared path helper does not establish that they use the same
+physical read, the same archive group, or the same time of completion.
+The bootstrap now checks the exact resolver and file-reader code windows on
+disk. It does not call or attach to these routines.
 
 - [D3D12 subresource footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_subresource_footprint)
 - [D3D12 row size and row pitch](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)

@@ -125,9 +125,9 @@ Ultimate ASI Loader. The installed 9.7.4 loader resolves and calls this
 export. Use the loader's normal deferred setting for this candidate.
 
 `DllMain` stores the module handle. At initialization the ASI checks the
-executable filename and length, then hashes 3,682 on-disk bytes from the
-qualified PE, climate loader, CPU sampling, and graphics call windows. This
-is an admission check for the pinned 2.04.08 build. The status goes to a
+executable filename and length, then hashes 5,651 on-disk bytes from the
+qualified PE, climate loader, CPU sampling, and texture resolution windows.
+This is an admission check for the pinned 2.04.08 build. The status goes to a
 bounded log beside the plugin. The bootstrap installs no hooks and publishes
 no climate data.
 
