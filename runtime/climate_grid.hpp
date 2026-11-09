@@ -715,7 +715,8 @@ private:
         bool bound = false;
     };
     struct Fence {
-        std::uint64_t timeline = 0, engine = 0, native = 0, thread = 0, stack = 0;
+        std::uint64_t timeline = 0, engine = 0, backend = 0, native = 0, thread = 0, stack = 0;
+        bool assigned = false;
     };
     std::array<Queue, 16> queues_{};
     std::array<Fence, 32> fences_{};

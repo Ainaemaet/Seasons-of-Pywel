@@ -1696,14 +1696,16 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     {
         constexpr std::uint64_t birth_stack = 0xa60000;
         constexpr std::uint64_t queue_create_target = 0xa70000, fence_create_target = 0xa80000;
-        std::array<std::uint8_t, 0x30> birth_stack_bytes{};
+        std::array<std::uint8_t, 0x1a8> birth_stack_bytes{};
         std::array<std::uint8_t, 8> birth_backend_global{};
         auto birth_timeline = Bytes(native_timeline.bytes.begin(), native_timeline.bytes.end());
         memory.ranges[birth_stack_range] = {birth_stack, birth_stack_bytes};
         memory.ranges[birth_backend_global_range] = {name.image_base + 0x70ddb38, birth_backend_global};
         memory.ranges[timeline_range] = {native_timeline.address, birth_timeline};
         write_u64(birth_backend_global, 0, shared_backend);
+        write_u64(shared_backend_bytes, 0, name.image_base + 0x6122fa8);
         write_u64(shared_backend_bytes, 0x918, resource_device);
+        write_u64(birth_stack_bytes, 0x198, name.image_base + 0xf8e7ff5);
         write_u64(resource_methods_bytes, 0x40, queue_create_target);
         write_u64(resource_methods_bytes, 0x120, fence_create_target);
 
@@ -1726,29 +1728,53 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
                                const NativeClimateRegisters& registers) {
             return capture.observe(ClimateCaptured{ordinal, registers}, read, &memory);
         };
-        const auto fence_birth = [&](ClimateQueueBirthCapture& capture, std::uint64_t ordinal,
-                                     std::uint64_t timeline, std::span<std::uint8_t> bytes, std::uint64_t fence) {
+        const auto record_primary = [&](ClimateQueueBirthCapture& capture, std::uint64_t ordinal,
+                                        std::span<std::uint8_t> wrapper, std::uint64_t engine,
+                                        std::span<std::uint8_t> timeline_bytes, std::uint64_t timeline,
+                                        std::uint64_t fence, bool observe_assignment = true) {
             const auto output = timeline + 0x38;
+            write_u64(wrapper, 0, name.image_base + 0x5f83830);
+            write_u64(wrapper, 8, 0);
+            write_u64(wrapper, 0x118, 0);
+            write_u64(wrapper, 0x3f0, 0);
             write_u64(birth_stack_bytes, 0x20, output);
-            write_u64(bytes, 0x38, 0);
+            write_u64(timeline_bytes, 0x38, 0);
             NativeClimateRegisters call{
                 .thread = frame.thread, .rva = 0x11b0dbff, .rcx = resource_device, .rdi = output,
                 .rsp = birth_stack, .r9 = name.image_base + 0x6122f78, .r12 = fence_create_target,
                 .r14 = timeline, .r15 = resource_device};
             const bool started = birth(capture, ordinal, call);
-            write_u64(bytes, 0x38, fence);
+            write_u64(timeline_bytes, 0x38, fence);
             call.rva = 0x11b0dc02;
-            return started && birth(capture, ordinal + 1, call);
+            const bool created = started && birth(capture, ordinal + 1, call);
+
+            write_u64(wrapper, 0x118, timeline);
+            write_u64(wrapper, 8, timeline);
+            const NativeClimateRegisters assignment{
+                .thread = frame.thread, .rva = 0xf8e802c, .rbx = timeline, .rcx = timeline, .rdi = engine,
+                .rbp = shared_backend, .rsp = birth_stack + 0x1a0};
+            const bool assigned = created && (!observe_assignment || birth(capture, ordinal + 2, assignment));
+            write_u64(wrapper, 0, name.image_base + 0x60be910);
+            write_u64(wrapper, 0x3f0, shared_backend);
+            return assigned;
+        };
+        const auto first_primary = [&](ClimateQueueBirthCapture& capture, bool observe_assignment = true) {
+            return record_primary(capture, 1, queue_bytes, submit.queue.address, birth_timeline,
+                                  native_timeline.address, submit.signal_fence, observe_assignment);
         };
         const auto record_births = [&](ClimateQueueBirthCapture& capture) {
+            const bool first = first_primary(capture);
             write_u64(queue_bytes, 0x3e8, 0);
+            write_u64(shared_backend_bytes, 0xaa0, 0);
             write_u64(birth_stack_bytes, 0x20, 3);
-            const bool started = birth(capture, 1, queue_call);
+            const bool started = first && birth(capture, 4, queue_call);
             write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
-            return started && birth(capture, 2, queue_return) && birth(capture, 3, queue_bound)
-                && birth(capture, 4, alias_bound)
-                && fence_birth(capture, 5, native_timeline.address, birth_timeline, submit.signal_fence)
-                && fence_birth(capture, 7, second_timeline, second_timeline_bytes, second_fence);
+            const bool created = started && birth(capture, 5, queue_return);
+            write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
+            return created && birth(capture, 6, queue_bound)
+                && record_primary(capture, 7, second_queue_bytes, second_engine, second_timeline_bytes,
+                                  second_timeline, second_fence)
+                && birth(capture, 10, alias_bound);
         };
 
         ClimateQueueBirthCapture captured(name.image_base);
@@ -1780,20 +1806,33 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         require(lost_birth.finish(read, &memory).empty(), "lost birth stream sealed");
 
         ClimateQueueBirthCapture unknown_alias(name.image_base);
-        require(!birth(unknown_alias, 1, alias_bound), "unobserved native queue was admitted through an alias");
-        write_u64(queue_bytes, 0x3e8, 0);
-        write_u64(birth_stack_bytes, 0x20, 0);
-        ClimateQueueBirthCapture wrong_lane(name.image_base);
-        require(!birth(wrong_lane, 1, queue_call), "lane 2 accepted a direct descriptor");
+        require(record_primary(unknown_alias, 1, second_queue_bytes, second_engine, second_timeline_bytes,
+                               second_timeline, second_fence)
+                && !birth(unknown_alias, 4, alias_bound),
+                "unobserved native queue was admitted through an alias");
 
+        ClimateQueueBirthCapture missing_assignment(name.image_base);
+        require(first_primary(missing_assignment, false), "unobserved assignment fixture could not create a fence");
+        write_u64(queue_bytes, 0x3e8, 0);
         write_u64(birth_stack_bytes, 0x20, 3);
+        require(!birth(missing_assignment, 3, queue_call),
+                "matching memory accepted a primary assignment missing from the stream");
+
+        ClimateQueueBirthCapture wrong_lane(name.image_base);
+        require(first_primary(wrong_lane), "wrong-lane fixture could not assign a primary");
+        write_u64(birth_stack_bytes, 0x20, 0);
+        require(!birth(wrong_lane, 4, queue_call), "lane 2 accepted a direct descriptor");
+
         ClimateQueueBirthCapture failed_queue(name.image_base);
         ClimateQueueBirthCapture missing_birth_return(name.image_base);
-        require(birth(failed_queue, 1, queue_call) && birth(missing_birth_return, 1, queue_call),
+        require(first_primary(failed_queue) && first_primary(missing_birth_return),
+                "incomplete queue fixtures could not assign primaries");
+        write_u64(birth_stack_bytes, 0x20, 3);
+        require(birth(failed_queue, 4, queue_call) && birth(missing_birth_return, 4, queue_call),
                 "incomplete queue fixtures could not start");
         write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
         queue_return.rax = 0x80004005;
-        require(!birth(failed_queue, 2, queue_return) && !birth(missing_birth_return, 3, queue_bound),
+        require(!birth(failed_queue, 5, queue_return) && !birth(missing_birth_return, 6, queue_bound),
                 "failed or lost native creation return was accepted");
 
         memory.ranges[timeline_range] = native_timeline;

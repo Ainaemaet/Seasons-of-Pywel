@@ -530,20 +530,31 @@ needs complete inventory and callback coverage and proof that each
 primary fence has a single writer, including work queued before the
 stream began. The constructor at 0x11b0d09d increments backend +0x5a
 to allocate an identifier. It provides no active inventory by itself.
-A bounded offline birth observer accepts paired CreateCommandQueue
-call and return at 0x11018f1b and 0x11018f1e and the wrapper binding at
-0x11018fa0. The call checks the lane-mapped stack descriptor and the
-output at queue +0x3e8. A cached binding requires an already observed
-native origin on the same backend. It accepts paired CreateFence call
-and return at 0x11b0dbff and 0x11b0dc02. The call checks the device,
-initial value and flags, and the output at timeline +0x38. Returns
-match thread, stack, typed owner and a successful HRESULT. At sealing,
-the observer joins current queue +0x118 to an observed same-owner
-timeline and rechecks the native identities and shared cache. Missing
-pairs or loss refuse the inventory.
+The primary timeline is created before the D3D12 wrapper is initialized.
+The base constructor uses backend +0x3d0 and calls its factory slot +0x60
+at 0xf8e7ff2. For the D3D12 backend table 0x6122fa8, the slot leads through
+0x40f54b0 to the CreateFence path. The observer pairs 0x11b0dbff and
+0x11b0dc02 using the base queue type, backend, factory return address,
+thread and stack. It also checks the device, initial value and flags,
+timeline +0x38 output and successful HRESULT.
 
-The fixture passes a sealed inventory to the drain observer. Births
-establish identities within the observed stream. Primary assignment,
-CPU fence writers, alternate dispatch, lifetime and completeness of
-a real startup observation source still need qualification. Only the
-offline fixture supplies a complete coverage receipt.
+The constructor stores the returned timeline at queue +0x118 and copies
+it to +8. The observer requires the matching assignment at 0xf8e802c.
+The derived factory installs the D3D12 queue table and sets +0x3f0 later.
+The fixture leaves +0x3f0 unset during fence creation and rejects a queue
+whose assignment event was omitted even when its memory matches.
+
+The observer then accepts CreateCommandQueue at 0x11018f1b, its return at
+0x11018f1e and the wrapper binding at 0x11018fa0. The call checks the
+lane-mapped descriptor and the output at queue +0x3e8. A cached binding
+requires an observed native origin on the same backend. Sealing rechecks
+the recorded primary timeline, native identities and shared cache. Loss
+or incomplete pairs refuse the inventory.
+
+The fixture passes a sealed inventory to the drain observer. The source
+still needs to account for other dispatch, CPU fence writers, lifetimes
+and coverage from startup through the drain. The alternate wrapper uses
+the same base constructor via 0x33bc9e0 and subsequently sets table
+0x60bf1b8. It keeps a backend object at +0x3e8 and uses +0x3f0 for a lane
+index. Those fields cannot be interpreted as the D3D12 queue and backend
+pointers. Only the offline fixture supplies a complete coverage receipt.

@@ -82,6 +82,10 @@ constexpr std::uint32_t native_fence_created_rva = 0x11b0dc02;
 constexpr std::uint64_t native_queue_iid_rva = 0x60be950;
 constexpr std::uint64_t native_fence_iid_rva = 0x6122f78;
 constexpr std::uint64_t graphics_backend_global_rva = 0x70ddb38;
+constexpr std::uint64_t d3d12_backend_table = 0x6122fa8;
+constexpr std::uint64_t queue_base_table = 0x5f83830;
+constexpr std::uint32_t primary_fence_factory_return_rva = 0xf8e7ff5;
+constexpr std::uint32_t primary_fence_assigned_rva = 0xf8e802c;
 constexpr std::uint32_t queue_wait_call_rva = 0x3b808cb;
 constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
@@ -2045,8 +2049,11 @@ bool ClimateQueueBirthCapture::route(const NativeClimateRegisters& r, NativeRang
     case native_queue_bound_rva: {
         const auto backend = copy_pointer(copy, r.rbx, 0x3d0);
         const auto output = native_offset(r.rbx, 0x3e8);
+        const auto primary = std::ranges::find(fences_, r.rbx, &Fence::engine);
         if (backend == 0 || copy_pointer(copy, r.rbx, 0) != image_base_ + queue_table
-            || copy_pointer(copy, r.rbx, 0x3f0) != backend || r.rdi != output) {
+            || copy_pointer(copy, r.rbx, 0x3f0) != backend || r.rdi != output
+            || primary == fences_.end() || !primary->assigned || primary->backend != backend
+            || copy_pointer(copy, r.rbx, 0x118) != primary->timeline) {
             return false;
         }
         const auto prior = std::ranges::find(queues_, r.rbx, &Queue::engine);
@@ -2109,29 +2116,52 @@ bool ClimateQueueBirthCapture::route(const NativeClimateRegisters& r, NativeRang
         const auto backend = copy_pointer(copy, image_base_ + graphics_backend_global_rva, 0);
         const auto output = native_offset(r.r14, 0x38);
         if (backend == 0 || copy_pointer(copy, r.r14, 0) != image_base_ + fence_table
-            || copy_pointer(copy, engine, 0) != image_base_ + queue_table
-            || copy_pointer(copy, engine, 0x3f0) != backend || r.rdi != output) {
+            || copy_pointer(copy, backend, 0) != image_base_ + d3d12_backend_table
+            || copy_pointer(copy, engine, 0) != image_base_ + queue_base_table
+            || copy_pointer(copy, engine, 0x3d0) != backend || r.rdi != output
+            || copy_pointer(copy, r.rsp, 0x198) != image_base_ + primary_fence_factory_return_rva) {
             return false;
         }
         const auto prior = std::ranges::find(fences_, r.r14, &Fence::timeline);
         if (r.rva == native_fence_create_rva) {
             const auto slot = std::ranges::find(fences_, 0, &Fence::timeline);
-            if (prior != fences_.end() || slot == fences_.end() || r.rcx == 0 || r.rcx != r.r15
+            if (prior != fences_.end() || slot == fences_.end()
+                || std::ranges::find(fences_, engine, &Fence::engine) != fences_.end()
+                || r.rcx == 0 || r.rcx != r.r15
                 || r.rcx != copy_pointer(copy, backend, 0x918) || !matches_com_call(copy, r.rcx, 0x120, r.r12)
                 || r.rdx != 0 || static_cast<std::uint32_t>(r.r8) != 0 || r.r9 != image_base_ + native_fence_iid_rva
                 || copy_pointer(copy, r.rsp, 0x20) != output || !empty_output(output)) {
                 return false;
             }
-            *slot = {r.r14, engine, 0, r.thread, r.rsp};
+            *slot = {r.r14, engine, backend, 0, r.thread, r.rsp};
             return true;
         }
         const auto native = copy_pointer(copy, output, 0);
-        if (!success || prior == fences_.end() || prior->engine != engine || prior->thread != r.thread
-            || prior->stack != r.rsp || prior->native != 0 || native == 0
+        if (!success || prior == fences_.end() || prior->engine != engine || prior->backend != backend
+            || prior->thread != r.thread || prior->stack != r.rsp || prior->native != 0 || native == 0
             || std::ranges::find(fences_, native, &Fence::native) != fences_.end()) {
             return false;
         }
         prior->native = native;
+        return true;
+    }
+    case primary_fence_assigned_rva: {
+        // The backend thunk jumps to the fence factory. Its frame is
+        // 0x198 bytes below the return address pushed by the base constructor.
+        const auto primary = std::ranges::find(fences_, r.rbx, &Fence::timeline);
+        if (primary == fences_.end() || primary->native == 0 || primary->assigned
+            || primary->thread != r.thread || native_offset(primary->stack, 0x1a0) != r.rsp
+            || primary->engine != r.rdi || primary->backend != r.rbp || r.rcx != r.rbx
+            || copy_pointer(copy, r.rdi, 0) != image_base_ + queue_base_table
+            || copy_pointer(copy, r.rdi, 0x3d0) != primary->backend
+            || copy_pointer(copy, r.rdi, 0x118) != primary->timeline
+            || copy_pointer(copy, r.rdi, 8) != primary->timeline
+            || copy_pointer(copy, primary->timeline, 0) != image_base_ + fence_table
+            || copy_pointer(copy, primary->timeline, 8) != primary->engine
+            || copy_pointer(copy, primary->timeline, 0x38) != primary->native) {
+            return false;
+        }
+        primary->assigned = true;
         return true;
     }
     default:
@@ -2153,7 +2183,7 @@ std::span<const std::uint64_t> ClimateQueueBirthCapture::finish(NativeRangeReade
         }
         const auto timeline = copy_pointer(copy, queue.engine, 0x118);
         const auto fence = std::ranges::find(fences_, timeline, &Fence::timeline);
-        if (!queue.bound || fence == fences_.end() || fence->engine != queue.engine
+        if (!queue.bound || fence == fences_.end() || !fence->assigned || fence->engine != queue.engine
             || !same_queue_identity(copy, image_base_, queue.engine, queue.native, timeline, fence->native)
             || copy_pointer(copy, queue.engine, 0x3d0) != queue.backend
             || copy_pointer(copy, queue.engine, 0x3f0) != queue.backend) {
@@ -2169,7 +2199,7 @@ std::span<const std::uint64_t> ClimateQueueBirthCapture::finish(NativeRangeReade
     }
     const auto inventory = std::span(inventory_).first(count);
     for (const auto& fence : fences_) {
-        if (fence.timeline != 0 && (fence.native == 0 || std::ranges::find(inventory, fence.engine) == inventory.end())) {
+        if (fence.timeline != 0 && (!fence.assigned || std::ranges::find(inventory, fence.engine) == inventory.end())) {
             return {};
         }
     }
