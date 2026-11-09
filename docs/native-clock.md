@@ -407,3 +407,26 @@ that no thread can enter or still execute an old relay. The standalone
 test supplies that last condition as a fixture. The gate does not
 establish it for the game. Native publication still needs its own
 fresh lifetime check.
+
+## Generated gateway image
+
+The Windows generator copies the independent assembler template,
+fills the original site and callback address slots, and appends the
+caller-supplied replay. It checks the frame prologue, frame release,
+flags restore and both empty address slots before emitting an image.
+The image contains unwind records for the frame body, the carried
+flags slot and the zero-allocation replay.
+
+The standalone fixture writes only its own allocation, changes that
+allocation to executable read-only, and registers the three function
+ranges. Synthetic call-tail and balanced-inline replay preserve the
+tested registers and flags. All six unwind probes per generated shape
+reach the original return. A real stack snapshot walked with Windows
+function lookup and virtual unwind also reaches that return. The
+fast backtrace helper omitted the generated return in both tests.
+The fixture removes its function table and verifies lookup no longer
+finds it before releasing the allocation.
+
+This qualifies the generated image in the standalone process. Native
+site placement, verified patch transactions, broader extended state,
+and draining all relay execution before unregistration remain separate.

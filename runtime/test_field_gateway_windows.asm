@@ -2,6 +2,7 @@ OPTION CASEMAP:NONE
 
 EXTERN gateway_after:BYTE
 EXTERN gateway_unwind_pcs:QWORD
+EXTERN gateway_dynamic_entry:QWORD
 EXTERN gateway_vectors:BYTE
 EXTERN gateway_expected_rsp:QWORD
 EXTERN gateway_expected_site:QWORD
@@ -16,6 +17,12 @@ EXTERN copy_gateway_snapshot:PROC
 
 PUBLIC run_gateway_call
 PUBLIC run_gateway_inline
+PUBLIC fixture_observer
+PUBLIC call_resume
+PUBLIC run_generated_call
+PUBLIC run_generated_inline
+PUBLIC generated_call_site
+PUBLIC generated_inline_site
 
 .code
 
@@ -352,5 +359,32 @@ inline_replay PROC FRAME
     mov gateway_replayed, 1
     ret
 inline_replay ENDP
+
+run_generated_call PROC FRAME
+    save_fixture_caller
+    seed_fixture generated_call_site, call_resume, generated_call_return
+generated_call_site::
+    call generated_gateway_entry
+generated_call_return::
+    restore_fixture_caller
+run_generated_call ENDP
+
+run_generated_inline PROC FRAME
+    save_fixture_caller
+    seed_fixture generated_inline_site, generated_inline_continue, generated_inline_return
+generated_inline_site::
+    call generated_gateway_entry
+generated_inline_return::
+    nop
+    nop
+    nop
+generated_inline_continue::
+    record_resume generated_inline_continue, 0
+    restore_fixture_caller
+run_generated_inline ENDP
+
+generated_gateway_entry PROC
+    jmp qword ptr [gateway_dynamic_entry]
+generated_gateway_entry ENDP
 
 END
