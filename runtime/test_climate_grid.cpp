@@ -107,13 +107,15 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
                           std::span<const pywel::ClimateD3D12Event> events,
                           const pywel::NativeClimateTextureCopy& name,
                           const pywel::NativeClimateD3D12StagingAllocation& staging,
-                          pywel::CopiedNativeBytes command_context)
+                          const pywel::ClimateCopyRecorded& recorded)
 {
     using namespace pywel;
     using Request = ClimateCaptured<NativeClimateLoadRequest>;
     using Upload = ClimateCaptured<NativeClimateD3D12UploadCall>;
     using Return = ClimateCaptured<ClimateTextureLoadResult>;
     using Name = ClimateCaptured<NativeClimateTextureCopy>;
+    using Recorded = ClimateCaptured<ClimateCopyRecorded>;
+    const auto command_context = recorded.context;
     constexpr ClimateWorkerFrame frame{12, 19};
     constexpr std::uint64_t descriptor_address = 0x270000;
     constexpr std::uint32_t factory_return = 0x3a4fca1;
@@ -123,11 +125,15 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     enum Range {
         request_range, string_range, text_range, owner_range, file_range, graphics_range, reference_bytes, source_range,
         reserve_frame_range, cursor_range, context_range, descriptor_range, pool_range, slot_range, buffer_owner_range,
-        buffer_range, footprint_range, layout_range, validation_stack_range, range_count
+        buffer_range, footprint_range, layout_range, validation_stack_range, copy_stack_range,
+        list_range, receiver_range, list_table_range, pixels_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
         std::size_t reads = 0;
+        std::size_t pixel_reads = 0;
+        std::uint64_t pixel_address = 0;
+        std::size_t pixel_bytes = 0;
     };
     constexpr std::uint64_t reserve_frame = 0x280000;
     constexpr std::uint64_t validation_stack = 0x290000;
@@ -141,13 +147,34 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     std::ranges::fill(std::span(cleared).first(8), std::uint8_t{0});
     std::ranges::fill(std::span(cleared).subspan(0x18, 8), std::uint8_t{0});
 
+    constexpr std::uint64_t copy_stack = 0x2a0000;
+    constexpr std::uint64_t list_table = 0x2b0000;
+    constexpr std::uint64_t copy_target = 0x2c0000;
+    constexpr auto destination_address = copy_stack + 0xa8;
+    constexpr auto source_address = copy_stack + 0x78;
+    std::array<std::uint8_t, 0x110> copy_stack_bytes{};
+    std::array<std::uint8_t, 8> receiver_bytes{};
+    std::array<std::uint8_t, 0x88> list_table_bytes{};
+    const auto write_u64 = [](std::span<std::uint8_t> bytes, std::size_t offset, std::uint64_t value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    write_u64(copy_stack_bytes, 0x108, name.image_base + recorded.dispatch_return_rva);
+    write_u64(copy_stack_bytes, 0x28, source_address);
+    std::ranges::copy(recorded.copy.destination.bytes, copy_stack_bytes.begin() + 0xa8);
+    std::ranges::copy(recorded.copy.source.bytes, copy_stack_bytes.begin() + 0x78);
+    write_u64(receiver_bytes, 0, list_table);
+    write_u64(list_table_bytes, 0x80, copy_target);
+    Bytes transient_pixels(recorded.copy.staging_bytes.begin(), recorded.copy.staging_bytes.end());
+
     RequestMemory memory{{
         CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text,
         name.owner, name.file_texture, name.graphics_texture, name.named_reference, {},
         {reserve_frame, reserve_frame_bytes}, {staging.reserve.cursor_owner, cursor_bytes}, command_context,
         staging.allocated.descriptor, staging.validated.pool, staging.validated.selected_slot,
         staging.validated.buffer_owner, staging.validated.buffer, staging.validated.footprint_group,
-        staging.validated.layout, {validation_stack, validation_stack_bytes}
+        staging.validated.layout, {validation_stack, validation_stack_bytes}, {copy_stack, copy_stack_bytes},
+        recorded.list, {recorded.receiver, receiver_bytes}, {list_table, list_table_bytes},
+        {recorded.copy.staging_capture_address, transient_pixels}
     }};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
         auto& fixture = *static_cast<RequestMemory*>(context);
@@ -158,6 +185,11 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         });
         if (range == fixture.ranges.end()) {
             return std::size_t{0};
+        }
+        if (range == fixture.ranges.begin() + pixels_range) {
+            ++fixture.pixel_reads;
+            fixture.pixel_address = address;
+            fixture.pixel_bytes = destination.size();
         }
         const auto available = range->bytes.subspan(static_cast<std::size_t>(address - range->address));
         const auto count = std::min(available.size(), destination.size());
@@ -226,6 +258,13 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     const ClimateCaptured validation_regs{staging.validation_ordinal + 1, NativeClimateStagingValidationReturn{
         frame, staging.validated.return_rva, 1, command_context.address, validation_stack
     }};
+    const ClimateCaptured copy_call{recorded.copy.record_ordinal, NativeClimateCopyCall{
+        frame, 0x3b7f71f, command_context.address, copy_stack, copy_target, recorded.receiver, destination_address,
+        recorded.copy.destination_x, recorded.copy.destination_y, recorded.recording_generation
+    }};
+    const ClimateCaptured copy_return{copy_call.ordinal + 1, NativeClimateCopyReturn{
+        frame, recorded.return_rva, command_context.address, copy_stack
+    }};
     const auto ordinal_of = [](const ClimateD3D12Event& event) {
         return std::visit([](const auto& captured) { return captured.ordinal; }, event);
     };
@@ -248,6 +287,14 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             const bool accepted = bridge.observe_staging_validation(validation_regs, read, &memory);
             memory.ranges[descriptor_range] = staging.allocated.descriptor;
             return accepted;
+        }
+        if (ordinal == copy_call.ordinal) {
+            require(std::holds_alternative<ClimateCaptured<std::monostate>>(event), "copy call lacks a fixture ordinal");
+            return bridge.observe_copy_call(copy_call, read, &memory);
+        }
+        if (ordinal == copy_return.ordinal) {
+            require(std::holds_alternative<Recorded>(event), "copy return fixture is missing");
+            return bridge.observe_copy_return(copy_return);
         }
         return bridge.append(event);
     };
@@ -280,6 +327,12 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     }
     require(bridge.observe_upload(upload_regs, read, &memory), "selected worker upload refused");
     feed(bridge, before_result);
+    const auto used_offset = native_bytes::value_at<std::uint64_t>(recorded.copy.source.bytes, 0x10)
+        - recorded.copy.staging_first_byte;
+    require(used_offset != 0 && memory.pixel_reads == 1
+            && memory.pixel_address == recorded.copy.staging_capture_address + used_offset
+            && memory.pixel_bytes == transient_pixels.size() - used_offset, "copy read the wrong mapped row span");
+    std::ranges::fill(transient_pixels, std::uint8_t{0});
     require(bridge.observe_worker_return(return_regs, read, &memory), "successful worker return refused");
     feed(bridge, before_name);
     require(bridge.observe_name(name_regs, read, &memory), "same named texture refused");
@@ -288,6 +341,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     const auto decoded = decode_climate_grid(baseline);
     require(map && map->texture() == result.payload.lifetime && decoded
             && std::ranges::equal(map->cpu_words(), *decoded), "named request failed to replay the admitted upload");
+    std::ranges::copy(recorded.copy.staging_bytes, transient_pixels.begin());
 
     const auto refuses_upload = [&](const ClimateCaptured<NativeClimateInitialData>& observation,
                                     std::size_t expected_reads) {
@@ -337,6 +391,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             require(feed_one(candidate, event), "staging fixture refused an earlier observation");
         }
         memory.reads = 0;
+        memory.pixel_reads = 0;
     };
 
     ClimateD3D12RequestCapture foreign_reserve;
@@ -427,6 +482,105 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     };
     require(!disposed_layout.append(ClimateCaptured{disposition.ordinal, disposition})
             && !disposed_layout.observe_staging_map(map_regs), "disposed pool layout left an active staging candidate");
+
+    const auto refuses_copy = [&](const ClimateCaptured<NativeClimateCopyCall>& attempt,
+                                  std::size_t expected_reads, std::size_t expected_pixel_reads = 0) {
+        ClimateD3D12RequestCapture candidate;
+        reach_staging(candidate, copy_call.ordinal);
+        return !candidate.observe_copy_call(attempt, read, &memory)
+            && memory.reads == expected_reads && memory.pixel_reads == expected_pixel_reads
+            && !candidate.observe_copy_return(copy_return) && !candidate.finish(baseline, through, true);
+    };
+    auto wrong_copy = copy_call;
+    ++wrong_copy.payload.instruction_rva;
+    require(refuses_copy(wrong_copy, 0), "unrelated COM instruction reached a read");
+    wrong_copy = copy_call;
+    ++wrong_copy.payload.destination;
+    require(refuses_copy(wrong_copy, 0), "non-stack destination reached a read");
+    wrong_copy = copy_call;
+    ++wrong_copy.payload.destination_y;
+    require(refuses_copy(wrong_copy, 0), "nonzero destination Y reached a read");
+    copy_stack_bytes[0x108] ^= 1;
+    require(refuses_copy(copy_call, 1), "another dispatch reached the copy arguments");
+    copy_stack_bytes[0x108] ^= 1;
+    copy_stack_bytes[0x20] = 1;
+    require(refuses_copy(copy_call, 2), "nonzero destination Z reached the list");
+    copy_stack_bytes[0x20] = 0;
+    copy_stack_bytes[0x30] = 1;
+    require(refuses_copy(copy_call, 2), "a source box reached the list");
+    copy_stack_bytes[0x30] = 0;
+    copy_stack_bytes[0x28] ^= 1;
+    require(refuses_copy(copy_call, 2), "non-stack source reached the list");
+    copy_stack_bytes[0x28] ^= 1;
+    wrong_copy = copy_call;
+    ++wrong_copy.payload.list_receiver;
+    require(refuses_copy(wrong_copy, 4), "foreign list receiver reached the COM table");
+    wrong_copy = copy_call;
+    ++wrong_copy.payload.target;
+    require(refuses_copy(wrong_copy, 6), "unrelated method reached the copy locations");
+    copy_stack_bytes[0xa8 + 0x10] = 1;
+    require(refuses_copy(copy_call, 10), "wrong destination subresource reached staging");
+    copy_stack_bytes[0xa8 + 0x10] = 0;
+    copy_stack_bytes[0x78 + 0x28] ^= 1;
+    require(refuses_copy(copy_call, 10), "unaligned copy row pitch reached staging");
+    copy_stack_bytes[0x78 + 0x28] ^= 1;
+    copy_stack_bytes[0x78 + 0x11] ^= 2;
+    require(refuses_copy(copy_call, 10), "a mismatched placed footprint reached staging");
+    copy_stack_bytes[0x78 + 0x11] ^= 2;
+    memory.ranges[pixels_range].bytes = std::span(transient_pixels).first(transient_pixels.size() - 1);
+    require(refuses_copy(copy_call, 13, 1), "a partial mapped copy was retained");
+    memory.ranges[pixels_range].bytes = transient_pixels;
+
+    Bytes out_of_bounds_layout(staging.validated.layout.bytes.begin(), staging.validated.layout.bytes.end());
+    const auto layout_offset = native_bytes::value_at<std::uint64_t>(staging.validated.layout.bytes, 8);
+    write_u64(out_of_bounds_layout, 8, layout_offset + 0x200);
+    memory.ranges[layout_range].bytes = out_of_bounds_layout;
+    const auto source_offset = native_bytes::value_at<std::uint64_t>(recorded.copy.source.bytes, 0x10);
+    write_u64(copy_stack_bytes, 0x78 + 0x10, source_offset + 0x200);
+    require(refuses_copy(copy_call, 10), "a valid footprint exceeded its reservation and reached staging");
+    write_u64(copy_stack_bytes, 0x78 + 0x10, source_offset);
+    memory.ranges[layout_range] = staging.validated.layout;
+
+    ClimateD3D12RequestCapture changed_mapping;
+    reach_staging(changed_mapping, copy_call.ordinal);
+    Bytes remapped_buffer(staging.validated.buffer.bytes.begin(), staging.validated.buffer.bytes.end());
+    remapped_buffer[0xc8] ^= 1;
+    memory.ranges[buffer_range].bytes = remapped_buffer;
+    require(!changed_mapping.observe_copy_call(copy_call, read, &memory) && memory.reads == 12
+            && memory.pixel_reads == 0, "a changed buffer mapping reached the pixel read");
+    memory.ranges[buffer_range] = staging.validated.buffer;
+
+    ClimateD3D12RequestCapture record_bypass;
+    reach_staging(record_bypass, copy_call.ordinal);
+    require(!record_bypass.append(Recorded{copy_call.ordinal, recorded}) && memory.reads == 0,
+            "prebuilt copy bypassed the scoped reader");
+
+    ClimateD3D12RequestCapture foreign_return;
+    reach_staging(foreign_return, copy_call.ordinal);
+    auto wrong_copy_return = copy_return;
+    ++wrong_copy_return.payload.stack_pointer;
+    require(foreign_return.observe_copy_call(copy_call, read, &memory)
+            && !foreign_return.observe_copy_return(wrong_copy_return)
+            && !foreign_return.observe_worker_return(return_regs, read, &memory),
+            "a return on another stack completed the copy");
+
+    ClimateD3D12RequestCapture missing_return;
+    reach_staging(missing_return, copy_call.ordinal);
+    require(missing_return.observe_copy_call(copy_call, read, &memory)
+            && missing_return.append(ClimateCaptured{copy_return.ordinal, std::monostate{}})
+            && !missing_return.observe_worker_return(return_regs, read, &memory)
+            && !missing_return.finish(baseline, through, true),
+            "a missing COM return produced a map");
+
+    ClimateD3D12RequestCapture reused_at_return;
+    reach_staging(reused_at_return, copy_call.ordinal);
+    const ClimateCaptureInvalidation reuse_during_call{
+        copy_return.ordinal, ClimateCaptureChange::staging_range_changed, staging.reserve.resource,
+        staging.reserve.first_byte, staging.reserve.byte_count
+    };
+    require(reused_at_return.observe_copy_call(copy_call, read, &memory)
+            && !reused_at_return.append(ClimateCaptured{reuse_during_call.ordinal, reuse_during_call})
+            && !reused_at_return.observe_copy_return(copy_return), "staging reuse during the COM call survived");
 
     const auto start = [&](ClimateD3D12RequestCapture& candidate) {
         require(open(candidate, request) && candidate.observe_upload(upload_regs, read, &memory),
@@ -827,7 +981,8 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     require(collected && collected->texture() == *named && decoded
             && std::ranges::equal(collected->cpu_words(), *decoded),
             "contiguous capture with post-record layout disposal and post-fence retirement refused");
-    check_request_bridge(baseline, events, copy, replay.staging, linked.context);
+    check_request_bridge(baseline, events, copy, replay.staging,
+                         std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]).payload);
     require(!collect(false), "producer-reported loss accepted");
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
                                                      replay.captured_through, true), "truncated window accepted");
@@ -1276,7 +1431,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, 12 staging observation refusal cases, "
+                 "24 request and register bridge refusal cases, 12 staging and 19 copy observation refusal cases, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

@@ -2,6 +2,7 @@
 
 #include "native_bytes.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -455,6 +456,23 @@ struct NativeClimateStagingValidationReturn {
     std::uint64_t command_context, stack_pointer;
 };
 
+struct NativeClimateCopyCall {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RBX, RSP, R10, RCX, RDX, R8D and R9D before the COM call.
+    std::uint64_t command_context, stack_pointer, target, list_receiver, destination;
+    std::uint32_t destination_x, destination_y;
+    // Assigned by the producer for this command-list recording.
+    std::uint64_t recording_generation;
+};
+
+struct NativeClimateCopyReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RBX and RSP at the first instruction after the void COM call.
+    std::uint64_t command_context, stack_pointer;
+};
+
 struct NativeClimateWorkerReturn {
     ClimateWorkerFrame frame;
     std::uint32_t return_rva;
@@ -485,6 +503,9 @@ public:
     bool observe_staging_map(const ClimateCaptured<NativeClimateStagingMapReturn>& observation);
     bool observe_staging_validation(const ClimateCaptured<NativeClimateStagingValidationReturn>& observation,
                                     NativeRangeReader read, void* context);
+    bool observe_copy_call(const ClimateCaptured<NativeClimateCopyCall>& observation,
+                           NativeRangeReader read, void* context);
+    bool observe_copy_return(const ClimateCaptured<NativeClimateCopyReturn>& observation);
     bool observe_worker_return(const ClimateCaptured<NativeClimateWorkerReturn>& observation,
                                NativeRangeReader read, void* context);
     bool observe_name(const ClimateCaptured<NativeClimateNameStore>& observation,
@@ -497,7 +518,7 @@ public:
 
 private:
     enum class Phase { idle, requested, capturing, returned, named, closed };
-    enum class StagingPhase { pending, reserved, advanced, allocated, mapped, validated, recorded };
+    enum class StagingPhase { pending, reserved, advanced, allocated, mapped, validated, calling, recorded };
 
     bool refuse() noexcept;
     bool expects_staging(StagingPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
@@ -511,6 +532,10 @@ private:
 
     StagingPhase staging_phase_ = StagingPhase::pending;
     ClimateStagingReserve reserve_{};
+    std::array<std::uint8_t, 0x28> staging_layout_{};
+    std::uint64_t upload_id_ = 0;
+    std::uint64_t copy_stack_pointer_ = 0;
+    std::uint64_t staging_buffer_ = 0;
     std::uint64_t staging_context_ = 0;
     std::uint64_t staging_pool_ = 0;
     std::uint64_t staging_descriptor_ = 0;

@@ -219,6 +219,26 @@ return and consumer comparison events. A synthetic ordered stream assembled
 around the existing DDS fixtures covers this route. Live event collection and
 gameplay qualification are pending.
 
+### Observed texture copy
+
+For the named worker's default upload, the pre-call observation at
+`0x3b7f71f` checks the native frame's dispatch return and stack-local
+copy locations. The list holder from context +0x8c0 must contain the
+RCX receiver, and its COM slot +0x80 must match the R10 target.
+The adapter requires zero destination coordinates and a null source box.
+
+The destination location must point to the named texture's current native
+resource, subresource zero. The source footprint must match the selected
+pool layout plus the reserved offset. Before reading mapped data, the
+adapter checks the retained buffer owner, resource, mapping and capacity
+again. It copies the span from the placed offset through the last used
+texel, including inter-row padding. Replay checks that the copied span
+lies inside the reservation and compares each row to the archive fixture.
+The paired return at `0x3b7f722` must be observed on the same worker
+and native stack before any later candidate submission event is accepted.
+This is a void COM call. Native Close, Execute, Signal and fence evidence
+are still supplied by the offline replay fixture.
+
 ### Startup capture profile
 
 For 2.04.08 the existing Windows bootstrap checks the base profile first.
