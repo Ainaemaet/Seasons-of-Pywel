@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace pywel {
@@ -201,15 +202,39 @@ struct OwnedClimateUpload {
     ClimateUploadObservation observation;
 };
 
-struct NativeClimateD3D12StagingAllocation {
-    std::uint64_t allocation_ordinal, validation_ordinal;
-    std::uint32_t allocation_return_rva, validation_return_rva, map_return_rva;
-    bool allocation_succeeded, validation_succeeded;
-    std::uint64_t validated_descriptor, validated_pointer, mapped_base;
+struct ClimateStagingReserve {
+    std::uint32_t instruction_rva, caller_return_rva;
+    std::uint64_t cursor_owner, buffer_owner, resource;
+    std::uint32_t first_byte, byte_count;
+};
+
+struct ClimateStagingAdvance {
+    std::uint32_t instruction_rva;
+    std::uint64_t cursor_owner, buffer_owner;
+    std::uint32_t next_byte;
+};
+
+struct ClimateStagingAllocated {
+    std::uint32_t return_rva;
+    bool succeeded;
+    std::uint64_t pool;
     // Descriptor at allocation return. The validator clears its first word.
     CopiedNativeBytes descriptor;
-    // Pool and related snapshots from validation, before they can be recycled.
+};
+
+struct ClimateStagingValidated {
+    std::uint32_t return_rva, map_return_rva;
+    bool succeeded;
+    std::uint64_t descriptor, pointer, mapped_base;
     CopiedNativeBytes pool, selected_slot, buffer_owner, buffer, footprint_group, layout;
+};
+
+struct NativeClimateD3D12StagingAllocation {
+    std::uint64_t reserve_ordinal, advance_ordinal, allocation_ordinal, validation_ordinal;
+    ClimateStagingReserve reserve;
+    ClimateStagingAdvance advance;
+    ClimateStagingAllocated allocated;
+    ClimateStagingValidated validated;
 };
 
 struct NativeClimateD3D12CopyBytes {
@@ -226,13 +251,14 @@ struct NativeClimateD3D12CopyBytes {
 };
 
 enum class ClimateCaptureChange {
-    texture_retired, timeline_retired, command_list_reset, texture_write_submitted, staging_range_changed
+    texture_retired, timeline_retired, command_list_reset, texture_write_submitted,
+    staging_range_changed, staging_resource_retired, staging_pool_layout_disposed
 };
 
 struct ClimateCaptureInvalidation {
     std::uint64_t ordinal;
     ClimateCaptureChange change;
-    // Graphics texture, engine timeline, list holder or native resource.
+    // Graphics texture, engine timeline, list holder, native resource or staging pool.
     std::uint64_t object;
     // Only staging changes carry a resource-relative byte range.
     std::uint64_t first_byte = 0;
@@ -254,6 +280,56 @@ struct NativeClimateD3D12Replay {
     std::span<const ClimateCaptureInvalidation> invalidations;
 };
 
+struct ClimateCopyRecorded {
+    std::uint32_t return_rva, dispatch_return_rva;
+    std::uint64_t receiver, upload_id, recording_generation, destination_resource;
+    CopiedNativeBytes graphics, context, list;
+    NativeClimateD3D12CopyBytes copy;
+};
+
+struct ClimateListClosed {
+    std::uint32_t return_rva;
+    std::uint64_t receiver;
+    std::int32_t result;
+};
+
+struct ClimateListsExecuted {
+    std::uint32_t return_rva, dispatch_return_rva;
+    std::uint64_t receiver, recording_generation;
+    CopiedNativeBytes queue, list;
+    std::span<const std::uint64_t> lists;
+};
+
+struct ClimateFenceSignalled {
+    std::uint32_t return_rva, dispatch_return_rva;
+    std::uint64_t receiver, fence, value;
+    std::int32_t result;
+};
+
+struct ClimateFenceValueReturned {
+    std::uint32_t return_rva;
+    std::uint64_t receiver, value;
+};
+
+template<class Payload>
+struct ClimateCaptured {
+    std::uint64_t ordinal;
+    Payload payload;
+};
+
+// One candidate upload and its observation window. Other observations still
+// occupy an ordinal. This CPU contract relies on its caller for classification,
+// immutable byte snapshots and a truthful indication of dropped observations.
+using ClimateD3D12Event = std::variant<
+    ClimateCaptured<std::monostate>, ClimateCaptured<ClimateCaptureInvalidation>,
+    ClimateCaptured<NativeClimateD3D12UploadCall>, ClimateCaptured<ClimateStagingReserve>,
+    ClimateCaptured<ClimateStagingAdvance>, ClimateCaptured<ClimateStagingAllocated>,
+    ClimateCaptured<ClimateStagingValidated>, ClimateCaptured<ClimateCopyRecorded>,
+    ClimateCaptured<NativeClimateD3D12TimelineCopy>, ClimateCaptured<ClimateListClosed>,
+    ClimateCaptured<ClimateListsExecuted>, ClimateCaptured<ClimateFenceSignalled>,
+    ClimateCaptured<ClimateTextureLoadResult>, ClimateCaptured<NativeClimateTextureCopy>,
+    ClimateCaptured<ClimateFenceValueReturned>, ClimateCaptured<NativeClimateD3D12FencePoll>>;
+
 class OriginalClimateMap {
 public:
     // The adapter supplies independently qualified ownership for the texture
@@ -266,6 +342,12 @@ public:
     // snapshot qualified through the capture endpoint.
     static std::optional<OriginalClimateMap> replay_d3d12(
         std::span<const std::uint8_t> baseline, const NativeClimateD3D12Replay& replay);
+
+    // Assemble the low-level replay from a contiguous event window beginning
+    // at upload entry. captured_through is the producer's inclusive endpoint.
+    static std::optional<OriginalClimateMap> replay_d3d12_capture(
+        std::span<const std::uint8_t> baseline, std::span<const ClimateD3D12Event> events,
+        std::uint64_t captured_through, bool lossless);
 
     ClimateTextureLifetime texture() const noexcept { return texture_; }
     std::span<const std::uint32_t> cpu_words() const noexcept { return original_.cpu_words; }

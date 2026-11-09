@@ -192,3 +192,29 @@ events. The returned map owns its pixel snapshot.
 The capture interface requires lossless lifecycle observations and
 immutable copies supplied by its caller. The CPU fixtures simulate those
 observations. The ASI does not yet collect them from the running game.
+
+### Ordered D3D12 capture
+
+The bounded CPU collector assembles a replay from one candidate upload and
+its ordered event window. It requires the actual observation at each ordinal
+through the supplied endpoint, even when an observation is unrelated to the
+candidate. Gaps, duplicate candidate events, missing stages, producer-reported
+loss, more than 4,096 events or more than 256 invalidations refuse replay.
+The producer must supply immutable snapshots and accurately classify events.
+
+The staging reservation start at `0x2f02769` stores the resource-relative
+byte offset. The cursor write at `0x2f027ac` stores that offset plus the
+requested byte count. On the owned-context route returning to `0x3ba4586`,
+those fields become the selected slot's offset and length. The collector
+requires the same cursor and buffer owner at both stores, and ties their
+range to the native resource and successful staging allocation at
+`0x3c07910`. Retirement or overlapping reuse of that resource before fence
+completion invalidates the replay, including reuse before the allocator
+returns. Pool footprint disposal at `0x3b80750` invalidates a pending copy
+using that metadata. After CopyTextureRegion records, that disposal leaves the
+copied footprint intact and does not count as backing resource reuse.
+
+Replay also requires distinct record, Close, Execute, Signal, native fence
+return and consumer comparison events. A synthetic ordered stream assembled
+around the existing DDS fixtures covers this route. Live event collection and
+gameplay qualification are pending.

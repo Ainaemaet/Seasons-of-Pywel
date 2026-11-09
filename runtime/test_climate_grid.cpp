@@ -342,8 +342,10 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     put(staging_pool, 0x38, 3);
     put(staging_slot, 0, named->owner);
     put(staging_slot, 8, buffer_owner_address);
-    put(staging_slot, 0x10, staging.size());
-    put(staging_slot, 0x14, staging_first_byte);
+    const auto staging_count = static_cast<std::uint32_t>(staging.size());
+    const auto staging_start = static_cast<std::uint32_t>(staging_first_byte);
+    put(staging_slot, 0x10, staging_count);
+    put(staging_slot, 0x14, staging_start);
     staging_slot[0x1c] = 2;
     put(staging_owner, 0x30, buffer_address);
     put(staging_buffer, 0, image_base + 0x6131aa8);
@@ -356,11 +358,13 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     std::ranges::copy(std::span(source_location).subspan(0x18, 0x14), staging_layout.begin() + 0x10);
     const pywel::NativeClimateD3D12Replay replay{
         1, 15, 44, 47, 56, load, copy, upload, linked, submit, poll,
-        {3, 7, 0x3c07910, 0x3ba4856, 0x3ba47b9, true, true, descriptor_address, staging_pointer, mapped_base,
-         {descriptor_address, staging_descriptor}, {pool_address, staging_pool},
-         {slots_address + 0x20, staging_slot}, {buffer_owner_address, staging_owner},
-         {buffer_address, staging_buffer}, {footprints_address + 0x20, footprint_group},
-         {layout_address, staging_layout}},
+        {2, 4, 5, 7,
+         {0x2f02769, 0x3ba4586, 0x260000, buffer_owner_address, staging_resource, staging_start, staging_count},
+         {0x2f027ac, 0x260000, buffer_owner_address, staging_start + staging_count},
+         {0x3c07910, true, pool_address, {descriptor_address, staging_descriptor}},
+         {0x3ba4856, 0x3ba47b9, true, descriptor_address, staging_pointer, mapped_base, {pool_address, staging_pool},
+          {slots_address + 0x20, staging_slot}, {buffer_owner_address, staging_owner},
+          {buffer_address, staging_buffer}, {footprints_address + 0x20, footprint_group}, {layout_address, staging_layout}}},
         {submit.record.ordinal, {0x1f2000, destination_location}, {0x1f3000, source_location}, 0, 0, 0, 0,
          staging_resource, staging_first_byte, staging_pointer, staging}, changes
     };
@@ -371,11 +375,140 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
             && std::ranges::equal(replayed->cpu_words(), *decoded),
             "qualified direct copy did not admit the original climate map");
 
+    using namespace pywel;
+    std::vector<ClimateD3D12Event> events(replay.captured_through);
+    const auto add = [&](std::uint64_t ordinal, const auto& payload) {
+        events[ordinal - 1] = ClimateCaptured{ordinal, payload};
+    };
+    for (std::uint64_t ordinal = replay.began; ordinal <= replay.captured_through; ++ordinal) {
+        add(ordinal, std::monostate{});
+    }
+    add(replay.began, upload);
+    add(replay.staging.reserve_ordinal, replay.staging.reserve);
+    add(replay.staging.advance_ordinal, replay.staging.advance);
+    add(replay.staging.allocation_ordinal, replay.staging.allocated);
+    add(replay.staging.validation_ordinal, replay.staging.validated);
+    add(submit.record.ordinal, ClimateCopyRecorded{
+        submit.record.return_rva, submit.record_dispatch_return_rva, submit.record.receiver,
+        submit.upload_id, submit.record_generation, submit.destination_resource,
+        submit.graphics, submit.context, submit.record_list, replay.copy
+    });
+    add(replay.timeline_stored, linked);
+    add(submit.close.ordinal, ClimateListClosed{submit.close.return_rva, submit.close.receiver, submit.close_result});
+    add(submit.execute.ordinal, ClimateListsExecuted{
+        submit.execute.return_rva, submit.execute_dispatch_return_rva, submit.execute.receiver,
+        submit.execute_generation, submit.queue, submit.execute_list, submit.executed_lists
+    });
+    add(submit.signal.ordinal, ClimateFenceSignalled{
+        submit.signal.return_rva, submit.signal_dispatch_return_rva, submit.signal.receiver,
+        submit.signal_fence, submit.signal_value, submit.signal_result
+    });
+    add(replay.load_returned, load);
+    add(replay.name_resolved, copy);
+    add(poll.native_return_ordinal, ClimateFenceValueReturned{
+        poll.native_return_rva, poll.native_receiver, poll.native_completed_value
+    });
+    add(poll.consumer_ordinal, poll);
+    for (const auto& change : changes) {
+        add(change.ordinal, change);
+    }
+    const auto disposed = [&](std::uint64_t ordinal) {
+        return ClimateCaptureInvalidation{ordinal, ClimateCaptureChange::staging_pool_layout_disposed, pool_address};
+    };
+    const auto retired = [&](std::uint64_t ordinal) {
+        return ClimateCaptureInvalidation{ordinal, ClimateCaptureChange::staging_resource_retired, staging_resource};
+    };
+    add(16, disposed(16));
+    add(52, retired(52));
+    const auto collect = [&](bool lossless = true) {
+        return OriginalClimateMap::replay_d3d12_capture(baseline, events, replay.captured_through, lossless);
+    };
+    const auto collected = collect();
+    require(collected && collected->texture() == *named && decoded
+            && std::ranges::equal(collected->cpu_words(), *decoded),
+            "contiguous capture with post-record layout disposal and post-fence retirement refused");
+    require(!collect(false), "producer-reported loss accepted");
+    require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
+                                                     replay.captured_through, true), "truncated window accepted");
+    events[8] = ClimateCaptured{std::uint64_t{10}, std::monostate{}};
+    require(!collect(), "missing ordinal accepted");
+    add(9, replay.staging.allocated);
+    require(!collect(), "duplicate allocation accepted");
+    add(9, disposed(9));
+    require(!collect(), "pool layout disposed before copy accepted");
+    add(9, std::monostate{});
+
+    add(3, ClimateCaptureInvalidation{3, ClimateCaptureChange::staging_range_changed, staging_resource,
+                                      staging_first_byte, 512});
+    require(!collect(), "overlapping reuse between reservation and allocation return accepted");
+    add(3, std::monostate{});
+    add(41, retired(41));
+    require(!collect(), "staging retirement before fence completion accepted");
+    add(41, std::monostate{});
+
+    add(replay.staging.advance_ordinal, std::monostate{});
+    require(!collect(), "missing cursor update accepted");
+    auto bad_advance = replay.staging.advance;
+    ++bad_advance.next_byte;
+    add(replay.staging.advance_ordinal, bad_advance);
+    require(!collect(), "wrong reservation end accepted");
+    bad_advance = replay.staging.advance;
+    ++bad_advance.cursor_owner;
+    add(replay.staging.advance_ordinal, bad_advance);
+    require(!collect(), "wrong reservation cursor accepted");
+    add(replay.staging.advance_ordinal, replay.staging.advance);
+
+    auto bad_reserve = replay.staging.reserve;
+    bad_reserve.caller_return_rva = 0x3ba4527;
+    add(replay.staging.reserve_ordinal, bad_reserve);
+    require(!collect(), "reservation from a different pool path accepted");
+    bad_reserve = replay.staging.reserve;
+    ++bad_reserve.buffer_owner;
+    bad_advance = replay.staging.advance;
+    ++bad_advance.buffer_owner;
+    add(replay.staging.reserve_ordinal, bad_reserve);
+    add(replay.staging.advance_ordinal, bad_advance);
+    require(!collect(), "reservation on another buffer owner accepted");
+    bad_reserve = replay.staging.reserve;
+    ++bad_reserve.resource;
+    add(replay.staging.advance_ordinal, replay.staging.advance);
+    add(replay.staging.reserve_ordinal, bad_reserve);
+    require(!collect(), "reservation on another native resource accepted");
+    add(replay.staging.reserve_ordinal, replay.staging.reserve);
+
+    const auto close_event = events[submit.close.ordinal - 1];
+    add(submit.close.ordinal, std::monostate{});
+    require(!collect(), "missing Close event accepted");
+    events[submit.close.ordinal - 1] = close_event;
+
+    add(poll.native_return_ordinal, ClimateFenceValueReturned{
+        poll.native_return_rva, poll.native_receiver, poll.native_completed_value - 1
+    });
+    require(!collect(), "compared fence value from another call accepted");
+    add(poll.native_return_ordinal, ClimateFenceValueReturned{
+        poll.native_return_rva, poll.native_receiver, poll.native_completed_value
+    });
+    auto too_many = events;
+    for (std::uint64_t ordinal = replay.captured_through + 1; ordinal <= replay.captured_through + 256; ++ordinal) {
+        too_many.emplace_back(ClimateCaptured{ordinal, disposed(ordinal)});
+    }
+    require(!OriginalClimateMap::replay_d3d12_capture(baseline, too_many, replay.captured_through + 256, true),
+            "invalidation overflow accepted");
+    auto full_window = events;
+    for (std::uint64_t ordinal = replay.captured_through + 1; ordinal <= 4096; ++ordinal) {
+        full_window.emplace_back(ClimateCaptured{ordinal, std::monostate{}});
+    }
+    require(OriginalClimateMap::replay_d3d12_capture(baseline, full_window, 4096, true).has_value(),
+            "exact capture limit refused");
+    full_window.emplace_back(ClimateCaptured{std::uint64_t{4097}, std::monostate{}});
+    require(!OriginalClimateMap::replay_d3d12_capture(baseline, full_window, 4097, true),
+            "capture window overflow accepted");
+
     auto wrong_replay = replay;
-    wrong_replay.staging.selected_slot.address += 0x20;
+    wrong_replay.staging.validated.selected_slot.address += 0x20;
     require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unselected staging slot admitted");
     wrong_replay = replay;
-    wrong_replay.staging.validation_succeeded = false;
+    wrong_replay.staging.validated.succeeded = false;
     require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "failed staging validation admitted");
     wrong_replay = replay;
     wrong_replay.copy.staging_capture_address++;
@@ -384,7 +517,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     wrong_replay.staging.validation_ordinal = submit.record.ordinal;
     require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "staging validation after record admitted");
     wrong_replay = replay;
-    wrong_replay.staging.footprint_group.address -= 0x10;
+    wrong_replay.staging.validated.footprint_group.address -= 0x10;
     require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unselected native layout admitted");
     put(staging_layout, 8, upload_offset + 512);
     require(!OriginalClimateMap::replay_d3d12(baseline, replay), "source offset different from allocator layout admitted");
@@ -650,6 +783,7 @@ try {
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
+                 "17 ordered capture refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
