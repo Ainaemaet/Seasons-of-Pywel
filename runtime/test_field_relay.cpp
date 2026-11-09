@@ -85,27 +85,30 @@ void verify(const char* path)
         const auto is_call = source.rva == 0xbdffbd || source.rva == 0xbdffea;
         const auto resume_prefix = is_call ? std::size_t{0} : source.length;
         require(code.site == base + source.rva && code.site_size == source.length && code.original == source.bytes
-                && code.replay == place.gateway + place.replay_offset && code.replay_size == resume_prefix + 5,
+                && code.replay == place.gateway + place.replay_offset
+                && code.replay_size == resume_prefix + (is_call ? 5 : 1),
                 "relay lost the exact source span or did not honor its placement");
-        require(code.redirect[0] == (is_call ? 0xe8 : 0xe9)
+        require(code.redirect[0] == 0xe8
                 && resolve(code.site + 5, code.redirect.data() + 1) == place.gateway
                 && std::ranges::all_of(std::span(code.redirect).subspan(5, code.site_size - 5),
                                        [](std::uint8_t byte) { return byte == 0x90; }),
                 "site branch or remaining span changed unexpectedly");
-        const auto target = is_call ? resolve(code.site + 5, source.bytes.data() + 1) : code.site + code.site_size;
-        require(code.resume[resume_prefix] == 0xe9
-                && resolve(code.replay + code.replay_size, code.resume.data() + resume_prefix + 1) == target
-                && code.context_stack_bias == (is_call ? 8 : 0),
-                "tail branch did not preserve the original target or call stack");
+        const auto caller_stack = std::uint64_t{0x230000};
+        const auto gateway_stack = caller_stack - 8;
+        const auto native_return = code.site + 5;
+        require(gateway_stack + code.context_stack_bias == caller_stack
+                && resolve(native_return, code.redirect.data() + 1) == place.gateway,
+                "gateway did not preserve the original site stack");
         if (is_call) {
-            const auto caller_stack = std::uint64_t{0x230000};
-            const auto gateway_stack = caller_stack - 8;
-            const auto native_return = code.site + 5;
-            require(native_return == base + source.rva + source.length
-                    && gateway_stack + code.context_stack_bias == caller_stack
-                    && resolve(native_return, code.redirect.data() + 1) == place.gateway,
-                    "patched call did not leave the original native return on the stack");
-        } else if (source.rva == 0xbdffef) {
+            const auto target = resolve(native_return, source.bytes.data() + 1);
+            require(native_return == code.site + code.site_size && code.resume[0] == 0xe9
+                    && resolve(code.replay + code.replay_size, code.resume.data() + 1) == target,
+                    "native call did not retain its original return and callee");
+            continue;
+        }
+        require(code.resume[resume_prefix] == 0xc3 && native_return <= code.site + code.site_size,
+                "inline replay does not return through the original site padding");
+        if (source.rva == 0xbdffef) {
             require(code.resume[0] == source.bytes[0] && code.resume[1] == source.bytes[1]
                     && code.resume[6] == source.bytes[6]
                     && resolve(code.replay + 7, code.resume.data() + 2) == base + 0x7111428,
@@ -175,7 +178,7 @@ int main(int argc, char** argv)
 try {
     require(argc == 2, "usage: test-field-relay <audited instruction fixture>");
     verify(argv[1]);
-    std::cout << "Verified twelve relay plans, native call tails, RIP relocation and source refusals\n";
+    std::cout << "Verified twelve balanced relay plans, native call tails, RIP relocation and source refusals\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

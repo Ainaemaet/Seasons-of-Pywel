@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -25,6 +26,7 @@ static_assert(sizeof(GatewaySnapshot) == 0x2a0);
 
 extern "C" {
 GatewaySnapshot gateway_after{};
+std::array<std::uint64_t, 6> gateway_unwind_pcs{};
 std::array<std::array<std::uint8_t, 32>, 16> gateway_vectors{};
 std::uint64_t gateway_expected_rsp{}, gateway_expected_site{}, gateway_expected_return{}, gateway_expected_resume{};
 std::uint64_t gateway_native_rsp{}, gateway_native_return{}, gateway_expected_flags{};
@@ -38,6 +40,25 @@ namespace {
 GatewaySnapshot captured{};
 std::optional<pywel::CopiedFieldContext> copied{};
 unsigned callbacks = 0;
+unsigned unwind_passes = 0;
+bool backtrace_includes_native_return = false;
+
+bool unwinds_to_native_return(std::uint64_t pc, std::uint64_t rsp) noexcept
+{
+    DWORD64 image = 0;
+    const auto function = RtlLookupFunctionEntry(pc, &image, nullptr);
+    if (!function) {
+        return false;
+    }
+    CONTEXT unwind{};
+    unwind.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    unwind.Rip = pc;
+    unwind.Rsp = rsp;
+    PVOID handler_data = nullptr;
+    DWORD64 establisher = 0;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc, function, &unwind, &handler_data, &establisher, nullptr);
+    return unwind.Rip == gateway_expected_return && unwind.Rsp == gateway_expected_rsp;
+}
 
 void require(bool ok, const char* text)
 {
@@ -52,6 +73,17 @@ extern "C" void copy_gateway_snapshot(const GatewaySnapshot* snapshot) noexcept
 {
     ++callbacks;
     captured = *snapshot;
+    constexpr std::array<std::uint64_t, 6> stack_depths{8, 16, 0x2d0, 0x2d0, 16, 8};
+    for (std::size_t i = 0; i < stack_depths.size(); ++i) {
+        if (unwinds_to_native_return(gateway_unwind_pcs[i], snapshot->rsp - stack_depths[i])) {
+            unwind_passes |= 1u << i;
+        }
+    }
+    std::array<void*, 12> frames{};
+    const auto count = RtlCaptureStackBackTrace(0, static_cast<ULONG>(frames.size()), frames.data(), nullptr);
+    backtrace_includes_native_return = std::find(frames.begin(), frames.begin() + count,
+        reinterpret_cast<void*>(gateway_expected_return)) != frames.begin() + count;
+
     CONTEXT context{};
     context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT | CONTEXT_XSTATE;
     context.Rip = snapshot->rip;
@@ -77,6 +109,8 @@ void verify_gateway(void (*run)(), bool call_entry)
     gateway_after = {};
     copied.reset();
     callbacks = 0;
+    unwind_passes = 0;
+    backtrace_includes_native_return = false;
     gateway_replayed = 0;
     gateway_native_return = 0;
     run();
@@ -88,8 +122,10 @@ void verify_gateway(void (*run)(), bool call_entry)
             "gateway copied the wrong native RIP or pre-call RSP");
     const auto bias = call_entry ? std::uint64_t{8} : 0;
     require(gateway_native_rsp + bias == gateway_expected_rsp
-            && gateway_native_return == (call_entry ? gateway_expected_return : 0),
+            && gateway_native_return == gateway_expected_return,
             "gateway did not preserve the original call return or inline stack");
+    require(unwind_passes == 0x3f && backtrace_includes_native_return,
+            "Windows could not unwind a gateway instruction region to the native call frame");
     for (std::size_t i = 0; i < captured.gpr.size(); ++i) {
         require(captured.gpr[i] == 0x101 + i && gateway_after.gpr[i] == captured.gpr[i],
                 "gateway did not preserve a general register");
@@ -116,7 +152,7 @@ try {
     }
     verify_gateway(run_gateway_call, true);
     verify_gateway(run_gateway_inline, false);
-    std::cout << "Synthetic call and inline gateways preserved registers, flags, AVX and continuation.\n";
+    std::cout << "Synthetic call and balanced inline gateways preserved machine state and unwound to their native returns.\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

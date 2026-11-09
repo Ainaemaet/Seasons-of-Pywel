@@ -87,7 +87,7 @@ bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldR
 {
     const bool call = site.kind == ReplayKind::call;
     const auto replay_prefix = call ? std::size_t{0} : site.size;
-    const auto resume_size = replay_prefix + branch_size;
+    const auto resume_size = replay_prefix + (call ? branch_size : 1);
     if (placement.site_rva != site.rva || placement.replay_offset == 0
         || placement.replay_offset > placement.capacity
         || resume_size > placement.capacity - placement.replay_offset) {
@@ -97,10 +97,9 @@ bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldR
     code.replay = placement.gateway + placement.replay_offset;
     code.site_size = site.size;
     code.replay_size = static_cast<std::uint8_t>(resume_size);
-    code.context_stack_bias = call ? 8 : 0;
+    code.context_stack_bias = 8;
     std::fill_n(code.redirect.begin(), site.size, std::uint8_t{0x90});
-    if (!encode_branch(std::span(code.redirect).first<branch_size>(), call ? 0xe8 : 0xe9,
-                       code.site, placement.gateway)) {
+    if (!encode_branch(std::span(code.redirect).first<branch_size>(), 0xe8, code.site, placement.gateway)) {
         return false;
     }
 
@@ -110,9 +109,13 @@ bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldR
         && !put_relative(resume.subspan<2, 4>(), code.replay + site.size, image_base_pinned + site.target_rva)) {
         return false;
     }
-    const auto target = call ? image_base_pinned + site.target_rva : code.site + site.size;
-    return encode_branch(resume.subspan(replay_prefix).first<branch_size>(), 0xe9,
-                         code.replay + replay_prefix, target);
+    if (call) {
+        return encode_branch(resume.first<branch_size>(), 0xe9, code.replay, image_base_pinned + site.target_rva);
+    }
+    // The audited inline instructions do not use RSP. Replay with the added
+    // call return on the stack, then return through the site's NOP padding.
+    resume[replay_prefix] = 0xc3;
+    return true;
 }
 
 }  // namespace

@@ -350,41 +350,39 @@ and checks reach and capacity for each branch and replay. The result
 contains the original bytes, site redirection, and replay tail. It
 never installs them.
 
-The two native call sites remain calls to the relay. After its callback
-the relay tail jumps to the original callee, leaving the native return
-where the original call placed it. The plan records the eight-byte
-adjustment from relay-entry RSP to the original pre-call RSP. Ordinary
-sites replay their whole original spans and jump to the first untouched
-instruction. The owner-return comparison relocates its operand to the
-same native byte.
+All redirects use a near call and record the eight-byte adjustment
+from relay-entry RSP to the original site RSP. For the two original
+call sites, the relay tail jumps to the native callee and retains
+the native return address. Other sites replay their original spans
+with the temporary call return on the stack and then return through
+the site padding. None of the ten displaced inline spans use RSP.
+The owner-return comparison relocates its operand to the same byte.
 
 The CPU fixture decodes the emitted relative instructions and checks
 their destinations, stack adjustment, original bytes and padding. It
 mutates each source byte independently and covers short reads, overlap,
-arithmetic overflow and reach failures. It does not execute a gateway.
-The state-saving body, unwind metadata and callback teardown still
-require a synthetic execution fixture before native attachment.
+arithmetic overflow and reach failures. It checks the generated plan
+as data.
 
 ## Standalone Windows gateway execution
 
-The independently authored MASM fixture runs a call entry and an inline
-jump entry in a standalone executable. It invokes the Windows context
-producer from a deliberately clobbering observer and then resumes the
-synthetic instruction path. The fixture verifies all general registers,
-RSP, RFLAGS, MXCSR and both lanes of all sixteen YMM registers. It also
-checks the copied original RIP and pre-call RSP, the native return
-address on the call path and the continuation on the inline path.
+The independently authored MASM fixture uses a real call return for
+both synthetic entries. The native call shape tail-jumps to its
+synthetic callee. The inline shape returns through three padding
+bytes after replay. A deliberately clobbering observer copies the
+original RIP and RSP through the Windows context producer. After
+replay the fixture verifies general registers, RFLAGS, MXCSR and both
+lanes of all sixteen YMM registers.
 
-This verifies normal execution for the AVX state exercised. The fixture
-uses static executable code and supplies no in-game observer. It does
-not establish preservation of other extended processor state or a safe
-unwind through the gateway.
+The gateway saves flags before allocating its main frame. The flags
+slot has a separate unwind range after that frame is released. The
+replay has its own zero-allocation range. Windows virtual unwind
+returns to the original call site from six sampled positions for
+each shape, covering entry, the flags push, the frame body and
+release, flags restoration and replay. A live stack walk in the
+standalone callback also includes the original return address.
 
-The inline jump enters with an already-established native stack and no
-gateway return address. A balanced inline call and return is the next
-transport to test. The audited displaced inline instructions do not
-use RSP. A call gateway could replay them with its temporary return on
-the stack, then return through padding to the untouched instruction.
-The two sites that are native calls still need their original return
-address and a tail jump to the native callee. The Windows unwind and
-callback lifetime must be verified before attachment.
+The test uses static MASM metadata and synthetic instructions. Native
+relay placement, dynamic unwind registration, installation and
+callback lifetime still need qualification. The AVX fixture does
+not establish preservation of other extended state.

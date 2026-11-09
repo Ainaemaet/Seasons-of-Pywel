@@ -23,11 +23,11 @@ struct FieldRelayCode {
     std::uint64_t replay = 0;
     std::uint8_t site_size = 0;
     std::uint8_t replay_size = 0;
-    // Add to the gateway-entry RSP when copying the original call context.
+    // Add to gateway-entry RSP to recover the original site stack.
     std::uint8_t context_stack_bias = 0;
     std::array<std::uint8_t, 9> original{};
     std::array<std::uint8_t, 9> redirect{};
-    std::array<std::uint8_t, 14> resume{};
+    std::array<std::uint8_t, 10> resume{};
 };
 
 // Plans bytes only. Placements use the audited site order. No image or

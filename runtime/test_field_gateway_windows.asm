@@ -1,6 +1,7 @@
 OPTION CASEMAP:NONE
 
 EXTERN gateway_after:BYTE
+EXTERN gateway_unwind_pcs:QWORD
 EXTERN gateway_vectors:BYTE
 EXTERN gateway_expected_rsp:QWORD
 EXTERN gateway_expected_site:QWORD
@@ -119,33 +120,60 @@ fixture_observer PROC FRAME
     ret
 fixture_observer ENDP
 
-; Synthetic gateways exercise normal control flow only. The inline entry
-; has no caller return of its own and does not qualify a native unwind.
-gateway MACRO name, site, resume, frame_size, stack_bias
-name PROC
-    lea rsp, [rsp-frame_size]
+; Both synthetic entries use a real return slot. The flags slot lives
+; across the frame body and has its own unwind range after the frame is freed.
+gateway MACRO name, site, flags_tail, resume
+    LOCAL pushed, body, release_frame
+name PROC FRAME
+    pushfq
+    .allocstack 8
+pushed:
+    sub rsp, 2C0h
+    .allocstack 2C0h
+    .endprolog
+body:
     save_gprs rsp, 20h
     lea rax, site
     mov qword ptr [rsp+20h], rax
-    lea rax, [rsp+frame_size+stack_bias]
+    lea rax, [rsp+2D0h]
     mov qword ptr [rsp+28h], rax
-    pushfq
-    pop rax
+    mov rax, qword ptr [rsp+2C0h]
     mov qword ptr [rsp+30h], rax
     stmxcsr dword ptr [rsp+0B0h]
     mov qword ptr [rsp+0B4h], 0
     mov dword ptr [rsp+0BCh], 0
     save_ymm rsp, 20h
+
+    lea rax, name
+    mov qword ptr [gateway_unwind_pcs], rax
+    lea rax, pushed
+    mov qword ptr [gateway_unwind_pcs+08h], rax
+    lea rax, body
+    mov qword ptr [gateway_unwind_pcs+10h], rax
+    lea rax, release_frame
+    mov qword ptr [gateway_unwind_pcs+18h], rax
+    lea rax, flags_tail
+    mov qword ptr [gateway_unwind_pcs+20h], rax
+    lea rax, resume
+    mov qword ptr [gateway_unwind_pcs+28h], rax
+
     lea rcx, [rsp+20h]
     call fixture_observer
     load_ymm rsp, 20h
     ldmxcsr dword ptr [rsp+0B0h]
-    push qword ptr [rsp+30h]
-    popfq
     load_gprs rsp, 20h
-    lea rsp, [rsp+frame_size]
-    jmp resume
+release_frame:
+    add rsp, 2C0h
 name ENDP
+
+flags_tail PROC FRAME
+    ; The prior range left one eight-byte slot on this stack.
+    .allocstack 8
+    .endprolog
+    popfq
+flags_tail ENDP
+
+; The replay label must immediately follow the flags range.
 ENDM
 
 seed_fixture MACRO site, resume, return_site
@@ -207,7 +235,6 @@ record_resume MACRO resume, stack_bias
     mov qword ptr [gateway_after], rax
     stmxcsr dword ptr [gateway_after+90h]
     save_ymm gateway_after, 0
-    mov gateway_replayed, 1
     mov rax, qword ptr [gateway_after+18h]
 ENDM
 
@@ -287,6 +314,7 @@ call_return::
 run_gateway_call ENDP
 
 call_resume PROC
+    mov gateway_replayed, 1
     record_resume call_resume, 8
     mov rax, qword ptr [rsp]
     mov gateway_native_return, rax
@@ -296,17 +324,33 @@ call_resume ENDP
 
 run_gateway_inline PROC FRAME
     save_fixture_caller
-    seed_fixture inline_site, inline_resume, inline_return
+    seed_fixture inline_site, inline_continue, inline_return
 inline_site::
-    jmp inline_gateway
-inline_resume::
-    record_resume inline_resume, 0
-    jmp inline_return
+    call inline_gateway
 inline_return::
+    nop
+    nop
+    nop
+inline_continue::
+    record_resume inline_continue, 0
     restore_fixture_caller
 run_gateway_inline ENDP
 
-gateway call_gateway, call_site, call_resume, 2C8h, 8
-gateway inline_gateway, inline_site, inline_resume, 2C0h, 0
+gateway call_gateway, call_site, call_flags, call_tail
+call_tail PROC FRAME
+    .endprolog
+    jmp call_resume
+call_tail ENDP
+
+gateway inline_gateway, inline_site, inline_flags, inline_replay
+inline_replay PROC FRAME
+    .endprolog
+    mov qword ptr [gateway_after+18h], rax
+    mov rax, qword ptr [rsp]
+    mov gateway_native_return, rax
+    mov rax, qword ptr [gateway_after+18h]
+    mov gateway_replayed, 1
+    ret
+inline_replay ENDP
 
 END
