@@ -310,6 +310,7 @@ SeasonFieldStream::SeasonFieldStream(SeasonSession& session, std::uint64_t image
 
 void SeasonFieldStream::retire() noexcept
 {
+    transition_.reset();
     update_.reset();
     session_.observe_current_field(std::nullopt);
 }
@@ -334,48 +335,117 @@ void SeasonFieldStream::gap(FieldEventOrder order) noexcept
     }
 }
 
-std::optional<RoutedClientFieldSelection> SeasonFieldStream::write(
-    FieldEventOrder order, const NativeFieldSite& site, const std::optional<ClientFieldFrame>& before,
-    const std::optional<ClientFieldFrame>& after) noexcept
+bool SeasonFieldStream::begin_transition(
+    FieldEventOrder order, const NativeClientFrameCall& call, std::uint64_t stack,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order)) {
+        return false;
+    }
+    if (transition_ || update_ || call.call_rva != native_field_transition_call || stack == 0) {
+        retire();
+        return false;
+    }
+    const auto frame = ClientFieldFrame::copy_from_call(image_base_, call, read, context);
+    session_.observe_current_field(frame);
+    if (!frame) {
+        return false;
+    }
+    transition_ = Transition{call, stack, *frame, std::nullopt};
+    return true;
+}
+
+bool SeasonFieldStream::begin_store(FieldEventOrder order, const NativeFieldStoreRegisters& store,
+                                    NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order)) {
+        return false;
+    }
+    if (!transition_ || transition_->returned || transition_->store) {
+        retire();
+        return false;
+    }
+    const auto observation = TransitionStoreObservation::capture(
+        image_base_, transition_->call, transition_->stack, store, read, context);
+    if (!observation || observation->before().route_ != transition_->frame.route_) {
+        retire();
+        return false;
+    }
+    transition_->store = observation;
+    return true;
+}
+
+std::optional<RoutedClientFieldSelection> SeasonFieldStream::finish_store(
+    FieldEventOrder order, std::uint32_t next_rva, std::uint64_t stack, NativeRangeReader read, void* context) noexcept
 {
     if (!accept(order)) {
         return std::nullopt;
     }
-    if (update_ || !after) {
+    if (!transition_ || !transition_->store) {
         retire();
         return std::nullopt;
     }
-
+    const auto store = std::exchange(transition_->store, std::nullopt);
+    const auto after = store->finish(next_rva, stack, read, context);
+    if (!after) {
+        retire();
+        return std::nullopt;
+    }
+    const auto& site = store->site();
     const auto selected = session_.selected_;
-    switch (site.write_rva) {
-    case native_field_selection_store:
+    if (site.write_rva == native_field_selection_store) {
         if (const auto next = session_.select_field(*after, site)) {
             return next;
         }
-        break;
-    case native_field_clear_store:
+    } else if (site.write_rva == native_field_clear_store) {
         if (selected) {
             session_.clear_field(*after, site, *selected);
+            session_.observe_current_field(after);
         }
-        break;
-    case native_field_completion_store:
-        if (selected && before) {
-            const auto previous = before->phase(*selected);
-            if (previous && session_.complete_field(*after, site, *selected, previous->phase)) {
-                return selected;
-            }
+        return std::nullopt;
+    } else if (selected) {
+        const auto previous = store->before().phase(*selected);
+        if (previous && session_.complete_field(*after, site, *selected, previous->phase)) {
+            return selected;
         }
-        break;
-    case native_field_alternate_store:
-        if (selected) {
-            session_.complete_field(*after, site, *selected, 0);
-        }
-        break;
     }
-    // Clear and alternate completion both retire the selection. For malformed
-    // write observations, the stream can no longer certify that it is current.
     retire();
     return std::nullopt;
+}
+
+bool SeasonFieldStream::finish_transition(
+    FieldEventOrder order, std::uint32_t return_rva, std::uint64_t stack, NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order)) {
+        return false;
+    }
+    if (!transition_ || transition_->returned || transition_->store
+        || return_rva != native_field_transition_return || stack != transition_->stack) {
+        retire();
+        return false;
+    }
+    const auto frame = ClientFieldFrame::copy_from_call(image_base_, transition_->call, read, context);
+    if (!frame || frame->route_ != transition_->frame.route_) {
+        retire();
+        return false;
+    }
+    session_.observe_current_field(frame);
+    transition_->frame = *frame;
+    transition_->returned = true;
+    return true;
+}
+
+void SeasonFieldStream::alternate_store(FieldEventOrder order, const NativeFieldStoreRegisters& store,
+                                        NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order)) {
+        return;
+    }
+    const auto site = copy_alternate_field_store(image_base_, store, read, context);
+    if (!site || transition_ || update_
+        || (session_.selected_ && site->receiver == session_.selected_->route.controller)) {
+        retire();
+    }
 }
 
 bool SeasonFieldStream::begin_update(FieldEventOrder order, const NativeClientFrameCall& call,
@@ -384,14 +454,20 @@ bool SeasonFieldStream::begin_update(FieldEventOrder order, const NativeClientFr
     if (!accept(order)) {
         return false;
     }
-    if (update_ || call.call_rva != native_field_owner_update_call || stack == 0) {
+    if (update_ || !transition_ || !transition_->returned || call.call_rva != native_field_owner_update_call
+        || stack != transition_->stack || call.frame_context != transition_->call.frame_context) {
         retire();
         return false;
     }
+    const auto transition = std::exchange(transition_, std::nullopt);
     const auto before = ClientFieldFrame::copy_from_call(image_base_, call, read, context);
+    if (!before || !(*before == transition->frame)) {
+        retire();
+        return false;
+    }
     session_.observe_current_field(before);
     const auto selected = session_.selected_;
-    if (!before || !selected || !session_.fields_.is_current(selected->selection.identity)) {
+    if (!selected || !session_.fields_.is_current(selected->selection.identity)) {
         return false;
     }
     update_ = Update{call, stack, *before, *selected, std::nullopt};

@@ -204,11 +204,17 @@ public:
     SeasonFieldStream(const SeasonFieldStream&) = delete;
     SeasonFieldStream& operator=(const SeasonFieldStream&) = delete;
 
-    // The provider supplies copies scoped to the current frame route. Ordinary
-    // completion requires the snapshot before the store as well as after it.
-    std::optional<RoutedClientFieldSelection> write(
-        FieldEventOrder order, const NativeFieldSite& site, const std::optional<ClientFieldFrame>& before,
-        const std::optional<ClientFieldFrame>& after) noexcept;
+    bool begin_transition(FieldEventOrder order, const NativeClientFrameCall& call, std::uint64_t stack,
+                          NativeRangeReader read, void* context) noexcept;
+    bool begin_store(FieldEventOrder order, const NativeFieldStoreRegisters& store,
+                     NativeRangeReader read, void* context) noexcept;
+    std::optional<RoutedClientFieldSelection> finish_store(
+        FieldEventOrder order, std::uint32_t next_rva, std::uint64_t stack,
+        NativeRangeReader read, void* context) noexcept;
+    bool finish_transition(FieldEventOrder order, std::uint32_t return_rva, std::uint64_t stack,
+                           NativeRangeReader read, void* context) noexcept;
+    void alternate_store(FieldEventOrder order, const NativeFieldStoreRegisters& store,
+                         NativeRangeReader read, void* context) noexcept;
     void gap(FieldEventOrder order) noexcept;
     bool begin_update(FieldEventOrder order, const NativeClientFrameCall& call, std::uint64_t stack,
                       NativeRangeReader read, void* context) noexcept;
@@ -220,6 +226,13 @@ public:
                                                    std::uint64_t stack, NativeRangeReader read, void* context) noexcept;
 
 private:
+    struct Transition {
+        NativeClientFrameCall call;
+        std::uint64_t stack;
+        ClientFieldFrame frame;
+        std::optional<TransitionStoreObservation> store;
+        bool returned = false;
+    };
     struct Update {
         NativeClientFrameCall call;
         std::uint64_t stack;
@@ -235,6 +248,7 @@ private:
     const std::uint64_t image_base_;
     const std::uint64_t frame_thread_;
     std::uint64_t last_event_ = 0;
+    std::optional<Transition> transition_;
     std::optional<Update> update_;
 };
 

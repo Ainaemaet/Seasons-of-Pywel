@@ -15,6 +15,8 @@ inline constexpr std::uint32_t native_field_selection_store = 0xaaae2f;
 inline constexpr std::uint32_t native_field_clear_store = 0x98308df;
 inline constexpr std::uint32_t native_field_completion_store = 0x8565ed;
 inline constexpr std::uint32_t native_field_alternate_store = 0x859754;
+inline constexpr std::uint32_t native_field_transition_call = 0xbdffbd;
+inline constexpr std::uint32_t native_field_transition_return = 0xbdffc2;
 inline constexpr std::uint32_t native_field_owner_update_call = 0xbdffea;
 inline constexpr std::uint32_t native_field_owner_update_return = 0xbdffef;
 
@@ -180,6 +182,7 @@ public:
 
 private:
     friend class TransitionStoreObservation;
+    friend class SeasonFieldStream;
     bool operator==(const ClientFieldFrame&) const = default;
 
     ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,

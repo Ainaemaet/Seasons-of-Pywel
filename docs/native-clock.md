@@ -245,3 +245,26 @@ path can invalidate work only. It does not have the verified
 ordinary frame parent. The code does not infer its running thread.
 A provider must report potentially relevant unscoped writes as a
 gap on the frame thread before admitting more work.
+
+## Paired transition and update stream
+
+The stream opens the transition at 0xbdffbd, takes qualified pre-store
+and continuation samples inside that call, and matches the return at
+0xbdffc2 on the same outer stack. It uses the store adapter directly.
+A missing continuation or changed route discards the selection and any
+pending work. Clear retires the field while letting the transition close.
+A known alternate write on the selected controller retires the field.
+Unscoped or intervening alternate writes invalidate the open frame.
+
+The owner-update call at 0xbdffea must follow the returned transition
+with the same frame context, outer stack, route, phase and index state.
+The next transition cannot start while either half is still pending.
+A transition that fails admission cannot qualify the clock. After an
+ordinary completion, the owned registered day can reach the planner
+through the matching owner update and return.
+
+The CPU replay drives both calls, the exact store contexts and the
+registered clock through the same stream. An attached provider still
+must qualify the loaded code, establish the frame thread and report
+relevant writes it cannot capture in order. Neither the passive ASI
+nor the private startup trial attaches this stream.

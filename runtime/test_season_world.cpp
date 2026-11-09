@@ -1364,11 +1364,13 @@ struct SessionFieldFixture {
     NativeFieldSite clock{0x22a9bf2, 0xb4091d, copy.field.address};
     NativeClientFrameCall call{native_field_owner_update_call, 0x100000, copy.frame_owner.address};
     std::array<std::uint8_t, 0x30> frame_context{};
-    std::array<std::uint8_t, 0x1e0> stack{};
+    std::array<std::uint8_t, 0xbd0> stack{};
     std::array<std::uint8_t, 0x6b> entry{};
     static constexpr std::uint64_t getter_stack = 0x160000;
     static constexpr std::uint64_t caller_stack = getter_stack + 0x1e0;
     static constexpr std::uint64_t entry_address = 0x170000;
+    static constexpr std::uint64_t select_stack = caller_stack - 0xbd0;
+    static constexpr std::size_t getter_offset = getter_stack - select_stack;
 
     SessionFieldFixture()
     {
@@ -1381,12 +1383,17 @@ struct SessionFieldFixture {
         put(wrapper, 0, copy.field.address);
         put(field, 0, copy.image_base + 0x594db40);
         put(frame_context, 0x28, copy.frame_owner.address);
-        put(stack, 0x60, copy.time_producer.address);
-        put(stack, 0x68, copy.image_base + clock.return_rva);
-        put(stack, 0x70, std::uint16_t{4});
-        put(stack, 0xe8, copy.image_base + 0xa2f4ad);
-        put(stack, 0x100, copy.frame_owner.address);
-        put(stack, 0x1d8, copy.image_base + native_field_owner_update_return);
+        put(stack, getter_offset + 0x60, copy.time_producer.address);
+        put(stack, getter_offset + 0x68, copy.image_base + clock.return_rva);
+        put(stack, getter_offset + 0x70, std::uint16_t{4});
+        put(stack, getter_offset + 0xe8, copy.image_base + 0xa2f4ad);
+        put(stack, getter_offset + 0x100, copy.frame_owner.address);
+        put(stack, 0x900, copy.controller.address);
+        put(stack, 0x908, copy.image_base + select.return_rva);
+        put(stack, 0x920, std::uint16_t{4});
+        put(stack, 0x9b0, copy.controller.address);
+        put(stack, 0x9d8, copy.image_base + 0x8560fe);
+        put(stack, 0xba0, call.frame_context);
         entry[0x6a] = 1;
     }
 
@@ -1395,7 +1402,7 @@ struct SessionFieldFixture {
         auto& f = *static_cast<SessionFieldFixture*>(context);
         for (const auto& range : {f.copy.frame_owner, f.copy.controller, f.copy.time_producer, f.copy.wrapper,
                                   f.copy.field, CopiedNativeBytes{f.call.frame_context, f.frame_context},
-                                  CopiedNativeBytes{getter_stack, f.stack}, CopiedNativeBytes{entry_address, f.entry}}) {
+                                  CopiedNativeBytes{select_stack, f.stack}, CopiedNativeBytes{entry_address, f.entry}}) {
             if (address < range.address) {
                 continue;
             }
@@ -1428,38 +1435,70 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
     SessionFieldFixture native;
     std::uint64_t ordinal = 0;
     const auto next = [&] { return FieldEventOrder{thread, ++ordinal}; };
-    const auto begin = [&] {
+    const NativeClientFrameCall transition{
+        native_field_transition_call, native.call.frame_context, native.copy.controller.address};
+    const auto open = [&] {
+        put(native.stack, 0xbc8, native.copy.image_base + native_field_transition_return);
+        return stream.begin_transition(next(), transition, native.caller_stack, native.read, &native);
+    };
+    const auto close = [&](std::uint32_t site = native_field_transition_return) {
+        return stream.finish_transition(next(), site, native.caller_stack, native.read, &native);
+    };
+    const auto update = [&] {
+        put(native.stack, 0xbc8, native.copy.image_base + native_field_owner_update_return);
         return stream.begin_update(next(), native.call, native.caller_stack, native.read, &native);
     };
+    const auto begin = [&] { return open() && close() && update(); };
     const auto finish = [&](std::uint32_t site = native_field_owner_update_return) {
         return stream.finish_update(next(), site, native.caller_stack, native.read, &native);
     };
+    const NativeFieldStoreRegisters select_regs{native.select.write_rva, native.select_stack,
+        0, native.select_stack + 0x100, 4, 0, native.copy.field.address};
+    const NativeFieldStoreRegisters complete_regs{native.complete.write_rva, native.caller_stack - 0x1f0,
+        0, 0, 0, native.copy.controller.address, 0};
+    const auto store = [&](const NativeFieldStoreRegisters& registers) {
+        return stream.begin_store(next(), registers, native.read, &native);
+    };
+    const auto stored = [&](const NativeFieldStoreRegisters& registers, std::uint32_t bytes) {
+        return stream.finish_store(next(), registers.write_rva + bytes, registers.stack, native.read, &native);
+    };
     const auto select = [&] {
-        return stream.write(next(), native.select, {}, native.snapshot(4, 9));
+        put(native.stack, 0x920, std::uint16_t{4});
+        put(native.stack, 0x9d8, native.copy.image_base + 0x8560fe);
+        native.snapshot(0xffff, 9);
+        require(open() && store(select_regs), "ordered stream refused the native select store");
+        native.snapshot(4, 9);
+        const auto selection = stored(select_regs, 8);
+        require(selection && close() && !update(), "selection reached the planner before ordinary completion");
+        return selection;
     };
     const auto complete = [&] {
-        const auto previous = native.snapshot(4, 0x17);
-        return stream.write(next(), native.complete, previous, native.snapshot(4, 0x18));
+        native.snapshot(4, 0x17);
+        require(open() && store(complete_regs), "ordered stream refused the native terminal store");
+        native.snapshot(4, 0x18);
+        const auto selection = stored(complete_regs, 8);
+        if (selection) {
+            require(close(), "ordinary completion could not return through the outer frame");
+        }
+        return selection;
     };
     NativeRegisteredClockStore clock{native.clock.write_rva, native.getter_stack, native.getter_stack + 0xe0,
         native.entry_address, native.clock.receiver, native.getter_stack + 0xa0, {}};
     clock.record[0] = 64;
     put(native.entry, 0x48, clock.record);
-    const auto capture = [&](const NativeRegisteredClockStore& store) {
-        return stream.registered_clock(next(), store, native.read, &native);
+    const auto capture = [&](const NativeRegisteredClockStore& current) {
+        return stream.registered_clock(next(), current, native.read, &native);
     };
 
     const auto first = select();
     require(first && !begin() && !finish(), "an open selection reached planning before ordinary completion");
     require(complete() == first, "ordered ordinary completion did not admit the field");
-    const auto cleared = native.snapshot(0xffff, 8, 4);
-    require(!stream.write({thread + 1, ordinal + 1}, native.clear, {}, cleared)
-            && !stream.write({thread, ordinal}, native.clear, {}, cleared),
+    require(!stream.begin_store({thread + 1, ordinal + 1}, select_regs, native.read, &native)
+            && !stream.begin_store({thread, ordinal}, select_regs, native.read, &native),
             "foreign thread or duplicate write was admitted");
-    native.snapshot(4, 0x18);
     auto foreign_clock = clock;
     foreign_clock.producer_frame -= 8;
-    require(begin() && !capture(foreign_clock) && capture(clock),
+    require(update() && !capture(foreign_clock) && capture(clock),
             "registered clock was not tied to the open owner update stack");
     native.entry[0x48] = 124;
     const auto winter = finish();
@@ -1476,22 +1515,24 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
             "a skipped event left old work eligible");
     require(!complete() && !begin() && !finish(), "completion alone revived a generation after a gap");
     const auto second = select();
-    require(second && second != first && complete() == second && begin(),
+    require(second && second != first && complete() == second && update(),
             "reused field could not recover after new selection and ordinary completion");
     require(!capture(clock), "a changed registry payload supplied the clock");
     const auto no_day = finish();
     require(no_day && !no_day->clock && !session.plan(*no_day, {}, original, area),
             "a failed registered observation reused the prior frame's day");
 
-    const NativeFieldSite alternate{native_field_alternate_store, 0, native.complete.receiver};
-    require(!stream.write(next(), alternate, {}, native.snapshot(4, 0x18)) && !begin() && !finish(),
-            "alternate completion left the prior generation eligible");
+    const NativeFieldStoreRegisters alternate{native_field_alternate_store, native.select_stack, 0, 0,
+                                                native.copy.controller.address, 0, 0};
+    put(native.stack, 0x58, native.copy.image_base + 0x965263e);
+    stream.alternate_store(next(), alternate, native.read, &native);
+    require(!begin() && !finish(), "alternate completion left the prior generation eligible");
     const auto third = select();
-    require(third && complete() == third && begin() && !finish(native_field_owner_update_call)
+    require(third && complete() == third && update() && !finish(native_field_owner_update_call)
             && !begin() && !finish(), "wrong return site failed to retire the open field");
 
     const auto fourth = select();
-    require(fourth && complete() == fourth && begin(), "failed to establish the route for the loss replay");
+    require(fourth && complete() == fourth && update(), "failed to establish the route for the loss replay");
     put(native.frame_context, 0x28, std::uint64_t{0});
     require(!finish(), "a lost current owner still produced an ordered frame");
     put(native.frame_context, 0x28, native.copy.frame_owner.address);
@@ -1499,21 +1540,49 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
 
     const auto fifth = select();
     put(native.entry, 0x48, clock.record);
-    require(fifth && complete() == fifth && begin() && capture(clock) && !capture(clock) && !finish(),
+    require(fifth && complete() == fifth && update() && capture(clock) && !capture(clock) && !finish(),
             "multiple registered stores within one owner update yielded a frame");
     const auto sixth = select();
-    require(sixth && complete() == sixth && begin(), "explicit-gap test did not establish a fresh field");
+    require(sixth && complete() == sixth && update(), "explicit-gap test did not establish a fresh field");
     stream.gap(next());
     require(!finish() && !begin(), "explicit capture loss left a field or clock eligible");
 
     const auto seventh = select();
-    require(seventh && complete() == seventh
-            && !stream.write(next(), native.clear, {}, native.snapshot(0xffff, 8, 4)) && !begin() && !finish(),
+    require(seventh && complete() == seventh && update() && finish(), "clear test did not establish a field");
+    constexpr auto clear_offset = 0xbd0 - 0x320;
+    const NativeFieldStoreRegisters clear_regs{native.clear.write_rva, native.select_stack + clear_offset,
+                                                 4, native.copy.field.address, 0, 0, 0};
+    put(native.stack, clear_offset + 0x70, native.copy.controller.address);
+    put(native.stack, clear_offset + 0x88, native.copy.image_base + native.clear.return_rva);
+    put(native.stack, clear_offset + 0xf8, native.copy.controller.address);
+    put(native.stack, clear_offset + 0x128, native.copy.image_base + 0x85606e);
+    native.snapshot(4, 0x18, 4);
+    require(open() && store(clear_regs), "clear store refused the copied old index");
+    native.snapshot(0xffff, 0x18, 4);
+    require(!stored(clear_regs, 9) && close() && !update() && !begin() && !finish(),
             "a current clear left its field eligible");
+
     const auto eighth = select();
-    const auto wrong_phase = native.snapshot(4, 0x16);
-    require(eighth && !stream.write(next(), native.complete, wrong_phase, native.snapshot(4, 0x18))
-            && !begin() && !finish(), "terminal value alone replaced the ordinary edge");
+    native.snapshot(4, 0x16);
+    require(eighth && open() && !store(complete_regs) && !close() && !update(),
+            "terminal site alone replaced the ordinary edge");
+    require(!store(select_regs), "a store without a parent transition was admitted");
+    require(open() && !close(native_field_owner_update_return) && !update(),
+            "wrong transition return left its update eligible");
+
+    const auto ninth = select();
+    require(ninth && complete() == ninth, "owner-update boundary test did not qualify the field");
+    require(!stream.begin_update(next(), native.call, native.caller_stack + 8, native.read, &native)
+            && !begin() && !finish(), "a mismatched owner-update stack reused the previous transition");
+
+    const auto tenth = select();
+    require(tenth && complete() == tenth, "state boundary test did not qualify the field");
+    native.snapshot(4, 0x18, 3);
+    require(!update() && !begin() && !finish(), "changed post-transition state reused the previous route");
+
+    native.snapshot(0xffff, 9);
+    require(open() && store(select_regs) && !close() && !stored(select_regs, 8) && !update(),
+            "a missing store continuation allowed the frame to finish");
 }
 
 void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const ReplaySettings& profiles)
