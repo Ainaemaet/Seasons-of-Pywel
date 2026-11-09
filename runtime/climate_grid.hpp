@@ -763,7 +763,6 @@ private:
 
     bool queues_drained(NativeRangeReader read, void* context) const;
     bool observe_prior_queue_work(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
-    bool valid_queue_signal(const NativeClimateRegisters& registers, NativeRangeReader read, void* context) const;
 
     bool observe_resource_allocation(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
     bool observe_competing_copy(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
@@ -799,6 +798,9 @@ private:
         QueueOperation operation = QueueOperation::idle;
         bool sampled = false;
     };
+    bool valid_queue_signal(const ObservedQueue& queue, const NativeClimateRegisters& registers,
+                            NativeRangeReader read, void* context) const;
+
     std::array<ObservedQueue, 16> queues_{};
     std::size_t queue_count_ = 0;
 

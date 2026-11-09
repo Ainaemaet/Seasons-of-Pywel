@@ -533,6 +533,16 @@ clear, destruction, initialization, swap at 0x3b80bc0, or tracked
 fence retirement invalidates the inventory. A different queue cannot signal a tracked
 primary fence through the qualified wrapper.
 
+The retained upload must signal a value strictly above the last completed
+sample and every previously observed Signal to its own primary fence.
+A completed alias can drain the native queue, but it does not supply the
+upload fence's starting value. Between worker entry and upload Signal,
+the producer counts an intervening request at call entry because the
+native call can already be in flight. This prevents an old value from
+certifying completion of the new copy. The regression fixture reproduces
+the previous false admission, then checks lower, equal and higher
+intervening values.
+
 This observes drain of work queued through the recorded Signal. Reset
 does not discharge previously submitted commands. The source still
 needs complete inventory and callback coverage and proof that each

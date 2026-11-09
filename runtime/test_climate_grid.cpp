@@ -1587,6 +1587,48 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     require(!seal(producer, through) && !producer.unrelated(source_ordinal(through + 1)),
             "closed producer accepted a second seal or later event");
 
+    auto previously_completed = prior_observations;
+    previously_completed[4].r8 = previously_completed[5].rbx = previously_completed[7].rax = submit.signal_value;
+    ClimateObservationProducer reused_fence_value(name.image_base);
+    require(begin_prior_queue_window(reused_fence_value, true, inventory)
+            && feed_prior_work(reused_fence_value, previously_completed)
+            && send(reused_fence_value, request.ordinal, request_registers) && allocate_resource(reused_fence_value),
+            "previously completed fence fixture could not start");
+    for (const auto& event : shifted) {
+        const bool accepted = feed_registers(reused_fence_value, event);
+        if (ordinal_of(event) == signal_call.ordinal) {
+            require(!accepted, "upload reused a fence value already completed before its Execute");
+            break;
+        }
+        require(accepted, "previously completed fence fixture failed before Signal");
+    }
+    require(!seal(reused_fence_value, signal_call.ordinal), "reused fence value certified the upload");
+
+    for (const auto other_value : {submit.signal_value - 1, submit.signal_value, submit.signal_value + 1}) {
+        ClimateObservationProducer intervening_signal(name.image_base);
+        require(start_producer(intervening_signal), "intervening Signal fixture could not start");
+        auto other_call = prior_observations[4];
+        auto other_return = prior_observations[5];
+        other_call.r8 = other_return.rbx = other_value;
+        for (const auto& event : shifted) {
+            const auto ordinal = ordinal_of(event);
+            if (ordinal == signal_call.ordinal) {
+                require(send(intervening_signal, ordinal, other_call)
+                        && send(intervening_signal, ordinal + 1, other_return),
+                        "valid primary Signal from another worker was not recorded");
+            }
+            const auto offset = ordinal >= signal_call.ordinal ? 2 : 0;
+            const bool accepted = feed_registers(intervening_signal, event, offset);
+            if (ordinal == signal_call.ordinal && other_value >= submit.signal_value) {
+                require(!accepted, "upload Signal did not advance past a competing primary Signal");
+                break;
+            }
+            require(accepted, "a lower or absent competing Signal blocked an ordered upload");
+        }
+        require(seal(intervening_signal, through + 2).has_value() == (other_value < submit.signal_value),
+                "intervening Signal produced the wrong publication result");
+    }
+
     ClimateObservationProducer extended_creation(name.image_base);
     upload_return_bytes[0x88] = 28;
     upload_return_bytes[0x98] = 0x20;

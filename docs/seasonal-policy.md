@@ -481,3 +481,12 @@ and reads the emitted key from body +0xb0. The matcher checks
 the published query owner, its world body manager and the appended
 key against the active membership row. A query may instead pass
 through a checking wrapper, which has a separate receiver path.
+
+The generic query conversion at 0x3cfa980 copies the hit value at
+record +0x60 into result +0x40 and copies the adjacent fields
+individually. It passes that same value to 0x3d0c940, which checks
+it through the physics proxy and uses the body-physics lookup at
+0x3514e00. When the guarded object lookup reaches its store, it
+writes the resolved pointer at result +0x50. These fields are
+evidence for generic hit identity. The current player movement
+caller and its consumption of the result remain unverified.

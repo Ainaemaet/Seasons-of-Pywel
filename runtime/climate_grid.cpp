@@ -2320,21 +2320,19 @@ bool ClimateObservationProducer::queues_drained(NativeRangeReader read, void* co
 }
 
 bool ClimateObservationProducer::valid_queue_signal(
-    const NativeClimateRegisters& r, NativeRangeReader read, void* context) const
+    const ObservedQueue& queue, const NativeClimateRegisters& r, NativeRangeReader read, void* context) const
 {
     const ClimateRangeCopy copy{read, context};
-    const auto queues = std::span(queues_).first(queue_count_);
-    const auto queue = std::ranges::find(queues, r.rdi, &ObservedQueue::engine);
-    if (queue == queues.end() || queue->native != r.rcx
-        || !same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)
+    if (queue.native != r.rcx
+        || !same_queue_identity(copy, image_base_, queue.engine, queue.native, queue.timeline, queue.fence)
         || !matches_com_call(copy, r.rcx, 0x70, r.r9)
         || r.rdx == 0 || copy_pointer(copy, r.rsi, 0) != image_base_ + fence_table
         || copy_pointer(copy, r.rsi, 0x38) != r.rdx) {
         return false;
     }
-    return std::ranges::none_of(queues, [&](const ObservedQueue& owner) {
+    return std::ranges::none_of(std::span(queues_).first(queue_count_), [&](const ObservedQueue& owner) {
         return (owner.timeline == r.rsi || owner.fence == r.rdx)
-            && (owner.engine != queue->engine || owner.timeline != r.rsi || owner.fence != r.rdx);
+            && (owner.engine != queue.engine || owner.timeline != r.rsi || owner.fence != r.rdx);
     });
 }
 
@@ -2356,7 +2354,7 @@ bool ClimateObservationProducer::observe_prior_queue_work(
         return false;
     }
 
-    if (r.rva == signal_call_rva && !valid_queue_signal(r, read, context)) {
+    if (r.rva == signal_call_rva && !valid_queue_signal(*queue, r, read, context)) {
         return false;
     }
     if (!polling && !executing && r.rsi != queue->timeline) {
@@ -2952,16 +2950,28 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         return forward(NativeClimateExecuteCall{worker_, r.rva, r.rdi, r.rsp, r.r13, r.rcx, r.r9, r.r8,
                            static_cast<std::uint32_t>(r.rdx), recording_generation_},
                        &ClimateD3D12RequestCapture::observe_execute_call);
-    case signal_call_rva:
-        if (!valid_queue_signal(r, read, context)) {
+    case signal_call_rva: {
+        const auto queue = std::ranges::find(queues, r.rdi, &ObservedQueue::engine);
+        if (queue == queues.end() || !valid_queue_signal(*queue, r, read, context)) {
             return false;
         }
+        const bool primary = r.rsi == queue->timeline;
         if (belongs) {
+            // A later poll must distinguish this submission from all earlier work on this fence.
+            if (!primary || !queue->sampled || r.r8 > max_fence_value
+                || r.r8 <= std::max(queue->completed_value, queue->signalled_value)) {
+                return false;
+            }
             timeline_ = r.rsi;
             fence_ = r.rdx;
         }
+        if (primary) {
+            // An intervening request can already be in flight when the upload signals.
+            queue->signalled_value = std::max(queue->signalled_value, r.r8);
+        }
         return forward(NativeClimateSignalCall{worker_, r.rva, r.rsp, r.rdi, r.rsi, r.rcx, r.rdx, r.r9, r.r8},
                        &ClimateD3D12RequestCapture::observe_signal_call);
+    }
     case close_return_rva:
     case execute_return_rva:
     case signal_return_rva:
