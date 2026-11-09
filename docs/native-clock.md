@@ -386,3 +386,24 @@ The test uses static MASM metadata and synthetic instructions. Native
 relay placement, dynamic unwind registration, installation and
 callback lifetime still need qualification. The AVX fixture does
 not establish preservation of other extended state.
+
+## Callback lifetime
+
+One callback object owns its session and ingress. Closing latches
+capture loss and permanently stops new admissions. An admitted
+callback keeps the object in use until it returns. A frame carries
+its callback lifetime, so a queued frame from an old object cannot
+plan in a replacement session even if the native route and selection
+match.
+
+The detached replay closes while the owner thread is copying the
+update return. It verifies that the active callback delays reclamation,
+the result is discarded, and a late callback performs no native read.
+
+Callback drain and native relay drain are separate. The owner keeps
+the object and executable relay storage until admission has closed,
+admitted callbacks have finished, and the transport has established
+that no thread can enter or still execute an old relay. The standalone
+test supplies that last condition as a fixture. The gate does not
+establish it for the game. Native publication still needs its own
+fresh lifetime check.

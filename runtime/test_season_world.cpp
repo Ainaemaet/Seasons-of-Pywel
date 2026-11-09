@@ -14,12 +14,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <semaphore>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -1658,8 +1662,8 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     FieldCaptureIngress ingress(calendar, 0x140000000, thread);
     SessionFieldFixture native;
 
-    const auto frame = [&](FieldCaptureIngress& capture, SessionFieldFixture& f,
-                           bool include_clock, bool lose_on_return) {
+    const auto frame = [&](auto& capture, SessionFieldFixture& f, bool include_clock,
+                           NativeRangeReader return_reader = nullptr, void* return_context = nullptr) {
         const auto packet = [&](std::uint32_t rva, std::uint64_t stack) {
             CopiedFieldContext context{};
             context.rip = f.copy.image_base + rva;
@@ -1737,19 +1741,7 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
         require(!send(clock) && clock.rbx == f.copy.field.address
                 && (!include_clock || clock.ymm0 == time), "clock event changed the copied context or published early");
         const auto returning = packet(native_field_owner_update_return, f.caller_stack);
-        if (!lose_on_return) {
-            return send(returning);
-        }
-        struct LossFixture {
-            FieldCaptureIngress& capture;
-            SessionFieldFixture& native;
-        } loss{capture, f};
-        const auto reader = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept {
-            const auto& state = *static_cast<LossFixture*>(context);
-            state.capture.report_loss();
-            return state.native.read(&state.native, address, bytes);
-        };
-        return capture.observe(thread, returning, reader, &loss);
+        return return_reader ? capture.observe(thread, returning, return_reader, return_context) : send(returning);
     };
 
     std::size_t ignored_reads = 0;
@@ -1762,7 +1754,7 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(!ingress.observe(thread + 1, foreign, count_reads, &ignored_reads)
             && ingress.allow_planning(thread) && !ingress.allow_planning(thread + 1) && ignored_reads == 0,
             "an unrelated foreign frame poisoned the selected stream or read memory");
-    const auto captured = frame(ingress, native, true, false);
+    const auto captured = frame(ingress, native, true);
     require(captured && captured->clock && captured->clock->record[0] == 64 && ingress.allow_planning(thread),
             "native context dispatch did not deliver a qualified clock frame");
     const auto planned = calendar.plan(*captured, {}, original, area);
@@ -1780,15 +1772,82 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     SeasonSession fixed(profiles.fixed);
     FieldCaptureIngress fixed_ingress(fixed, 0x140000000, thread);
     SessionFieldFixture fixed_native;
-    const auto without_avx = frame(fixed_ingress, fixed_native, false, false);
+    const auto without_avx = frame(fixed_ingress, fixed_native, false);
     require(without_avx && !without_avx->clock && fixed.plan(*without_avx, {}, original, area).has_value(),
             "missing copied AVX state blocked the fixed season or fabricated a day");
 
     SeasonSession interrupted(profiles.calendar);
     FieldCaptureIngress interrupted_ingress(interrupted, 0x140000000, thread);
     SessionFieldFixture interrupted_native;
-    require(!frame(interrupted_ingress, interrupted_native, true, true)
+    struct LossFixture {
+        FieldCaptureIngress& capture;
+        SessionFieldFixture& native;
+    } loss{interrupted_ingress, interrupted_native};
+    const auto lose = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept {
+        const auto& state = *static_cast<LossFixture*>(context);
+        state.capture.report_loss();
+        return state.native.read(&state.native, address, bytes);
+    };
+    require(!frame(interrupted_ingress, interrupted_native, true, lose, &loss)
             && !interrupted_ingress.allow_planning(thread), "loss while copying the owner return delivered a stale frame");
+
+    FieldObserverCallbacks previous(profiles.calendar, 0x140000000, thread);
+    SessionFieldFixture previous_native;
+    const auto queued = frame(previous, previous_native, true);
+    require(queued && queued->frame().clock && !previous.can_reclaim(true),
+            "an active callback lifetime was reclaimed or failed to observe the frame");
+    previous.close();
+    require(!previous.plan(thread, *queued, {}, original, area) && !previous.can_reclaim(false)
+            && previous.can_reclaim(true), "close did not separate capture drain from native relay drain");
+
+    FieldObserverCallbacks replacement(profiles.calendar, 0x140000000, thread);
+    SessionFieldFixture replacement_native;
+    const auto fresh = frame(replacement, replacement_native, true);
+    require(fresh && fresh->frame().selection == queued->frame().selection
+            && !replacement.plan(thread, *queued, {}, original, area)
+            && replacement.plan(thread, *fresh, {}, original, area).has_value(),
+            "a stale frame from the same native route entered the replacement callback lifetime");
+
+    FieldObserverCallbacks closing(profiles.calendar, 0x140000000, thread);
+    SessionFieldFixture closing_native;
+    struct BlockedReturn {
+        SessionFieldFixture& native;
+        std::binary_semaphore entered{0};
+        std::binary_semaphore proceed{0};
+        bool waiting = true;
+    } blocked{closing_native};
+    const auto block = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept {
+        auto& state = *static_cast<BlockedReturn*>(context);
+        if (std::exchange(state.waiting, false)) {
+            state.entered.release();
+            state.proceed.acquire();
+        }
+        return state.native.read(&state.native, address, bytes);
+    };
+    std::optional<CallbackSeasonFrame> after_close;
+    std::exception_ptr worker_error;
+    std::jthread worker([&] {
+        try {
+            after_close = frame(closing, closing_native, true, block, &blocked);
+        } catch (...) {
+            worker_error = std::current_exception();
+            if (blocked.waiting) {
+                blocked.entered.release();
+            }
+        }
+    });
+    const bool entered = blocked.entered.try_acquire_for(std::chrono::seconds(5));
+    closing.close();
+    const bool held_while_active = !closing.can_reclaim(true);
+    const auto late = closing.observe(thread, foreign, count_reads, &ignored_reads);
+    blocked.proceed.release();
+    worker.join();
+    if (worker_error) {
+        std::rethrow_exception(worker_error);
+    }
+    require(entered && !blocked.waiting && held_while_active && !late && ignored_reads == 0
+            && !after_close && !closing.can_reclaim(false) && closing.can_reclaim(true),
+            "closing an in-flight callback admitted stale work or allowed early reclamation");
 }
 
 void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const ReplaySettings& profiles)

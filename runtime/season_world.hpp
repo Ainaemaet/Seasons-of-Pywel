@@ -284,6 +284,58 @@ private:
     bool retired_ = false;
 };
 
+class CallbackSeasonFrame {
+public:
+    const CopiedSeasonFrame& frame() const noexcept { return frame_; }
+
+private:
+    friend class FieldObserverCallbacks;
+    CallbackSeasonFrame(CopiedSeasonFrame frame, std::uint64_t lifetime) noexcept
+        : frame_(std::move(frame)), lifetime_(lifetime) {}
+
+    CopiedSeasonFrame frame_;
+    std::uint64_t lifetime_;
+};
+
+// A relay holds one stable callback object for its entire lifetime. Closing
+// stops admissions permanently. The transport separately proves that old
+// redirects are disabled and no native execution can enter or leave a relay.
+class FieldObserverCallbacks {
+public:
+    FieldObserverCallbacks(std::optional<CalendarSettings> settings, std::uint64_t image_base,
+                           std::uint64_t frame_thread) noexcept;
+    std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
+                                               NativeRangeReader read, void* context) noexcept;
+    std::optional<SeasonalFieldPlan> plan(std::uint64_t thread, const CallbackSeasonFrame& captured,
+                                          const WaterSettings& water_settings, const OriginalClimateMap& original,
+                                          ClimateTexelRect area);
+    void report_loss() noexcept;
+    void close() noexcept;
+    bool can_reclaim(bool relay_paths_drained) const noexcept;
+
+private:
+    class Admission {
+    public:
+        explicit Admission(FieldObserverCallbacks* owner) noexcept : owner_(owner) {}
+        Admission(const Admission&) = delete;
+        Admission& operator=(const Admission&) = delete;
+        ~Admission();
+        explicit operator bool() const noexcept { return owner_ != nullptr; }
+
+    private:
+        FieldObserverCallbacks* owner_;
+    };
+
+    Admission admit() noexcept;
+    bool open() const noexcept;
+
+    static constexpr std::uint64_t closed_bit = std::uint64_t{1} << 63;
+    const std::uint64_t lifetime_;
+    SeasonSession session_;
+    FieldCaptureIngress ingress_;
+    std::atomic<std::uint64_t> admissions_{0};
+};
+
 struct WaterChangeRequest {
     NativeFieldIdentity field;
     AuthoredWaterIdentity body;

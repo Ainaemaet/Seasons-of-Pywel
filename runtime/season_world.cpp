@@ -612,6 +612,101 @@ std::optional<CopiedSeasonFrame> FieldCaptureIngress::forward(
     return std::nullopt;
 }
 
+namespace {
+
+std::uint64_t next_callback_lifetime() noexcept
+{
+    static std::atomic<std::uint64_t> next{1};
+    auto value = next.load(std::memory_order_relaxed);
+    while (value != 0) {
+        const auto following = value == std::numeric_limits<std::uint64_t>::max() ? 0 : value + 1;
+        if (next.compare_exchange_weak(value, following, std::memory_order_relaxed)) {
+            return value;
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+FieldObserverCallbacks::FieldObserverCallbacks(std::optional<CalendarSettings> settings,
+                                               std::uint64_t image_base, std::uint64_t frame_thread) noexcept
+    : lifetime_(next_callback_lifetime()), session_(settings), ingress_(session_, image_base, frame_thread)
+{
+    if (lifetime_ == 0) {
+        close();
+    }
+}
+
+FieldObserverCallbacks::Admission::~Admission()
+{
+    if (owner_) {
+        owner_->admissions_.fetch_sub(1, std::memory_order_release);
+    }
+}
+
+FieldObserverCallbacks::Admission FieldObserverCallbacks::admit() noexcept
+{
+    auto current = admissions_.load(std::memory_order_acquire);
+    while (current < closed_bit - 1) {
+        if (admissions_.compare_exchange_weak(current, current + 1, std::memory_order_acq_rel,
+                                              std::memory_order_acquire)) {
+            return Admission(this);
+        }
+    }
+    return Admission(nullptr);
+}
+
+bool FieldObserverCallbacks::open() const noexcept
+{
+    return (admissions_.load(std::memory_order_acquire) & closed_bit) == 0;
+}
+
+void FieldObserverCallbacks::report_loss() noexcept
+{
+    const auto admission = admit();
+    if (admission) {
+        ingress_.report_loss();
+    }
+}
+
+void FieldObserverCallbacks::close() noexcept
+{
+    ingress_.report_loss();
+    admissions_.fetch_or(closed_bit, std::memory_order_acq_rel);
+}
+
+bool FieldObserverCallbacks::can_reclaim(bool relay_paths_drained) const noexcept
+{
+    return relay_paths_drained && admissions_.load(std::memory_order_acquire) == closed_bit;
+}
+
+std::optional<CallbackSeasonFrame> FieldObserverCallbacks::observe(
+    std::uint64_t thread, const CopiedFieldContext& captured, NativeRangeReader read, void* context) noexcept
+{
+    const auto admission = admit();
+    if (!admission) {
+        return std::nullopt;
+    }
+    auto frame = ingress_.observe(thread, captured, read, context);
+    if (!frame || !open()) {
+        return std::nullopt;
+    }
+    return CallbackSeasonFrame{std::move(*frame), lifetime_};
+}
+
+std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
+    std::uint64_t thread, const CallbackSeasonFrame& captured, const WaterSettings& water_settings,
+    const OriginalClimateMap& original, ClimateTexelRect area)
+{
+    const auto admission = admit();
+    if (!admission || captured.lifetime_ != lifetime_ || !ingress_.allow_planning(thread)) {
+        return std::nullopt;
+    }
+    auto planned = session_.plan(captured.frame_, water_settings, original, area);
+    return open() && ingress_.allow_planning(thread) ? std::move(planned) : std::nullopt;
+}
+
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept
 {
