@@ -551,10 +551,26 @@ requires an observed native origin on the same backend. Sealing rechecks
 the recorded primary timeline, native identities and shared cache. Loss
 or incomplete pairs refuse the inventory.
 
-The fixture passes a sealed inventory to the drain observer. The source
-still needs to account for other dispatch, CPU fence writers, lifetimes
-and coverage from startup through the drain. The alternate wrapper uses
-the same base constructor via 0x33bc9e0 and subsequently sets table
-0x60bf1b8. It keeps a backend object at +0x3e8 and uses +0x3f0 for a lane
-index. Those fields cannot be interpreted as the D3D12 queue and backend
-pointers. Only the offline fixture supplies a complete coverage receipt.
+The handoff consumes the startup observer at its last accepted ordinal.
+The drain observer imports the inventory, compares its native identities
+against the recorded births and continues at the next ordinal. A seal's
+coverage must start at the first startup event. Explicit loss, missing
+ordinals or rebinding between verification and import refuse the handoff.
+The startup phase accepts birth callbacks and explicit unrelated events.
+If relevant work, retirement or unsupported dispatch precedes the
+handoff, the source must report it and the startup replay refuses it.
+
+The alternate wrapper uses the same base constructor via 0x33bc9e0 and
+subsequently sets table 0x60bf1b8. It keeps a backend object at +0x3e8
+and uses +0x3f0 for a lane index. Those fields have different types from
+the D3D12 queue and backend pointers.
+
+A complete live source still needs verified callback and lifetime
+coverage. In Windows SDK 10.0.22000, the CPU ID3D12Fence::Signal method is
+at byte offset +0x50 of the native x64 fence vtable. The known game
+timeline wrapper exposes GetCompletedValue and SetEventOnCompletion at
+the native slots +0x40 and +0x48. Their observation gives no evidence
+about CPU Signal. A native method observation must cover the actual
+fence identity and any interface aliases. The handoff creates no
+coverage or exclusive-writer receipt. Only the offline fixture supplies
+those claims for its scripted events.

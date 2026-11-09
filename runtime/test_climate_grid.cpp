@@ -1381,22 +1381,25 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         r.worker_stack = worker_stack;
         return send(producer, ordinal, r);
     };
-    const auto begin_prior_queue_window = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset,
-                                              std::span<const std::uint64_t> known_queues) {
-        if (!producer.set_queue_inventory(known_queues, read, &memory)
-            || !reset_list(producer, 1, command_context.address, recorded.receiver, recorded.list.address,
-                           reset_holder[0x10] == 5, true)
-            || !reset_list(producer, 3, foreign_context, foreign_receiver, foreign_holder, false, true)) {
+    const auto reset_prior_lists = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset,
+                                       std::uint64_t offset) {
+        if (!reset_list(producer, offset + 1, command_context.address, recorded.receiver, recorded.list.address,
+                        reset_holder[0x10] == 5, true)
+            || !reset_list(producer, offset + 3, foreign_context, foreign_receiver, foreign_holder, false, true)) {
             return false;
         }
-        const bool auxiliary_ready = auxiliary_reset
-            ? reset_list(producer, 5, auxiliary_context, auxiliary_receiver, auxiliary_holder, false, *auxiliary_reset)
-            : producer.unrelated(5) && producer.unrelated(6);
-        return auxiliary_ready;
+        return auxiliary_reset
+            ? reset_list(producer, offset + 5, auxiliary_context, auxiliary_receiver, auxiliary_holder, false, *auxiliary_reset)
+            : producer.unrelated(offset + 5) && producer.unrelated(offset + 6);
     };
-    const auto feed_prior_work = [&](ClimateObservationProducer& producer, std::span<const NativeClimateRegisters> work) {
+    const auto begin_prior_queue_window = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset,
+                                              std::span<const std::uint64_t> known_queues) {
+        return producer.set_queue_inventory(known_queues, read, &memory) && reset_prior_lists(producer, auxiliary_reset, 0);
+    };
+    const auto feed_prior_work = [&](ClimateObservationProducer& producer, std::span<const NativeClimateRegisters> work,
+                                     std::uint64_t offset = 0) {
         for (std::size_t i = 0; i < work.size(); ++i) {
-            if (!producer.observe(ClimateCaptured{7 + i, work[i]}, read, &memory)) {
+            if (!producer.observe(ClimateCaptured{offset + 7 + i, work[i]}, read, &memory)) {
                 return false;
             }
         }
@@ -1408,8 +1411,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     };
     const auto allocate_resource = [&](ClimateObservationProducer& producer, std::uint32_t route = standard_create,
                                        std::uint64_t initial_resource = 0, std::uint32_t result = 0,
-                                       std::uint64_t result_stack_delta = 0) {
-        const auto ordinal = source_ordinal(request.ordinal) + 1;
+                                       std::uint64_t result_stack_delta = 0, std::uint64_t offset = 0) {
+        const auto ordinal = source_ordinal(request.ordinal) + offset + 1;
         const NativeClimateRegisters call{
             .thread = frame.thread, .worker_stack = worker_stack, .rva = route,
             .rbx = resource_output, .rcx = resource_device, .rdx = resource_stack + 0x70,
@@ -1771,39 +1774,106 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
             const bool created = started && birth(capture, 5, queue_return);
             write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
-            return created && birth(capture, 6, queue_bound)
-                && record_primary(capture, 7, second_queue_bytes, second_engine, second_timeline_bytes,
+            return created && birth(capture, 6, queue_bound) && capture.unrelated(7)
+                && record_primary(capture, 8, second_queue_bytes, second_engine, second_timeline_bytes,
                                   second_timeline, second_fence)
-                && birth(capture, 10, alias_bound);
+                && birth(capture, 11, alias_bound);
+        };
+        constexpr std::uint64_t startup_through = 11;
+        const auto handoff = [&](ClimateObservationProducer& candidate, ClimateQueueBirthCapture& capture) {
+            return candidate.begin_with_queue_births(capture, startup_through, read, &memory);
         };
 
         ClimateQueueBirthCapture captured(name.image_base);
-        require(record_births(captured), "native queue and fence birth stream did not match");
-        const auto observed_inventory = captured.finish(read, &memory);
         ClimateObservationProducer observed_producer(name.image_base);
-        require(std::ranges::equal(observed_inventory, two_queues)
-                && begin_prior_queue_window(observed_producer, true, observed_inventory)
-                && feed_prior_work(observed_producer, alias_work)
-                && send(observed_producer, request.ordinal, request_registers),
+        require(record_births(captured) && handoff(observed_producer, captured)
+                && reset_prior_lists(observed_producer, true, startup_through)
+                && feed_prior_work(observed_producer, alias_work, startup_through)
+                && observed_producer.observe(ClimateCaptured{source_ordinal(request.ordinal) + startup_through,
+                                                              request_registers}, read, &memory)
+                && allocate_resource(observed_producer, standard_create, 0, 0, 0, startup_through),
                 "observed inventory did not drain and admit the request");
-        require(captured.finish(read, &memory).empty(), "birth inventory sealed twice");
+        for (const auto& event : shifted) {
+            require(feed_registers(observed_producer, event, startup_through),
+                    "continuous source refused an upload event");
+        }
+        auto full_coverage = coverage(through);
+        full_coverage.through_ordinal += startup_through;
+        const auto observed_map = observed_producer.finish(baseline, full_coverage);
+        require(observed_map && observed_map->texture().generation == source_ordinal(request.ordinal) + startup_through
+                && std::ranges::equal(observed_map->cpu_words(), *decoded),
+                "startup-to-upload coverage did not seal an owned baseline");
+        ClimateObservationProducer reused_births(name.image_base);
+        require(!handoff(reused_births, captured), "birth inventory transferred twice");
 
         ClimateQueueBirthCapture rebound_birth(name.image_base);
         require(record_births(rebound_birth), "rebound birth fixture did not match");
         write_u64(shared_backend_bytes, 0xaa0, second_native);
-        require(rebound_birth.finish(read, &memory).empty(), "changed shared cache survived inventory sealing");
+        ClimateObservationProducer rebound_births(name.image_base);
+        require(!handoff(rebound_births, rebound_birth), "changed shared cache survived inventory sealing");
         write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
 
         ClimateQueueBirthCapture unbound_fence(name.image_base);
         require(record_births(unbound_fence), "unbound primary fence fixture did not match");
         write_u64(queue_bytes, 0x118, second_timeline);
-        require(unbound_fence.finish(read, &memory).empty(), "another queue's fence survived inventory sealing");
+        ClimateObservationProducer wrong_primary(name.image_base);
+        require(!handoff(wrong_primary, unbound_fence), "another queue's fence survived inventory sealing");
         write_u64(queue_bytes, 0x118, native_timeline.address);
 
         ClimateQueueBirthCapture lost_birth(name.image_base);
         require(record_births(lost_birth), "lost birth fixture did not match");
         lost_birth.mark_lost();
-        require(lost_birth.finish(read, &memory).empty(), "lost birth stream sealed");
+        ClimateObservationProducer lost_startup(name.image_base);
+        require(!handoff(lost_startup, lost_birth), "lost birth stream sealed");
+
+        ClimateQueueBirthCapture late_boundary(name.image_base);
+        ClimateObservationProducer missing_startup_tail(name.image_base);
+        require(record_births(late_boundary)
+                && !missing_startup_tail.begin_with_queue_births(late_boundary, startup_through + 1, read, &memory),
+                "handoff accepted an unobserved startup tail");
+
+        ClimateQueueBirthCapture early_boundary(name.image_base);
+        ClimateObservationProducer missing_first_work(name.image_base);
+        require(record_births(early_boundary) && handoff(missing_first_work, early_boundary)
+                && !missing_first_work.unrelated(startup_through + 2),
+                "handoff accepted a missing first work event");
+
+        for (const NativeClimateRegisters& interruption : {
+                 NativeClimateRegisters{.thread = frame.thread, .rva = 0x3b814f0,
+                                        .rcx = native_timeline.address, .rsp = birth_stack},
+                 NativeClimateRegisters{.thread = frame.thread, .rva = 0x411012e,
+                                        .rbx = second_engine, .rsp = birth_stack},
+                 alias_work[2]}) {
+            ClimateQueueBirthCapture interrupted(name.image_base);
+            ClimateObservationProducer refused_startup(name.image_base);
+            require(record_births(interrupted) && !birth(interrupted, startup_through + 1, interruption)
+                    && !refused_startup.begin_with_queue_births(interrupted, startup_through + 1, read, &memory),
+                    "startup handed off after lifetime change, alternate wrapper or early GPU work");
+        }
+
+        ClimateQueueBirthCapture changed_during_handoff(name.image_base);
+        require(record_births(changed_during_handoff), "changing handoff fixture did not start");
+        struct ChangingHandoffRead {
+            RequestMemory* memory;
+            NativeRangeReader read;
+            std::uint64_t address;
+            std::uint64_t replacement;
+            std::size_t hits = 0;
+        } changing{&memory, read, primary_output, second_native};
+        const auto changed_read = [](void* context, std::uint64_t address,
+                                     std::span<std::uint8_t> destination) noexcept {
+            auto& source = *static_cast<ChangingHandoffRead*>(context);
+            if (address == source.address && destination.size() == sizeof(source.replacement)
+                && ++source.hits > 1) {
+                std::memcpy(destination.data(), &source.replacement, sizeof(source.replacement));
+                return destination.size();
+            }
+            return source.read(source.memory, address, destination);
+        };
+        ClimateObservationProducer refused_rebind(name.image_base);
+        require(!refused_rebind.begin_with_queue_births(changed_during_handoff, startup_through, changed_read, &changing)
+                && changing.hits >= 3,
+                "inventory import accepted a native receiver changed since sealing");
 
         ClimateQueueBirthCapture unknown_alias(name.image_base);
         require(record_primary(unknown_alias, 1, second_queue_bytes, second_engine, second_timeline_bytes,

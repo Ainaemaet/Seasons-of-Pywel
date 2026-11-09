@@ -701,14 +701,15 @@ public:
     explicit ClimateQueueBirthCapture(std::uint64_t image_base) noexcept : image_base_(image_base) {}
 
     bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
+    bool unrelated(std::uint64_t ordinal) noexcept;
     void mark_lost() noexcept { failed_ = true; }
 
-    // The caller can pass this snapshot to the drain observer, which copies it.
-    // Birth observations establish identities. The source establishes completeness.
-    std::span<const std::uint64_t> finish(NativeRangeReader read, void* context);
-
 private:
+    friend class ClimateObservationProducer;
+
+    bool accept_ordinal(std::uint64_t ordinal) noexcept;
     bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+    std::span<const std::uint64_t> seal(NativeRangeReader read, void* context);
 
     struct Queue {
         std::uint64_t engine = 0, backend = 0, native = 0, thread = 0, stack = 0;
@@ -721,7 +722,7 @@ private:
     std::array<Queue, 16> queues_{};
     std::array<Fence, 32> fences_{};
     std::array<std::uint64_t, 16> inventory_{};
-    std::uint64_t image_base_ = 0, last_ordinal_ = 0;
+    std::uint64_t image_base_ = 0, first_ordinal_ = 0, last_ordinal_ = 0;
     bool failed_ = false, closed_ = false;
 };
 
@@ -740,6 +741,10 @@ class ClimateObservationProducer {
 public:
     explicit ClimateObservationProducer(std::uint64_t image_base) noexcept : image_base_(image_base) {}
 
+    // Transfer the observed identities at a serialized boundary. The next event
+    // must immediately follow startup_through and coverage spans both phases.
+    bool begin_with_queue_births(ClimateQueueBirthCapture& startup, std::uint64_t startup_through,
+                                 NativeRangeReader read, void* context);
     bool set_queue_inventory(std::span<const std::uint64_t> engine_queues, NativeRangeReader read, void* context);
     bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
     bool unrelated(std::uint64_t ordinal);

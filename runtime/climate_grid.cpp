@@ -2016,18 +2016,34 @@ std::optional<OriginalClimateMap> ClimateD3D12RequestCapture::finish(
     return capture_.finish(baseline, captured_through, true);
 }
 
-bool ClimateQueueBirthCapture::observe(
-    const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context)
+bool ClimateQueueBirthCapture::accept_ordinal(std::uint64_t ordinal) noexcept
 {
-    if (failed_ || closed_ || image_base_ != 0x140000000 || observation.ordinal == 0
+    if (failed_ || closed_ || image_base_ != 0x140000000 || ordinal == 0
         || (last_ordinal_ != 0 && (last_ordinal_ == std::numeric_limits<std::uint64_t>::max()
-            || observation.ordinal != last_ordinal_ + 1))
-        || !route(observation.payload, read, context)) {
+            || ordinal != last_ordinal_ + 1))) {
         failed_ = true;
         return false;
     }
-    last_ordinal_ = observation.ordinal;
+    if (first_ordinal_ == 0) {
+        first_ordinal_ = ordinal;
+    }
+    last_ordinal_ = ordinal;
     return true;
+}
+
+bool ClimateQueueBirthCapture::observe(
+    const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context)
+{
+    if (!accept_ordinal(observation.ordinal) || !route(observation.payload, read, context)) {
+        failed_ = true;
+        return false;
+    }
+    return true;
+}
+
+bool ClimateQueueBirthCapture::unrelated(std::uint64_t ordinal) noexcept
+{
+    return accept_ordinal(ordinal);
 }
 
 bool ClimateQueueBirthCapture::route(const NativeClimateRegisters& r, NativeRangeReader read, void* context)
@@ -2169,7 +2185,7 @@ bool ClimateQueueBirthCapture::route(const NativeClimateRegisters& r, NativeRang
     }
 }
 
-std::span<const std::uint64_t> ClimateQueueBirthCapture::finish(NativeRangeReader read, void* context)
+std::span<const std::uint64_t> ClimateQueueBirthCapture::seal(NativeRangeReader read, void* context)
 {
     if (failed_ || closed_) {
         return {};
@@ -2204,6 +2220,32 @@ std::span<const std::uint64_t> ClimateQueueBirthCapture::finish(NativeRangeReade
         }
     }
     return inventory;
+}
+
+bool ClimateObservationProducer::begin_with_queue_births(
+    ClimateQueueBirthCapture& startup, std::uint64_t startup_through, NativeRangeReader read, void* context)
+{
+    if (failed_ || closed_ || last_ordinal_ != 0 || queue_count_ != 0 || startup.image_base_ != image_base_
+        || startup.first_ordinal_ == 0 || startup.last_ordinal_ != startup_through
+        || startup_through == std::numeric_limits<std::uint64_t>::max()
+        || !set_queue_inventory(startup.seal(read, context), read, context)) {
+        failed_ = true;
+        return false;
+    }
+
+    for (const auto& queue : std::span(queues_).first(queue_count_)) {
+        const auto birth = std::ranges::find(startup.queues_, queue.engine, &ClimateQueueBirthCapture::Queue::engine);
+        const auto fence = std::ranges::find(startup.fences_, queue.engine, &ClimateQueueBirthCapture::Fence::engine);
+        if (birth == startup.queues_.end() || fence == startup.fences_.end()
+            || queue.native != birth->native || queue.timeline != fence->timeline || queue.fence != fence->native
+            || (queue.shared_owner != 0 && queue.shared_owner != birth->backend)) {
+            failed_ = true;
+            return false;
+        }
+    }
+    first_ordinal_ = startup.first_ordinal_;
+    last_ordinal_ = startup_through;
+    return true;
 }
 
 bool ClimateObservationProducer::set_queue_inventory(
