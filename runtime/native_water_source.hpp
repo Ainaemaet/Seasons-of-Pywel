@@ -73,10 +73,62 @@ struct NativeWaterTokenWriteCopy {
     CopiedNativeBytes appended_token;
 };
 
+struct ObservedWaterToken {
+    ObservedWaterAttachment attachment;
+    std::uint64_t token;
+};
+
 // Match one token store from the same attachment lifetime. A matching token
 // is an opaque identity for a later owner check.
-std::optional<std::uint64_t> match_native_water_token_write(
+std::optional<ObservedWaterToken> match_native_water_token_write(
     const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept;
+
+struct NativeWaterRetirementRequestCopy {
+    std::uint32_t cleanup_call_rva;
+    std::uint64_t attachment_generation;
+    std::uint64_t token_list;
+    std::uint32_t token_count;
+    std::uint32_t token_index;
+    std::uint32_t lane;
+    CopiedNativeBytes attachment;
+    CopiedNativeBytes token_argument;
+};
+
+struct NativePhysicsQueueCopy {
+    // One collector-issued generation for this owner and queue pair.
+    std::uint64_t generation;
+    std::uint64_t queue_argument;
+    CopiedNativeBytes published_owner_slot;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes owner_queue_link;
+};
+
+struct ObservedWaterRetirementRequest {
+    ObservedWaterToken token;
+    std::uint64_t owner;
+    std::uint64_t queue;
+    std::uint64_t queue_generation;
+    std::uint32_t lane;
+};
+
+// Match the token passed to the owner queue's request path while its source
+// attachment and owner can still be observed. The request can take a direct path.
+std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(
+    const ObservedWaterToken& token, const NativeWaterRetirementRequestCopy& request,
+    const NativePhysicsQueueCopy& queue) noexcept;
+
+struct NativeWaterDrainDispatchCopy {
+    std::uint32_t drain_caller_return_rva;
+    std::uint32_t dispatch_call_rva;
+    std::uint64_t token_argument;
+    std::uint32_t lane;
+};
+
+// Identify the same token at a dispatch from the normal owner update.
+// Dispatch does not establish completion or prove which request supplied it.
+bool matches_native_water_drain_dispatch(
+    const ObservedWaterRetirementRequest& request, const NativeWaterDrainDispatchCopy& dispatch,
+    const NativePhysicsQueueCopy& queue) noexcept;
 
 struct NativeWaterRemovalCopy {
     std::uint32_t outer_return_rva;

@@ -253,3 +253,23 @@ The default interface can route to different owner subobjects. A
 token stored in an attachment establishes its identity for subsequent
 checks. Physical owner membership and collision or swimming activation
 need their own evidence.
+
+### Owner queue retirement
+
+The concrete physics owner has table 0x60e16a0 and publishes itself at
+global 0x70ddac8. Its constructor puts the queue at +0x10750. Cold
+and Summer cleanup pass a scalar or a list, respectively, to
+0x3cd9040. Both derive the lane from the inverse of attachment +0x64
+bit 0. The fallback virtual call is a separate route.
+
+The ordinary queue path appends tokens to lane-specific lists.
+The normal owner update at 0x3cec2c0 calls the first drain at
+0x3cec4ce. It consumes the retained lists and can pass a token
+and lane to virtual +0x210 at 0x3cd9d7e. The later bounded pass at
+0x3cda140 uses separate containers at queue +0x140 and +0x190.
+
+The offline matchers bind a token in the cleanup arguments to its
+attachment lifetime and the published owner/queue pair. They can
+recognize a dispatch for the same token and lane in the normal update.
+They do not identify the exact queued request when tokens coincide,
+confirm physical retirement, or admit the shutdown and fallback paths.

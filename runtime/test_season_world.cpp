@@ -187,13 +187,15 @@ struct WaterSourceFixture {
             0x3a316f4, summer_identity.generation, summer_token,
             {summer_identity.address, summer}, {native_entries + 8, appended}
         };
-        require(match_native_water_token_write(cold_identity, scalar) == cold_token,
-                "primary Cold token write was refused");
+        const auto scalar_token = match_native_water_token_write(cold_identity, scalar);
+        require(scalar_token && scalar_token->token == cold_token, "primary Cold token write was refused");
         scalar.executed_store_rva = 0x3a04143;
-        require(match_native_water_token_write(cold_identity, scalar) == cold_token,
-                "alternate Cold token write was refused");
-        require(match_native_water_token_write(summer_identity, entry) == summer_token,
+        const auto alternate_token = match_native_water_token_write(cold_identity, scalar);
+        require(alternate_token && alternate_token->token == cold_token, "alternate Cold token write was refused");
+        const auto appended_token = match_native_water_token_write(summer_identity, entry);
+        require(appended_token && appended_token->token == summer_token,
                 "Summer append with an earlier token was refused");
+        verify_retirement(*scalar_token, *appended_token, scalar.attachment, entry.attachment);
 
         auto invalid = scalar;
         invalid.executed_store_rva = 0x3a0414a;
@@ -236,6 +238,79 @@ struct WaterSourceFixture {
         invalid = entry;
         invalid.factory_result = invalid_token;
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
+    }
+
+    static void verify_retirement(const ObservedWaterToken& cold, const ObservedWaterToken& summer,
+                                  CopiedNativeBytes cold_bytes, CopiedNativeBytes summer_bytes)
+    {
+        constexpr std::uint64_t owner = 0x230000;
+        constexpr std::uint64_t queue = 0x240000;
+        constexpr std::uint64_t list_address = 0x250000;
+        std::array<std::uint8_t, 8> owner_slot{};
+        std::array<std::uint8_t, 8> owner_type{};
+        std::array<std::uint8_t, 8> queue_link{};
+        std::array<std::uint8_t, 8> argument{};
+        const auto image_base = cold.attachment.image_base;
+        put(owner_slot, 0, owner);
+        put(owner_type, 0, image_base + 0x60e16a0);
+        put(queue_link, 0, queue);
+        put(argument, 0, cold.token);
+        const NativePhysicsQueueCopy receiver{
+            4, queue, {image_base + 0x70ddac8, owner_slot}, {owner, owner_type}, {owner + 0x10750, queue_link}
+        };
+        const NativeWaterRetirementRequestCopy cleanup{
+            0x10912944, cold.attachment.generation, list_address, 1, 0, 1, cold_bytes, {list_address, argument}
+        };
+        const auto pending = match_native_water_retirement_request(cold, cleanup, receiver);
+        require(pending.has_value(), "Cold retirement request was refused");
+        const NativeWaterDrainDispatchCopy dispatch{0x3cec4d3, 0x3cd9d7e, cold.token, 1};
+        require(matches_native_water_drain_dispatch(*pending, dispatch, receiver), "normal owner drain was refused");
+
+        auto wrong_request = cleanup;
+        wrong_request.cleanup_call_rva = 0x10912959;
+        require(!match_native_water_retirement_request(cold, wrong_request, receiver), "direct fallback admitted");
+        wrong_request = cleanup;
+        wrong_request.token_count = 2;
+        require(!match_native_water_retirement_request(cold, wrong_request, receiver), "Cold list shape admitted");
+        wrong_request = cleanup;
+        wrong_request.attachment_generation--;
+        require(!match_native_water_retirement_request(cold, wrong_request, receiver), "stale token lifetime admitted");
+        auto wrong_queue = receiver;
+        wrong_queue.published_owner_slot.address += 8;
+        require(!match_native_water_retirement_request(cold, cleanup, wrong_queue), "other owner global admitted");
+        wrong_queue = receiver;
+        wrong_queue.owner_queue_link.address += 8;
+        require(!matches_native_water_drain_dispatch(*pending, dispatch, wrong_queue), "other queue member admitted");
+        wrong_queue = receiver;
+        wrong_queue.generation++;
+        require(!matches_native_water_drain_dispatch(*pending, dispatch, wrong_queue), "recycled queue admitted");
+        auto wrong_dispatch = dispatch;
+        wrong_dispatch.drain_caller_return_rva = 0x3ce9782;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "shutdown drain admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.dispatch_call_rva = 0x3cd9c30;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "state lookup admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.lane = 0;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "wrong lane admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.token_argument++;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "other token admitted");
+
+        put(argument, 0, summer.token);
+        const NativeWaterRetirementRequestCopy summer_cleanup{
+            0x109992b9, summer.attachment.generation, list_address, 3, 2, 1, summer_bytes, {list_address + 16, argument}
+        };
+        const auto summer_pending = match_native_water_retirement_request(summer, summer_cleanup, receiver);
+        require(summer_pending.has_value(), "Summer request with multiple tokens was refused");
+        wrong_request = summer_cleanup;
+        wrong_request.token_argument.address -= 8;
+        require(!match_native_water_retirement_request(summer, wrong_request, receiver), "wrong array entry admitted");
+        wrong_request = summer_cleanup;
+        wrong_request.lane = 0;
+        require(!match_native_water_retirement_request(summer, wrong_request, receiver), "wrong cleanup lane admitted");
+        put(owner_type, 0, image_base + 0x60e21d8);
+        require(!matches_native_water_drain_dispatch(*pending, dispatch, receiver), "unconstructed owner type admitted");
     }
 
     void verify_stream_removal()

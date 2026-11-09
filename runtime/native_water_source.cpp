@@ -12,6 +12,14 @@ constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
 constexpr std::uint32_t cold_token_store = 0x3a03ba9;
 constexpr std::uint32_t cold_alternate_token_store = 0x3a04143;
 constexpr std::uint32_t summer_count_increment = 0x3a316f4;
+constexpr std::uint32_t cold_cleanup_queue_call = 0x10912944;
+constexpr std::uint32_t summer_cleanup_queue_call = 0x109992b9;
+constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
+constexpr std::uint32_t drain_token_dispatch = 0x3cd9d7e;
+constexpr std::uint64_t physics_owner_slot = 0x70ddac8;
+constexpr std::uint64_t physics_owner_vtable = 0x60e16a0;
+constexpr std::uint64_t physics_queue_offset = 0x10750;
+constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
 constexpr std::uint32_t stream_outer_return = 0x3e34f50;
 constexpr std::uint32_t stream_consumer_return = 0x3defd8b;
 constexpr std::uint32_t scene_removal_return = 0x3df750c;
@@ -35,6 +43,20 @@ bool matches_weak_owner(std::uint64_t link, CopiedNativeBytes copied_link,
     return present(copied_link, 0x10) && link == copied_link.address
         && owner != 0 && owner <= std::numeric_limits<std::uint64_t>::max() - 0x28
         && value_at<std::uint64_t>(copied_link.bytes, 8) == owner + 0x28;
+}
+
+bool matches_physics_queue(std::uint64_t image_base, const NativePhysicsQueueCopy& queue) noexcept
+{
+    return image_base != 0 && image_base <= max_address - physics_owner_slot
+        && queue.generation != 0 && queue.queue_argument != 0
+        && present(queue.published_owner_slot, 8) && present(queue.owner, 8)
+        && present(queue.owner_queue_link, 8)
+        && queue.published_owner_slot.address == image_base + physics_owner_slot
+        && value_at<std::uint64_t>(queue.published_owner_slot.bytes, 0) == queue.owner.address
+        && value_at<std::uint64_t>(queue.owner.bytes, 0) == image_base + physics_owner_vtable
+        && queue.owner.address <= max_address - physics_queue_offset
+        && queue.owner_queue_link.address == queue.owner.address + physics_queue_offset
+        && value_at<std::uint64_t>(queue.owner_queue_link.bytes, 0) == queue.queue_argument;
 }
 
 bool is_hda_path(std::string_view path) noexcept
@@ -177,7 +199,7 @@ std::optional<ObservedWaterAttachment> match_native_water_attachment(
     return std::nullopt;
 }
 
-std::optional<std::uint64_t> match_native_water_token_write(
+std::optional<ObservedWaterToken> match_native_water_token_write(
     const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept
 {
     constexpr auto invalid_token = std::numeric_limits<std::uint64_t>::max();
@@ -194,7 +216,7 @@ std::optional<std::uint64_t> match_native_water_token_write(
         if ((copy.executed_store_rva == cold_token_store || copy.executed_store_rva == cold_alternate_token_store)
             && table == selected.image_base + cold_attachment_vtable
             && value_at<std::uint64_t>(bytes, 0x1b0) == copy.factory_result) {
-            return copy.factory_result;
+            return ObservedWaterToken{selected, copy.factory_result};
         }
         return std::nullopt;
     }
@@ -215,9 +237,57 @@ std::optional<std::uint64_t> match_native_water_token_write(
     if (entries <= invalid_token - offset - (sizeof(std::uint64_t) - 1)
         && copy.appended_token.address == entries + offset
         && value_at<std::uint64_t>(copy.appended_token.bytes, 0) == copy.factory_result) {
-        return copy.factory_result;
+        return ObservedWaterToken{selected, copy.factory_result};
     }
     return std::nullopt;
+}
+
+std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(
+    const ObservedWaterToken& token, const NativeWaterRetirementRequestCopy& request,
+    const NativePhysicsQueueCopy& queue) noexcept
+{
+    const auto& selected = token.attachment;
+    if (token.token == max_address || selected.generation == 0
+        || request.attachment_generation != selected.generation
+        || !present(request.attachment, 0x68) || request.attachment.address != selected.address
+        || !matches_physics_queue(selected.image_base, queue)
+        || request.token_list == 0 || request.token_index >= request.token_count
+        || !present(request.token_argument, 8)) {
+        return std::nullopt;
+    }
+
+    const auto bytes = request.attachment.bytes;
+    const auto table = value_at<std::uint64_t>(bytes, 0);
+    const bool cold = selected.role == NativeWaterAttachmentRole::cold
+        && table == selected.image_base + cold_attachment_vtable
+        && request.cleanup_call_rva == cold_cleanup_queue_call && request.token_count == 1;
+    const bool summer = selected.role == NativeWaterAttachmentRole::summer
+        && table == selected.image_base + summer_attachment_vtable
+        && request.cleanup_call_rva == summer_cleanup_queue_call;
+    const auto offset = static_cast<std::uint64_t>(request.token_index) * sizeof(std::uint64_t);
+    if ((!cold && !summer)
+        || request.lane != ((~value_at<std::uint32_t>(bytes, 0x64)) & 1u)
+        || request.token_list > max_address - offset - (sizeof(std::uint64_t) - 1)
+        || request.token_argument.address != request.token_list + offset
+        || value_at<std::uint64_t>(request.token_argument.bytes, 0) != token.token) {
+        return std::nullopt;
+    }
+
+    return ObservedWaterRetirementRequest{
+        token, queue.owner.address, queue.queue_argument, queue.generation, request.lane
+    };
+}
+
+bool matches_native_water_drain_dispatch(
+    const ObservedWaterRetirementRequest& request, const NativeWaterDrainDispatchCopy& dispatch,
+    const NativePhysicsQueueCopy& queue) noexcept
+{
+    return dispatch.drain_caller_return_rva == owner_update_drain_return
+        && dispatch.dispatch_call_rva == drain_token_dispatch
+        && dispatch.token_argument == request.token.token && dispatch.lane == request.lane
+        && queue.owner.address == request.owner && queue.queue_argument == request.queue
+        && queue.generation == request.queue_generation
+        && matches_physics_queue(request.token.attachment.image_base, queue);
 }
 
 bool matches_streamed_water_scene_removal(
