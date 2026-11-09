@@ -273,3 +273,27 @@ attachment lifetime and the published owner/queue pair. They can
 recognize a dispatch for the same token and lane in the normal update.
 They do not identify the exact queued request when tokens coincide,
 confirm physical retirement, or admit the shutdown and fallback paths.
+
+### World token membership
+
+The qualified factory call at 0x3505a7d selects a world and calls its
++0x18 interface. The independent matcher binds that receiver and the
+result to the originating attachment lifetime and the same factory
+invocation. It currently admits
+the typed default world shared by context +0x60 and the fallback
+global. An override pointing to a different world needs its own
+qualification.
+
+The terminal world +0x20 predicates at 0x3ccfef0 and 0x3ccff90 check
+presence and active membership. A token with its top bit set supplies
+the packed handle directly. Otherwise the native resolver translates
+it for the same world. The low 24 bits select one row from a page of
+42. The predicate checks the full packed handle and flags +0x54.
+The active predicate also checks bit 0 at +0x8c.
+
+The matcher requires the exact page and row addresses and the native
+predicate result from the same owned observation. It can distinguish
+an absent or recycled row from an allocated inactive or active row.
+That active bit describes the native predicate. It does not certify
+complete collision, fluid or visual publication, or establish why
+a token is absent.

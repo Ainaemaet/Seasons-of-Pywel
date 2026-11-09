@@ -181,10 +181,10 @@ struct WaterSourceFixture {
         put(summer, 0x1c4, std::uint32_t{4});
         put(appended, 0, summer_token);
         auto scalar = NativeWaterTokenWriteCopy{
-            0x3a03ba9, cold_identity.generation, cold_token, {cold_identity.address, cold}, {}
+            0x3a03ba9, cold_identity.generation, 1, cold_token, {cold_identity.address, cold}, {}
         };
         const auto entry = NativeWaterTokenWriteCopy{
-            0x3a316f4, summer_identity.generation, summer_token,
+            0x3a316f4, summer_identity.generation, 2, summer_token,
             {summer_identity.address, summer}, {native_entries + 8, appended}
         };
         const auto scalar_token = match_native_water_token_write(cold_identity, scalar);
@@ -196,10 +196,14 @@ struct WaterSourceFixture {
         require(appended_token && appended_token->token == summer_token,
                 "Summer append with an earlier token was refused");
         verify_retirement(*scalar_token, *appended_token, scalar.attachment, entry.attachment);
+        verify_membership(*scalar_token);
 
         auto invalid = scalar;
         invalid.executed_store_rva = 0x3a0414a;
         require(!match_native_water_token_write(cold_identity, invalid), "bypassable continuation admitted");
+        invalid = scalar;
+        invalid.creation_id = 0;
+        require(!match_native_water_token_write(cold_identity, invalid), "untracked factory invocation admitted");
         invalid = scalar;
         invalid.factory_result++;
         require(!match_native_water_token_write(cold_identity, invalid), "wrong factory result admitted");
@@ -238,6 +242,114 @@ struct WaterSourceFixture {
         invalid = entry;
         invalid.factory_result = invalid_token;
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
+    }
+
+    static void verify_membership(const ObservedWaterToken& token)
+    {
+        constexpr std::uint64_t world_address = 0x310000;
+        constexpr std::uint64_t context_address = 0x320000;
+        constexpr std::uint64_t pages_address = 0x330000;
+        constexpr std::uint64_t page_address = 0x340000;
+        constexpr std::uint32_t handle = 0x1200002c;
+        std::array<std::uint8_t, 8> context_slot{};
+        std::array<std::uint8_t, 8> fallback_slot{};
+        std::array<std::uint8_t, 0x68> context{};
+        std::array<std::uint8_t, 0x128> world{};
+        std::array<std::uint8_t, 8> page_pointer{};
+        std::array<std::uint8_t, 0x8d> body{};
+        const auto image = token.attachment.image_base;
+        put(context_slot, 0, context_address);
+        put(fallback_slot, 0, world_address);
+        put(context, 0x60, world_address);
+        put(world, 0, image + 0x60df460);
+        put(world, 0x18, image + 0x60df198);
+        put(world, 0x20, image + 0x60def90);
+        put(world, 0x40, pages_address);
+        put(world, 0x124, std::uint32_t{64});
+        put(page_pointer, 0, page_address);
+        put(body, 0x50, handle);
+        body[0x54] = 2;
+        body[0x8c] = 1;
+        const NativePhysicsWorldCopy copied_world{
+            16, {image + 0x70dc2f0, context_slot}, {context_address, context},
+            {image + 0x71ac260, fallback_slot}, {world_address, world}
+        };
+        const NativeWaterFactoryCopy factory{
+            0x3505a80, world_address + 0x18, token.token, token.attachment.address,
+            token.attachment.generation, token.creation_id
+        };
+        const auto bound = bind_native_water_factory_world(token, factory, copied_world);
+        require(bound.has_value(), "default world factory identity refused");
+        const NativeWaterMembershipCopy active{
+            0x3ccff90, world_address + 0x20, token.token, true,
+            NativeWaterHandleResolution{0x3ccffb2, world_address + 0x10e8, token.token, handle, true},
+            {pages_address + 8, page_pointer}, {page_address + 0x180, body}
+        };
+        require(match_native_water_membership(*bound, active, copied_world) == NativeWaterMembership::active,
+                "active indirect token refused");
+
+        auto wrong_factory = factory;
+        wrong_factory.receiver += 8;
+        require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "unrelated factory interface admitted");
+        wrong_factory = factory;
+        wrong_factory.attachment_generation--;
+        require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "stale factory attachment admitted");
+        wrong_factory = factory;
+        wrong_factory.creation_id++;
+        require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "other factory invocation admitted");
+        wrong_factory = factory;
+        wrong_factory.factory_token++;
+        require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "other factory token admitted");
+        auto wrong_world = copied_world;
+        wrong_world.generation++;
+        require(!match_native_water_membership(*bound, active, wrong_world), "reused world address admitted");
+        put(context, 0x60, world_address + 8);
+        require(!match_native_water_membership(*bound, active, copied_world), "wrong default world admitted");
+        put(context, 0x60, world_address);
+
+        auto exists = active;
+        exists.predicate_entry_rva = 0x3ccfef0;
+        exists.resolution->resolver_return_rva = 0x3ccff12;
+        exists.body.bytes = exists.body.bytes.first(0x55);
+        require(match_native_water_membership(*bound, exists, copied_world) == NativeWaterMembership::present,
+                "presence incorrectly required or inferred an active bit");
+        auto inactive = active;
+        inactive.predicate_result = false;
+        body[0x8c] = 0;
+        require(match_native_water_membership(*bound, inactive, copied_world) == NativeWaterMembership::present,
+                "allocated inactive token was refused");
+        require(!match_native_water_membership(*bound, active, copied_world), "inconsistent predicate result admitted");
+        auto wrong = inactive;
+        wrong.resolution->receiver += 8;
+        require(!match_native_water_membership(*bound, wrong, copied_world), "unrelated resolver admitted");
+        wrong = inactive;
+        wrong.page_pointer.address -= 8;
+        require(!match_native_water_membership(*bound, wrong, copied_world), "wrong page admitted");
+        wrong = inactive;
+        wrong.body.address += 0xc0;
+        require(!match_native_water_membership(*bound, wrong, copied_world), "wrong body row admitted");
+        put(body, 0x50, handle + 0x01000000);
+        require(match_native_water_membership(*bound, inactive, copied_world) == NativeWaterMembership::absent,
+                "recycled body index remained a member");
+        wrong = inactive;
+        wrong.resolution->resolved = false;
+        wrong.page_pointer = wrong.body = {};
+        require(match_native_water_membership(*bound, wrong, copied_world) == NativeWaterMembership::absent,
+                "qualified failed handle resolution was refused");
+
+        auto direct = token;
+        direct.token = (std::uint64_t{1} << 63) | handle;
+        auto direct_factory = factory;
+        direct_factory.factory_token = direct.token;
+        const auto direct_bound = bind_native_water_factory_world(direct, direct_factory, copied_world);
+        require(direct_bound.has_value(), "direct token world binding refused");
+        auto direct_copy = active;
+        direct_copy.resolution.reset();
+        direct_copy.token_argument = direct.token;
+        put(body, 0x50, handle);
+        body[0x8c] = 1;
+        require(match_native_water_membership(*direct_bound, direct_copy, copied_world) == NativeWaterMembership::active,
+                "direct token did not match active row");
     }
 
     static void verify_retirement(const ObservedWaterToken& cold, const ObservedWaterToken& summer,

@@ -67,6 +67,8 @@ struct NativeWaterTokenWriteCopy {
     // The collector witnesses this instruction executing before copying.
     std::uint32_t executed_store_rva;
     std::uint64_t attachment_generation;
+    // Issued once for the native factory invocation that reached this store.
+    std::uint64_t creation_id;
     std::uint64_t factory_result;
     CopiedNativeBytes attachment;
     // Summer only. Copy the single entry just appended, at its native address.
@@ -76,12 +78,70 @@ struct NativeWaterTokenWriteCopy {
 struct ObservedWaterToken {
     ObservedWaterAttachment attachment;
     std::uint64_t token;
+    std::uint64_t creation_id;
 };
 
 // Match one token store from the same attachment lifetime. A matching token
 // is an opaque identity for a later owner check.
 std::optional<ObservedWaterToken> match_native_water_token_write(
     const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept;
+
+struct NativePhysicsWorldCopy {
+    // One collector-issued generation per native world lifetime.
+    std::uint64_t generation;
+    CopiedNativeBytes context_slot;
+    CopiedNativeBytes context;
+    CopiedNativeBytes fallback_slot;
+    CopiedNativeBytes world;
+};
+
+struct NativeWaterFactoryCopy {
+    std::uint32_t creation_return_rva;
+    std::uint64_t receiver;
+    std::uint64_t factory_token;
+    // The originating attachment captured in the same native creation call chain.
+    std::uint64_t attachment;
+    std::uint64_t attachment_generation;
+    std::uint64_t creation_id;
+};
+
+struct BoundNativeWaterToken {
+    ObservedWaterToken token;
+    std::uint64_t world;
+    std::uint64_t world_generation;
+};
+
+// Bind a witnessed token store to the world that actually produced it.
+std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
+    const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory,
+    const NativePhysicsWorldCopy& world) noexcept;
+
+struct NativeWaterHandleResolution {
+    std::uint32_t resolver_return_rva;
+    std::uint64_t receiver;
+    std::uint64_t token_argument;
+    std::uint32_t handle;
+    bool resolved;
+};
+
+struct NativeWaterMembershipCopy {
+    std::uint32_t predicate_entry_rva;
+    std::uint64_t receiver;
+    std::uint64_t token_argument;
+    bool predicate_result;
+    // Only indirect tokens use the world-local resolver.
+    std::optional<NativeWaterHandleResolution> resolution;
+    CopiedNativeBytes page_pointer;
+    CopiedNativeBytes body;
+};
+
+enum class NativeWaterMembership { absent, present, active };
+
+// Decode the verified concrete predicates from a single owned observation.
+// An absent result describes membership at this observation.
+std::optional<NativeWaterMembership> match_native_water_membership(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
+    const NativePhysicsWorldCopy& world) noexcept;
 
 struct NativeWaterRetirementRequestCopy {
     std::uint32_t cleanup_call_rva;

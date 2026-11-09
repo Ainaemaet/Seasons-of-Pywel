@@ -16,6 +16,16 @@ constexpr std::uint32_t cold_cleanup_queue_call = 0x10912944;
 constexpr std::uint32_t summer_cleanup_queue_call = 0x109992b9;
 constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
 constexpr std::uint32_t drain_token_dispatch = 0x3cd9d7e;
+constexpr std::uint32_t factory_world_return = 0x3505a80;
+constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
+constexpr std::uint32_t world_active_entry = 0x3ccff90;
+constexpr std::uint32_t presence_resolver_return = 0x3ccff12;
+constexpr std::uint32_t active_resolver_return = 0x3ccffb2;
+constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
+constexpr std::uint64_t fallback_world_slot = 0x71ac260;
+constexpr std::uint64_t world_vtable = 0x60df460;
+constexpr std::uint64_t world_factory_vtable = 0x60df198;
+constexpr std::uint64_t world_membership_vtable = 0x60def90;
 constexpr std::uint64_t physics_owner_slot = 0x70ddac8;
 constexpr std::uint64_t physics_owner_vtable = 0x60e16a0;
 constexpr std::uint64_t physics_queue_offset = 0x10750;
@@ -57,6 +67,21 @@ bool matches_physics_queue(std::uint64_t image_base, const NativePhysicsQueueCop
         && queue.owner.address <= max_address - physics_queue_offset
         && queue.owner_queue_link.address == queue.owner.address + physics_queue_offset
         && value_at<std::uint64_t>(queue.owner_queue_link.bytes, 0) == queue.queue_argument;
+}
+
+bool matches_default_physics_world(std::uint64_t image_base, const NativePhysicsWorldCopy& copy) noexcept
+{
+    return image_base != 0 && image_base <= max_address - fallback_world_slot
+        && copy.generation != 0 && present(copy.context_slot, 8) && present(copy.fallback_slot, 8)
+        && present(copy.context, 0x68) && present(copy.world, 0x28)
+        && copy.context_slot.address == image_base + physics_context_slot
+        && value_at<std::uint64_t>(copy.context_slot.bytes, 0) == copy.context.address
+        && copy.fallback_slot.address == image_base + fallback_world_slot
+        && value_at<std::uint64_t>(copy.fallback_slot.bytes, 0) == copy.world.address
+        && value_at<std::uint64_t>(copy.context.bytes, 0x60) == copy.world.address
+        && value_at<std::uint64_t>(copy.world.bytes, 0) == image_base + world_vtable
+        && value_at<std::uint64_t>(copy.world.bytes, 0x18) == image_base + world_factory_vtable
+        && value_at<std::uint64_t>(copy.world.bytes, 0x20) == image_base + world_membership_vtable;
 }
 
 bool is_hda_path(std::string_view path) noexcept
@@ -206,7 +231,7 @@ std::optional<ObservedWaterToken> match_native_water_token_write(
     if (selected.image_base == 0 || selected.image_base > invalid_token - cold_attachment_vtable
         || selected.generation == 0 || copy.attachment_generation != selected.generation
         || copy.attachment.address != selected.address || !present(copy.attachment, 0x1b8)
-        || copy.factory_result == invalid_token) {
+        || copy.creation_id == 0 || copy.factory_result == invalid_token) {
         return std::nullopt;
     }
 
@@ -216,7 +241,7 @@ std::optional<ObservedWaterToken> match_native_water_token_write(
         if ((copy.executed_store_rva == cold_token_store || copy.executed_store_rva == cold_alternate_token_store)
             && table == selected.image_base + cold_attachment_vtable
             && value_at<std::uint64_t>(bytes, 0x1b0) == copy.factory_result) {
-            return ObservedWaterToken{selected, copy.factory_result};
+            return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
         }
         return std::nullopt;
     }
@@ -237,9 +262,93 @@ std::optional<ObservedWaterToken> match_native_water_token_write(
     if (entries <= invalid_token - offset - (sizeof(std::uint64_t) - 1)
         && copy.appended_token.address == entries + offset
         && value_at<std::uint64_t>(copy.appended_token.bytes, 0) == copy.factory_result) {
-        return ObservedWaterToken{selected, copy.factory_result};
+        return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
     }
     return std::nullopt;
+}
+
+std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
+    const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto& attachment = token.attachment;
+    if (factory.creation_return_rva != factory_world_return
+        || token.token == max_address || factory.factory_token != token.token
+        || token.creation_id == 0 || factory.creation_id != token.creation_id
+        || attachment.address == 0 || factory.attachment != attachment.address
+        || attachment.generation == 0 || factory.attachment_generation != attachment.generation
+        || !matches_default_physics_world(attachment.image_base, world)
+        || world.world.address > max_address - 0x18 || factory.receiver != world.world.address + 0x18) {
+        return std::nullopt;
+    }
+    return BoundNativeWaterToken{token, world.world.address, world.generation};
+}
+
+std::optional<NativeWaterMembership> match_native_water_membership(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    const bool active_check = copy.predicate_entry_rva == world_active_entry;
+    if ((!active_check && copy.predicate_entry_rva != world_presence_entry)
+        || copy.token_argument != token.token.token || copy.token_argument == max_address
+        || world.world.address != token.world || world.generation != token.world_generation
+        || !matches_default_physics_world(token.token.attachment.image_base, world)
+        || world.world.address > max_address - 0x10e8 || copy.receiver != world.world.address + 0x20
+        || !present(world.world, 0x128)) {
+        return std::nullopt;
+    }
+
+    constexpr auto direct_token_bit = std::uint64_t{1} << 63;
+    std::uint32_t handle = static_cast<std::uint32_t>(copy.token_argument);
+    if ((copy.token_argument & direct_token_bit) == 0) {
+        const auto& resolved = copy.resolution;
+        const auto return_rva = active_check ? active_resolver_return : presence_resolver_return;
+        if (!resolved || resolved->resolver_return_rva != return_rva
+            || resolved->receiver != copy.receiver + 0x10c8
+            || resolved->token_argument != copy.token_argument) {
+            return std::nullopt;
+        }
+        if (!resolved->resolved) {
+            return copy.predicate_result ? std::nullopt : std::optional{NativeWaterMembership::absent};
+        }
+        handle = resolved->handle;
+    } else if (copy.resolution) {
+        return std::nullopt;
+    }
+
+    constexpr auto invalid_index = std::uint32_t{0xffffff};
+    constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
+    const auto index = handle & invalid_index;
+    const auto last = value_at<std::uint32_t>(world.world.bytes, 0x124);
+    if (index == invalid_index || last == empty_world || index > last) {
+        return copy.predicate_result ? std::nullopt : std::optional{NativeWaterMembership::absent};
+    }
+
+    constexpr auto page_size = std::uint32_t{42};
+    constexpr auto body_stride = std::uint64_t{0xc0};
+    const auto table = value_at<std::uint64_t>(world.world.bytes, 0x40);
+    const auto page_offset = static_cast<std::uint64_t>(index / page_size) * sizeof(std::uint64_t);
+    if (table == 0 || table > max_address - page_offset - 7
+        || !present(copy.page_pointer, 8) || copy.page_pointer.address != table + page_offset) {
+        return std::nullopt;
+    }
+    const auto page = value_at<std::uint64_t>(copy.page_pointer.bytes, 0);
+    const auto body_offset = (index % page_size) * body_stride;
+    if (page == 0 || page > max_address - body_offset - 0x8c
+        || !present(copy.body, active_check ? 0x8d : 0x55) || copy.body.address != page + body_offset) {
+        return std::nullopt;
+    }
+
+    const auto body = copy.body.bytes;
+    const bool present_in_world = (body[0x54] & 3) != 0 && value_at<std::uint32_t>(body, 0x50) == handle;
+    const bool active_in_world = present_in_world && active_check && (body[0x8c] & 1) != 0;
+    if (copy.predicate_result != (active_check ? active_in_world : present_in_world)) {
+        return std::nullopt;
+    }
+    if (!present_in_world) {
+        return NativeWaterMembership::absent;
+    }
+    return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(
