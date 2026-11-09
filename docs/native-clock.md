@@ -311,3 +311,32 @@ game image. The callback transport still must deliver actual thread IDs
 and preserved machine contexts at the verified sites, report gaps, and
 stop all callbacks before the adapter is destroyed. The fixture does
 not qualify a native callback backend or publication.
+
+## Windows context and relay windows
+
+The Windows producer accepts a copied x64 CONTEXT with control and
+integer state. The provider supplies a bounded AVX feature region and
+mask from the same capture. With floating-point and extended state
+available, the producer joins XMM0 to the first 16 bytes of that AVX
+region. Otherwise the copied context has no YMM0. The CPU fixture
+feeds these Windows copies into the field stream and checks that the
+input registers and flags are unchanged.
+
+A near branch at each observation site is an offline transport
+candidate. The twelve spans cover 85 bytes of complete instructions
+without overlap. No direct branch or call into a span's interior was
+seen in the disassembled containing function. That scan does not
+establish the absence of indirect or external entry points.
+
+The two call sites require a call relay followed by a tail jump to
+the original callee. The relay must report pre-call RSP even though
+the original return address is already on the stack. The return
+observer at 0xbdffef must relocate its RIP-relative byte comparison
+against RVA 0x7111428. Other copied instruction spans contain no
+PC-relative operand. The registered store span includes its following
+register move to cover a five-byte branch.
+
+The producer only copies state it is given. The relay still needs
+proof of branch reach, original-instruction replay, machine-state
+restoration, stack and unwind behavior, and callback lifetime in a
+synthetic host. No native relay has been installed.

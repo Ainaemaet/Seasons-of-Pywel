@@ -5,6 +5,11 @@
 
 #ifdef _WIN32
 #include "bootstrap_windows.hpp"
+#include "field_context_windows.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #endif
 
 #include <algorithm>
@@ -1585,6 +1590,66 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
             "a missing store continuation allowed the frame to finish");
 }
 
+#ifdef _WIN32
+CONTEXT make_windows_field_context(const CopiedFieldContext& context)
+{
+    CONTEXT native{};
+    native.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    native.EFlags = 0xad7;
+    native.Rip = context.rip;
+    native.Rsp = context.rsp;
+    native.Rax = context.rax;
+    native.Rbx = context.rbx;
+    native.Rcx = context.rcx;
+    native.Rbp = context.rbp;
+    native.Rdi = context.rdi;
+    native.R13 = context.r13;
+    native.R14 = context.r14;
+    return native;
+}
+
+void verify_windows_field_context()
+{
+    const CopiedFieldContext expected{0x1422a9bf2, 0x1000, 0x2000, 0x3000, 0x4000,
+                                      0x5000, 0x6000, 0x7000, 0x8000, std::nullopt};
+    auto native = make_windows_field_context(expected);
+    native.ContextFlags |= CONTEXT_FLOATING_POINT | CONTEXT_XSTATE;
+    std::array<std::uint8_t, native_field_time_bytes> vector{};
+    for (std::size_t i = 0; i < vector.size(); ++i) {
+        vector[i] = static_cast<std::uint8_t>(i + 1);
+    }
+    std::memcpy(&native.Xmm0, vector.data(), sizeof(native.Xmm0));
+    const auto upper = std::span(vector).subspan(sizeof(native.Xmm0));
+    constexpr auto avx_mask = std::uint64_t{1} << XSTATE_AVX;
+    std::array<std::uint8_t, sizeof(native)> before{};
+    std::memcpy(before.data(), &native, before.size());
+    const auto copy = copy_windows_field_context(native, avx_mask, upper);
+    require(copy && copy->rip == expected.rip && copy->rsp == expected.rsp && copy->rax == expected.rax
+            && copy->rbx == expected.rbx && copy->rcx == expected.rcx && copy->rbp == expected.rbp
+            && copy->rdi == expected.rdi && copy->r13 == expected.r13 && copy->r14 == expected.r14
+            && copy->ymm0 == vector && std::memcmp(before.data(), &native, before.size()) == 0,
+            "Windows context did not preserve registers and flags or join the two YMM0 lanes");
+    const auto without_avx = copy_windows_field_context(native, 0, upper);
+    const auto short_lane = copy_windows_field_context(native, avx_mask, upper.first(15));
+    require(without_avx && !without_avx->ymm0 && short_lane && !short_lane->ymm0,
+            "missing or partial AVX state supplied a day payload");
+
+    for (DWORD flags : {CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT,
+                         CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_XSTATE}) {
+        native.ContextFlags = flags;
+        const auto unavailable = copy_windows_field_context(native, avx_mask, upper);
+        require(unavailable && !unavailable->ymm0, "missing Windows vector state accepted");
+    }
+    native.ContextFlags = CONTEXT_CONTROL;
+    require(!copy_windows_field_context(native), "a control-only context supplied integer registers");
+    native.ContextFlags = CONTEXT_INTEGER;
+    require(!copy_windows_field_context(native), "an integer-only context supplied RIP and RSP");
+    native.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    native.Rsp = 0;
+    require(!copy_windows_field_context(native), "an empty Windows stack pointer entered the field stream");
+}
+#endif
+
 void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTexelRect area,
                                   const ReplaySettings& profiles)
 {
@@ -1602,7 +1667,22 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             return context;
         };
         const auto send = [&](const CopiedFieldContext& context) {
+#ifdef _WIN32
+            auto native = make_windows_field_context(context);
+            std::span<const std::uint8_t> upper;
+            std::uint64_t mask = 0;
+            if (context.ymm0) {
+                native.ContextFlags |= CONTEXT_FLOATING_POINT | CONTEXT_XSTATE;
+                mask = std::uint64_t{1} << XSTATE_AVX;
+                std::memcpy(&native.Xmm0, context.ymm0->data(), sizeof(native.Xmm0));
+                upper = std::span(*context.ymm0).subspan(sizeof(native.Xmm0));
+            }
+            const auto snapshot = copy_windows_field_context(native, mask, upper);
+            require(snapshot.has_value(), "Windows fixture lost its integer context");
+            return capture.observe(thread, *snapshot, f.read, &f);
+#else
             return capture.observe(thread, context, f.read, &f);
+#endif
         };
         const auto open = [&] {
             put(f.stack, 0xbc8, f.copy.image_base + native_field_transition_return);
@@ -1729,6 +1809,9 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
 
     require(profiles.calendar && profiles.fixed && !profiles.refused, "profile fixtures had unexpected results");
     verify_ordered_field_stream(*original, area, profiles);
+#ifdef _WIN32
+    verify_windows_field_context();
+#endif
     verify_field_capture_ingress(*original, area, profiles);
     SeasonSession session(profiles.calendar);
     SessionFieldFixture native;
