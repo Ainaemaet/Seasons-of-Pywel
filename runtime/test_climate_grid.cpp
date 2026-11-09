@@ -181,6 +181,45 @@ void check_native_owner()
     require(demand && demand->texture == *named && demand->timeline == timeline_address
             && demand->timeline_generation == 32 && demand->required_value == 21,
             "matching merged native timeline demand was refused");
+    std::array<std::uint8_t, 0x40> polled_timeline{};
+    constexpr std::uint64_t native_fence = 0x1ac000;
+    put(polled_timeline, 0, upload.image_base + 0x60be980);
+    put(polled_timeline, 0x28, 24);
+    put(polled_timeline, 0x30, 21);
+    put(polled_timeline, 0x38, native_fence);
+    const pywel::NativeClimateD3D12FencePoll poll{
+        *named, upload.upload_id, 32, 0x3c07a66, 0x33ba094, 0x3b74dd3, timeline_address,
+        native_fence, 21, linked.entry, {timeline_address, polled_timeline}
+    };
+    using pywel::matches_d3d12_climate_fence_poll;
+    require(matches_d3d12_climate_fence_poll(*demand, poll), "fresh native fence completion was refused");
+    auto wrong_poll = poll;
+    wrong_poll.texture.generation++;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "reused texture address accepted");
+    wrong_poll = poll;
+    wrong_poll.timeline_generation++;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "reused timeline address accepted");
+    wrong_poll = poll;
+    wrong_poll.upload_id++;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "poll from another upload accepted");
+    wrong_poll = poll;
+    wrong_poll.native_receiver++;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "unrelated native fence accepted");
+    wrong_poll = poll;
+    wrong_poll.poll_return_rva = 0x3c07a70;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "dependency fallback accepted as a poll");
+    wrong_poll = poll;
+    wrong_poll.entry.address += 0x10;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "poll of a different texture slot accepted");
+    wrong_poll = poll;
+    wrong_poll.native_completed_value = 20;
+    put(polled_timeline, 0x30, 20);
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "old cache accepted over fresh completion");
+    wrong_poll.native_completed_value = std::numeric_limits<std::uint64_t>::max();
+    put(polled_timeline, 0x28, wrong_poll.native_completed_value);
+    put(polled_timeline, 0x30, wrong_poll.native_completed_value);
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "device removal sentinel accepted");
+
     auto wrong_link = linked;
     wrong_link.previous_entry = {};
     require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "unverified larger value accepted");
@@ -362,7 +401,7 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
+                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, 8 fence-poll refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

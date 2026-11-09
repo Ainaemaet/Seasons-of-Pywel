@@ -301,7 +301,42 @@ std::optional<ClimateD3D12TimelineLink> match_d3d12_climate_timeline_link(
         return std::nullopt;
     }
 
-    return ClimateD3D12TimelineLink{named, copy.upload_id, copy.timeline.address, copy.timeline_generation, retained};
+    return ClimateD3D12TimelineLink{named, copy.upload_id, copy.timeline.address, copy.timeline_generation,
+                                    retained, upload.image_base, copy.entry.address};
+}
+
+bool matches_d3d12_climate_fence_poll(
+    const ClimateD3D12TimelineLink& link, const NativeClimateD3D12FencePoll& poll) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint64_t fence_table = 0x60be980;
+    constexpr std::uint32_t texture_poll_return = 0x3c07a66;
+    constexpr std::uint32_t timeline_getter_return = 0x33ba094;
+    constexpr std::uint32_t native_fence_return = 0x3b74dd3;
+    constexpr std::uint64_t max_value = std::numeric_limits<std::int64_t>::max();
+
+    if (poll.texture != link.texture || link.upload_id == 0 || poll.upload_id != link.upload_id
+        || link.timeline_generation == 0 || poll.timeline_generation != link.timeline_generation
+        || poll.poll_return_rva != texture_poll_return || poll.getter_return_rva != timeline_getter_return
+        || poll.native_return_rva != native_fence_return || link.required_value == 0
+        || !present(poll.entry, 0x10) || poll.entry.address != link.entry_address
+        || !present(poll.timeline, 0x40) || poll.timeline.address != link.timeline
+        || poll.getter_receiver != link.timeline || poll.native_receiver == 0
+        || link.image_base == 0 || link.image_base > std::numeric_limits<std::uint64_t>::max() - fence_table) {
+        return false;
+    }
+
+    const auto entry = poll.entry.bytes;
+    const auto timeline = poll.timeline.bytes;
+    const auto cache = value_at<std::uint64_t>(timeline, 0x28);
+    return value_at<std::uint64_t>(entry, 0) == link.timeline
+        && value_at<std::uint64_t>(entry, 8) == link.required_value
+        && value_at<std::uint64_t>(timeline, 0) == link.image_base + fence_table
+        && value_at<std::uint64_t>(timeline, 0x38) == poll.native_receiver
+        && value_at<std::uint64_t>(timeline, 0x30) == poll.native_completed_value
+        && poll.native_completed_value >= link.required_value
+        && cache >= poll.native_completed_value && cache <= max_value;
 }
 
 OriginalClimateMap::OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original)

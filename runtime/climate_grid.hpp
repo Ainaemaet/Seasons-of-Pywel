@@ -100,6 +100,8 @@ struct ClimateD3D12TimelineLink {
     std::uint64_t timeline;
     std::uint64_t timeline_generation;
     std::uint64_t required_value;
+    std::uint64_t image_base;
+    std::uint64_t entry_address;
 };
 
 // Match the engine's retained timeline demand for this named texture and
@@ -108,6 +110,26 @@ struct ClimateD3D12TimelineLink {
 std::optional<ClimateD3D12TimelineLink> match_d3d12_climate_timeline_link(
     const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& upload,
     const NativeClimateD3D12TimelineCopy& copy) noexcept;
+
+struct NativeClimateD3D12FencePoll {
+    ClimateTextureLifetime texture;
+    std::uint64_t upload_id;
+    std::uint64_t timeline_generation;
+    std::uint32_t poll_return_rva;
+    std::uint32_t getter_return_rva;
+    std::uint32_t native_return_rva;
+    std::uint64_t getter_receiver;
+    std::uint64_t native_receiver;
+    std::uint64_t native_completed_value;
+    CopiedNativeBytes entry;
+    // Copy at the consumer comparison, before the texture slot is cleared.
+    CopiedNativeBytes timeline;
+};
+
+// Match a fresh native completed-value read and the engine's subsequent
+// comparison for this retained demand. This only qualifies the fence poll.
+bool matches_d3d12_climate_fence_poll(
+    const ClimateD3D12TimelineLink& link, const NativeClimateD3D12FencePoll& poll) noexcept;
 
 enum class ClimateUploadFormat { unknown, rgba8 };
 
