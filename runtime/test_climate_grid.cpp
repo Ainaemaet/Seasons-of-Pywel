@@ -151,7 +151,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         fence_receiver_range, fence_methods_range, worker_stack_range, foreign_context_range, foreign_holder_range,
         foreign_receiver_range, foreign_copy_stack_range, foreign_array_range,
         auxiliary_context_range, auxiliary_holder_range, auxiliary_receiver_range,
-        resource_stack_range, resource_backend_range, resource_device_range, resource_methods_range, range_count
+        resource_stack_range, resource_backend_range, resource_device_range, resource_methods_range,
+        second_queue_range, second_native_queue_range, second_timeline_range, second_fence_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -1319,12 +1320,36 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     memory.ranges[resource_device_range] = {resource_device, resource_device_bytes};
     memory.ranges[resource_methods_range] = {resource_methods, resource_methods_bytes};
 
-    constexpr std::uint64_t preamble = 6;
+    const auto make_prior_poll = [&](std::uint32_t rva, std::uint64_t value) {
+        return NativeClimateRegisters{.thread = foreign_thread, .rva = rva,
+            .rax = rva == 0x3b74dd0 ? native_fence_table : value, .rbx = native_timeline.address,
+            .rcx = poll.native_receiver, .rsp = fence_stack};
+    };
+    constexpr std::uint64_t prior_value = 9;
+    auto prior_execute = foreign_execute;
+    prior_execute.rsp = foreign_stack;
+    const std::array prior_observations{
+        make_prior_poll(0x3b74dd0, 0),
+        make_prior_poll(0x3b74dd3, prior_value - 1),
+        prior_execute,
+        NativeClimateRegisters{.thread = foreign_thread, .rva = 0x3b80ef7,
+            .rdi = foreign_context, .rsp = foreign_stack, .r13 = submit.queue.address},
+        NativeClimateRegisters{.thread = foreign_thread, .rva = 0x3b80844,
+            .rcx = submit.signal.receiver, .rdx = submit.signal_fence,
+            .rsi = native_timeline.address, .rdi = submit.queue.address, .rsp = signal_stack,
+            .r8 = prior_value, .r9 = signal_target},
+        NativeClimateRegisters{.thread = foreign_thread, .rva = 0x3b80847, .rbx = prior_value,
+            .rsi = native_timeline.address, .rdi = submit.queue.address, .rsp = signal_stack},
+        make_prior_poll(0x3b74dd0, 0),
+        make_prior_poll(0x3b74dd3, prior_value)
+    };
+    const std::array inventory{submit.queue.address};
+    constexpr std::uint64_t preamble = 6 + prior_observations.size();
     const auto source_ordinal = [&](std::uint64_t ordinal) {
         return ordinal + preamble + (ordinal > request.ordinal ? 2 : 0);
     };
     const auto coverage = [&](std::uint64_t through_ordinal) {
-        return ClimateObservationCoverage{1, source_ordinal(through_ordinal), true, true};
+        return ClimateObservationCoverage{1, source_ordinal(through_ordinal), true, true, true};
     };
     const auto seal = [&](ClimateObservationProducer& candidate, std::uint64_t last) {
         return candidate.finish(baseline, coverage(last));
@@ -1355,16 +1380,30 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         r.worker_stack = worker_stack;
         return send(producer, ordinal, r);
     };
-    const auto start_request = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset = true) {
-        if (!reset_list(producer, 1, command_context.address, recorded.receiver, recorded.list.address,
-                        reset_holder[0x10] == 5, true)
+    const auto begin_prior_queue_window = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset,
+                                              std::span<const std::uint64_t> known_queues) {
+        if (!producer.set_queue_inventory(known_queues, read, &memory)
+            || !reset_list(producer, 1, command_context.address, recorded.receiver, recorded.list.address,
+                           reset_holder[0x10] == 5, true)
             || !reset_list(producer, 3, foreign_context, foreign_receiver, foreign_holder, false, true)) {
             return false;
         }
         const bool auxiliary_ready = auxiliary_reset
             ? reset_list(producer, 5, auxiliary_context, auxiliary_receiver, auxiliary_holder, false, *auxiliary_reset)
             : producer.unrelated(5) && producer.unrelated(6);
-        return auxiliary_ready && send(producer, request.ordinal, request_registers);
+        return auxiliary_ready;
+    };
+    const auto feed_prior_work = [&](ClimateObservationProducer& producer, std::span<const NativeClimateRegisters> work) {
+        for (std::size_t i = 0; i < work.size(); ++i) {
+            if (!producer.observe(ClimateCaptured{7 + i, work[i]}, read, &memory)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto start_request = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset = true) {
+        return begin_prior_queue_window(producer, auxiliary_reset, inventory)
+            && feed_prior_work(producer, prior_observations) && send(producer, request.ordinal, request_registers);
     };
     const auto allocate_resource = [&](ClimateObservationProducer& producer, std::uint32_t route = standard_create,
                                        std::uint64_t initial_resource = 0, std::uint32_t result = 0,
@@ -1577,11 +1616,76 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     require(!send_upload(rebound_creation), "initial upload accepted a different native resource");
     write_u64(resource_graphics_bytes, 0x100, resource_address);
 
+    const auto prior_work_refuses = [&](const auto& work) {
+        ClimateObservationProducer candidate(name.image_base);
+        require(begin_prior_queue_window(candidate, true, inventory), "prior queue fixture could not start");
+        return !feed_prior_work(candidate, work) || !send(candidate, request.ordinal, request_registers);
+    };
+    auto bad_prior_work = prior_observations;
+    bad_prior_work[7].rax = prior_value - 1;
+    require(prior_work_refuses(bad_prior_work), "an incomplete fresh poll certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[7].rax = prior_value + 1;
+    require(prior_work_refuses(bad_prior_work), "an unexplained fence advance certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[5].rax = 0x80004005u;
+    require(prior_work_refuses(bad_prior_work), "a failed Signal certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[5].rsp += 8;
+    require(prior_work_refuses(bad_prior_work), "a mismatched Signal return certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[7].thread += 1;
+    require(prior_work_refuses(bad_prior_work), "a mismatched poll return certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[1].rax = prior_value;
+    require(prior_work_refuses(bad_prior_work), "a fence value already completed before Signal certified earlier work");
+    bad_prior_work = prior_observations;
+    bad_prior_work[2].r13 += 8;
+    require(prior_work_refuses(bad_prior_work), "an unregistered Execute queue was admitted");
+    bad_prior_work = prior_observations;
+    std::rotate(bad_prior_work.begin() + 2, bad_prior_work.begin() + 4, bad_prior_work.end());
+    require(prior_work_refuses(bad_prior_work), "a new Execute after Signal left a stale drain proof valid");
+
+    constexpr std::uint64_t second_engine = 0xa10000, second_native = 0xa20000;
+    constexpr std::uint64_t second_timeline = 0xa30000, second_fence = 0xa40000;
+    auto second_queue_bytes = queue_bytes;
+    std::array<std::uint8_t, 0x40> second_timeline_bytes{};
+    std::ranges::copy(native_timeline.bytes.first(0x40), second_timeline_bytes.begin());
+    write_u64(second_queue_bytes, 0x118, second_timeline);
+    write_u64(second_queue_bytes, 0x3e8, second_native);
+    write_u64(second_timeline_bytes, 8, second_engine);
+    write_u64(second_timeline_bytes, 0x38, second_fence);
+    memory.ranges[second_queue_range] = {second_engine, second_queue_bytes};
+    memory.ranges[second_native_queue_range] = {second_native, native_queue_bytes};
+    memory.ranges[second_timeline_range] = {second_timeline, second_timeline_bytes};
+    memory.ranges[second_fence_range] = {second_fence, fence_receiver_bytes};
+    const std::array two_queues{submit.queue.address, second_engine};
+    ClimateObservationProducer undrained_queue(name.image_base);
+    require(begin_prior_queue_window(undrained_queue, true, two_queues) && feed_prior_work(undrained_queue, prior_observations)
+            && !send(undrained_queue, request.ordinal, request_registers), "one drained queue masked another unproven queue");
+    ClimateObservationProducer duplicate_inventory(name.image_base);
+    const std::array duplicate_queues{submit.queue.address, submit.queue.address};
+    require(!duplicate_inventory.set_queue_inventory(duplicate_queues, read, &memory), "duplicate queue inventory admitted");
+    ClimateObservationProducer shared_fence(name.image_base);
+    require(begin_prior_queue_window(shared_fence, true, two_queues), "shared-fence fixture could not start");
+    bad_prior_work = prior_observations;
+    bad_prior_work[4].rdi = second_engine;
+    bad_prior_work[4].rcx = second_native;
+    require(!feed_prior_work(shared_fence, bad_prior_work), "another queue could signal a primary fence");
+
+    ClimateObservationProducer rebound_queue(name.image_base);
+    require(begin_prior_queue_window(rebound_queue, true, inventory) && feed_prior_work(rebound_queue, prior_observations),
+            "queue rebind fixture could not drain its original identity");
+    write_u64(queue_bytes, 0x3e8, second_native);
+    require(!send(rebound_queue, request.ordinal, request_registers), "rebound queue retained the old drain proof");
+    write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
+
     for (auto incomplete : {
-            ClimateObservationCoverage{1, source_ordinal(through), false, true},
-            ClimateObservationCoverage{1, source_ordinal(through), true, false},
-            ClimateObservationCoverage{2, source_ordinal(through), true, true},
-            ClimateObservationCoverage{1, source_ordinal(through + 1), true, true}
+            ClimateObservationCoverage{1, source_ordinal(through), false, true, true},
+            ClimateObservationCoverage{1, source_ordinal(through), true, false, true},
+            ClimateObservationCoverage{1, source_ordinal(through), true, true, false},
+            ClimateObservationCoverage{2, source_ordinal(through), true, true, true},
+            ClimateObservationCoverage{1, source_ordinal(through + 1), true, true, true}
          }) {
         ClimateObservationProducer incomplete_coverage(name.image_base);
         replay_registers(incomplete_coverage);
@@ -1647,6 +1751,10 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         return !send(candidate, last + 1, registers) && !candidate.unrelated(source_ordinal(last + 2))
             && !seal(candidate, last + 1);
     };
+    for (auto rva : {0x3b80910u, 0x3b80c20u, 0x3b809c0u}) {
+        require(refuses_native_change(upload_regs.ordinal, {.rva = rva, .rcx = submit.queue.address}),
+                "queue destruction, clear or initialization retained the old inventory");
+    }
     require(refuses_native_change(upload_regs.ordinal, {.rva = 0x416b6a0, .rcx = name.graphics_texture.address}),
             "texture clear retained the old graphics lifetime");
     require(refuses_native_change(signal_return.ordinal, {.rva = 0x3b814f0, .rcx = native_timeline.address}),

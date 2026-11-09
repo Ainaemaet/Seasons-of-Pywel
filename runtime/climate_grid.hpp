@@ -698,7 +698,9 @@ struct NativeClimateRegisters {
 struct ClimateObservationCoverage {
     std::uint64_t first_ordinal = 0, through_ordinal = 0;
     bool callbacks_complete = false;
-    bool prior_queue_work_drained = false;
+    bool queue_inventory_complete = false;
+    // Includes any work queued before observations began.
+    bool primary_fence_writers_exclusive = false;
 };
 
 // One candidate on a serialized observation stream. The source associates
@@ -708,13 +710,14 @@ class ClimateObservationProducer {
 public:
     explicit ClimateObservationProducer(std::uint64_t image_base) noexcept : image_base_(image_base) {}
 
+    bool set_queue_inventory(std::span<const std::uint64_t> queues, NativeRangeReader read, void* context);
     bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
     bool unrelated(std::uint64_t ordinal);
     bool invalidate(const ClimateCaptureInvalidation& event);
     void mark_lost() noexcept { failed_ = true; }
 
-    // The source accounts for alternate writers and work queued before this window.
-    // Each submitted recording also needs an observed successful Reset.
+    // The source accounts for alternate writers and inventory completeness.
+    // The producer derives drain evidence before selecting the worker.
     std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
                                              const ClimateObservationCoverage& coverage);
 
@@ -722,6 +725,10 @@ private:
     bool accept_ordinal(std::uint64_t ordinal) noexcept;
     bool append_unrelated();
     bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+
+    bool queues_drained(NativeRangeReader read, void* context) const;
+    bool observe_prior_queue_work(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+    bool valid_queue_signal(const NativeClimateRegisters& registers, NativeRangeReader read, void* context) const;
 
     bool observe_resource_allocation(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
     bool observe_competing_copy(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
@@ -746,6 +753,18 @@ private:
     struct ResourceAllocation {
         std::uint64_t stack = 0, graphics = 0, resource = 0;
     } resource_allocation_{};
+
+    enum class QueueOperation { idle, execute, signal, poll };
+    struct ObservedQueue {
+        std::uint64_t engine = 0, native = 0, timeline = 0, fence = 0;
+        std::uint64_t thread = 0, stack = 0, argument = 0;
+        std::uint64_t last_execute = 0, last_signal = 0;
+        std::uint64_t signalled_value = 0, completed_value = 0;
+        QueueOperation operation = QueueOperation::idle;
+        bool sampled = false;
+    };
+    std::array<ObservedQueue, 16> queues_{};
+    std::size_t queue_count_ = 0;
 
     ClimateD3D12RequestCapture capture_;
     std::uint64_t image_base_;

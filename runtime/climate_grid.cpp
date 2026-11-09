@@ -70,6 +70,10 @@ constexpr std::uint32_t native_fence_return = 0x3b74dd3;
 constexpr std::uint32_t timeline_getter_return = 0x33ba094;
 constexpr std::uint64_t max_fence_value = std::numeric_limits<std::int64_t>::max();
 constexpr std::uint64_t queue_table = 0x60be910;
+constexpr std::uint32_t queue_clear_rva = 0x3b80c20;
+constexpr std::uint32_t queue_destroy_rva = 0x3b80910;
+constexpr std::uint32_t queue_initialize_rva = 0x3b809c0;
+constexpr std::uint32_t queue_wait_call_rva = 0x3b808cb;
 constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
 constexpr std::uint64_t graphics_table = 0x6132b90;
@@ -111,6 +115,18 @@ bool matches_com_call(const ClimateRangeCopy& copy, std::uint64_t receiver,
                       std::uint64_t slot, std::uint64_t target) noexcept
 {
     return target != 0 && copy_pointer(copy, copy_pointer(copy, receiver, 0), slot) == target;
+}
+
+bool same_queue_identity(const ClimateRangeCopy& copy, std::uint64_t image_base,
+                         std::uint64_t queue, std::uint64_t native, std::uint64_t timeline, std::uint64_t fence) noexcept
+{
+    return native != 0 && timeline != 0 && fence != 0
+        && copy_pointer(copy, queue, 0) == image_base + queue_table
+        && copy_pointer(copy, queue, 0x3e8) == native
+        && copy_pointer(copy, queue, 0x118) == timeline
+        && copy_pointer(copy, timeline, 0) == image_base + fence_table
+        && copy_pointer(copy, timeline, 8) == queue
+        && copy_pointer(copy, timeline, 0x38) == fence;
 }
 
 bool is_climate_resource_descriptor(std::span<const std::uint8_t> bytes) noexcept
@@ -1977,6 +1993,138 @@ std::optional<OriginalClimateMap> ClimateD3D12RequestCapture::finish(
     return capture_.finish(baseline, captured_through, true);
 }
 
+bool ClimateObservationProducer::set_queue_inventory(
+    std::span<const std::uint64_t> queues, NativeRangeReader read, void* context)
+{
+    if (failed_ || closed_ || last_ordinal_ != 0 || queue_count_ != 0 || image_base_ != 0x140000000
+        || queues.empty() || queues.size() > queues_.size()) {
+        failed_ = true;
+        return false;
+    }
+    const ClimateRangeCopy copy{read, context};
+    for (const auto engine : queues) {
+        const auto native = copy_pointer(copy, engine, 0x3e8);
+        const auto timeline = copy_pointer(copy, engine, 0x118);
+        const auto fence = copy_pointer(copy, timeline, 0x38);
+        if (!same_queue_identity(copy, image_base_, engine, native, timeline, fence)
+            || std::ranges::any_of(std::span(queues_).first(queue_count_), [=](const ObservedQueue& queue) {
+                return engine == queue.engine || native == queue.native || timeline == queue.timeline || fence == queue.fence;
+            })) {
+            failed_ = true;
+            return false;
+        }
+        queues_[queue_count_++] = {engine, native, timeline, fence};
+    }
+    return true;
+}
+
+bool ClimateObservationProducer::queues_drained(NativeRangeReader read, void* context) const
+{
+    const ClimateRangeCopy copy{read, context};
+    return queue_count_ != 0 && std::ranges::all_of(std::span(queues_).first(queue_count_), [&](const ObservedQueue& queue) {
+        return queue.operation == QueueOperation::idle && queue.sampled && queue.last_signal > queue.last_execute
+            && queue.signalled_value != 0 && queue.completed_value == queue.signalled_value
+            && same_queue_identity(copy, image_base_, queue.engine, queue.native, queue.timeline, queue.fence);
+    });
+}
+
+bool ClimateObservationProducer::valid_queue_signal(
+    const NativeClimateRegisters& r, NativeRangeReader read, void* context) const
+{
+    const ClimateRangeCopy copy{read, context};
+    const auto queues = std::span(queues_).first(queue_count_);
+    const auto queue = std::ranges::find(queues, r.rdi, &ObservedQueue::engine);
+    if (queue == queues.end() || queue->native != r.rcx
+        || !same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)
+        || !matches_com_call(copy, r.rcx, 0x70, r.r9)
+        || r.rdx == 0 || copy_pointer(copy, r.rsi, 0) != image_base_ + fence_table
+        || copy_pointer(copy, r.rsi, 0x38) != r.rdx) {
+        return false;
+    }
+    return std::ranges::none_of(queues, [&](const ObservedQueue& owner) {
+        return (owner.timeline == r.rsi || owner.fence == r.rdx)
+            && (owner.engine != queue->engine || owner.timeline != r.rsi || owner.fence != r.rdx);
+    });
+}
+
+bool ClimateObservationProducer::observe_prior_queue_work(
+    const NativeClimateRegisters& r, NativeRangeReader read, void* context)
+{
+    const ClimateRangeCopy copy{read, context};
+    const auto queues = std::span(queues_).first(queue_count_);
+    const bool polling = r.rva == fence_call_rva || r.rva == native_fence_return;
+    const bool executing = r.rva == execute_call_rva || r.rva == execute_return_rva;
+    const auto queue = polling ? std::ranges::find(queues, r.rbx, &ObservedQueue::timeline)
+        : std::ranges::find(queues, executing ? r.r13 : r.rdi, &ObservedQueue::engine);
+    if (queue == queues.end()) {
+        // A poll on an unrelated fence cannot count toward this inventory.
+        return polling && (r.rva != fence_call_rva
+            || std::ranges::find(queues, r.rcx, &ObservedQueue::fence) == queues.end());
+    }
+    if (r.rsp == 0 || !same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)) {
+        return false;
+    }
+
+    if (r.rva == signal_call_rva && !valid_queue_signal(r, read, context)) {
+        return false;
+    }
+    if (!polling && !executing && r.rsi != queue->timeline) {
+        return true;
+    }
+
+    const auto operation = polling ? QueueOperation::poll : executing ? QueueOperation::execute : QueueOperation::signal;
+    const bool entering = r.rva == fence_call_rva || r.rva == execute_call_rva || r.rva == signal_call_rva;
+    if (entering) {
+        if (queue->operation != QueueOperation::idle) {
+            return false;
+        }
+        if (operation == QueueOperation::poll) {
+            if (r.rcx != queue->fence || copy_pointer(copy, r.rcx, 0) != r.rax
+                || copy_pointer(copy, r.rax, 0x40) == 0
+                || copy_pointer(copy, image_base_ + fence_table, 8) != image_base_ + fence_wrapper_rva) {
+                return false;
+            }
+        } else if (operation == QueueOperation::execute) {
+            if (!check_submitted_writes(r, false, read, context)) {
+                return false;
+            }
+        } else if (!queue->sampled || r.r8 > max_fence_value
+                   || r.r8 <= queue->completed_value || r.r8 <= queue->signalled_value) {
+            return false;
+        }
+        queue->operation = operation;
+        queue->thread = r.thread;
+        queue->stack = r.rsp;
+        queue->argument = executing ? r.rdi : r.r8;
+        return true;
+    }
+
+    if (queue->operation != operation || queue->thread != r.thread || queue->stack != r.rsp) {
+        return false;
+    }
+    if (operation == QueueOperation::execute) {
+        if (r.rdi != queue->argument) {
+            return false;
+        }
+        queue->last_execute = last_ordinal_;
+    } else if (operation == QueueOperation::signal) {
+        if (r.rbx != queue->argument || static_cast<std::int32_t>(static_cast<std::uint32_t>(r.rax)) < 0) {
+            return false;
+        }
+        queue->signalled_value = queue->argument;
+        queue->last_signal = last_ordinal_;
+    } else {
+        if (r.rax > max_fence_value || r.rax < queue->completed_value
+            || (queue->last_signal != 0 && r.rax > queue->signalled_value)) {
+            return false;
+        }
+        queue->completed_value = r.rax;
+        queue->sampled = true;
+    }
+    queue->operation = QueueOperation::idle;
+    return true;
+}
+
 bool ClimateObservationProducer::accept_ordinal(std::uint64_t ordinal) noexcept
 {
     if (failed_ || closed_ || ordinal == 0 || (last_ordinal_ != 0
@@ -2142,8 +2290,11 @@ bool ClimateObservationProducer::check_submitted_writes(
     const NativeClimateRegisters& r, bool belongs, NativeRangeReader read, void* context)
 {
     const ClimateRangeCopy copy{read, context};
-    if (copy_pointer(copy, r.r13, 0) != image_base_ + queue_table
-        || copy_pointer(copy, r.r13, 0x3e8) != r.rcx || !matches_com_call(copy, r.rcx, 0x50, r.r9)) {
+    const auto queues = std::span(queues_).first(queue_count_);
+    const auto queue = std::ranges::find(queues, r.r13, &ObservedQueue::engine);
+    if (queue == queues.end() || queue->native != r.rcx
+        || !same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)
+        || !matches_com_call(copy, r.rcx, 0x50, r.r9)) {
         return false;
     }
     if (copy_pointer(copy, r.rdi, 0) != image_base_ + context_table) {
@@ -2233,6 +2384,24 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         return copy_pointer(copy, stack, offset) == image_base_ + expected;
     };
     const auto ordinal = last_ordinal_;
+    if (r.rva == queue_initialize_rva || r.rva == queue_clear_rva || r.rva == queue_destroy_rva) {
+        return false;
+    }
+    const auto queues = std::span(queues_).first(queue_count_);
+    if (r.rva == fence_destroy_rva
+        && std::ranges::find(queues, r.rcx, &ObservedQueue::timeline) != queues.end()) {
+        return false;
+    }
+    if (r.rva == queue_wait_call_rva) {
+        const auto queue = std::ranges::find(queues, r.rdi, &ObservedQueue::engine);
+        return queue != queues.end() && queue->native == r.rcx
+            && same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)
+            && matches_com_call(copy, r.rcx, 0x78, r.r9) && append_unrelated();
+    }
+    if (worker_.invocation == 0 && (r.rva == execute_call_rva || r.rva == execute_return_rva
+        || r.rva == signal_call_rva || r.rva == signal_return_rva || r.rva == fence_call_rva || r.rva == native_fence_return)) {
+        return observe_prior_queue_work(r, read, context);
+    }
     if (r.rva == climate_worker_entry) {
         if (r.rsp == 0 || r.worker_stack != r.rsp) {
             return false;
@@ -2254,6 +2423,9 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         if (capture_.begin(ClimateCaptured{ordinal, NativeClimateLoadRequest{
                 image_base_, frame, climate_worker_return, r.rdx, r.r9
             }}, read, context)) {
+            if (!queues_drained(read, context)) {
+                return false;
+            }
             worker_ = frame;
             worker_stack_ = r.rsp;
             owner_ = r.r9;
@@ -2487,6 +2659,9 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
                            static_cast<std::uint32_t>(r.rdx), recording_generation_},
                        &ClimateD3D12RequestCapture::observe_execute_call);
     case signal_call_rva:
+        if (!valid_queue_signal(r, read, context)) {
+            return false;
+        }
         if (belongs) {
             timeline_ = r.rsi;
             fence_ = r.rdx;
@@ -2526,7 +2701,7 @@ std::optional<OriginalClimateMap> ClimateObservationProducer::finish(
     });
     return capture_.finish(baseline, last_ordinal_, !failed_ && !pending_reset
         && coverage.first_ordinal == first_ordinal_ && coverage.through_ordinal == last_ordinal_
-        && coverage.callbacks_complete && coverage.prior_queue_work_drained);
+        && coverage.callbacks_complete && coverage.queue_inventory_complete && coverage.primary_fence_writers_exclusive);
 }
 
 std::optional<ClimateTransfer> OriginalClimateMap::prepare_shift(ClimateTexelRect area, float shift_c) const

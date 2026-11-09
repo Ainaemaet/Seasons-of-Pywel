@@ -489,12 +489,36 @@ resets, changing list identities and table overflow refuse capture.
 The observer bounds list identities, list/resource pairs and early
 submitted resource identities to 64 each.
 
-The pinned engine queue table at 0x60be910 links slot +8 to the observed
-Execute wrapper. The replay receives the source's exact covered ordinal
-range, callback completeness, and confirmation that earlier queue
-work had drained. A reset clears recorded commands. It cannot erase
-already submitted work, so the replay checks these separately. The
-current receipt is exercised by CPU fixtures. Creation-only list starts,
-list destruction, other texture writers and alternate submissions still
-need qualification from a live source. An unknown callback, ordinal gap
-or reported loss refuses publication.
+### Queue work before the selected worker
+
+The producer accepts an inventory of typed engine queues before the
+first stream event. Each queue at table 0x60be910 retains its native
+queue at +0x3e8 and its primary timeline at +0x118. The timeline at
+table 0x60be980 points back to that engine queue at +8 and retains the
+native fence at +0x38. Queue, receiver, timeline, and fence identities
+must each be unique and must match again at the worker boundary.
+
+For every queue, the producer observes a fresh completed fence value,
+a later successful Signal at a strictly larger value, and a fresh
+same-fence poll reaching that value. The Signal must follow the last
+observed Execute. The paired callback sites are 0x3b80ef4 and 0x3b80ef7
+for Execute, 0x3b80844 and 0x3b80847 for Signal, and 0x3b74dd0 and
+0x3b74dd3 for GetCompletedValue. Each pair matches the thread and stack,
+and the queue operations cannot overlap within this preamble. The
+pinned Wait at 0x3b808cb does not signal or submit a list.
+
+The fresh value must equal the last observed Signal. A value already
+complete before Signal, a failed or missing return, an unexplained
+advance, or later Execute leaves the queue unproven. Observed queue
+clear, destruction, initialization, or tracked fence retirement
+invalidates the inventory. A different queue cannot signal a tracked
+primary fence through the qualified wrapper.
+
+This observes drain of work queued through the recorded Signal. Reset
+does not discharge previously submitted commands. The source still
+needs complete inventory and callback coverage and proof that each
+primary fence has a single writer, including work queued before the
+stream began. The queue constructor and fence creation references in
+the pinned file are leads for that proof. The offline fixture supplies
+the coverage receipt. List creation and retirement, additional writer
+routes and live observation remain pending.
