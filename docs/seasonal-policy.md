@@ -400,6 +400,29 @@ around the clear. Column, shared-block and released-block paths
 need separate evidence. The relationship between the queue request
 and a seasonal physics attachment change remains unverified.
 
+### Physics notification and navigation reset
+
+The field setup at 0xb94d91 passes the same physics provider it
+publishes at 0x70dbfe0. The field stores that provider at +0x210 and
+registers a callback through its +0x138 slot. The callback thunk at
+0xab8dd0 leads to 0xab3b30.
+
+On its guarded path, the callback passes the event token to
+getBodyPhysicsData at 0x3514e00. The default world branch calls the
+body accessor at 0x3514f0f and reads the row's retained scene
+reference at +0xb8. The scene bounds helper at 0x824190 can produce
+the region key through the linked object. The callback queues bounds
+and that key at 0xab3de0 with both mode bytes clear. Event kind 1
+skips that queue call. The four (1,0) keyed callers inspected use
+the scene bounds helper, while the (0,1) call at 0xb96e9a is wired
+through the phase termination path.
+
+The registration and keyed branch establish a native path from a
+physics token to a navigation reset request. The retirement drain's
++0x210 dispatch has a separate target. Its delivery of this callback
+for a seasonal token has yet to be witnessed, as has physical
+player contact.
+
 ### Navigation shape contribution
 
 The default world bounds collector at 0x45b5100 delegates through
