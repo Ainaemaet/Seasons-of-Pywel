@@ -477,3 +477,27 @@ unwind to their original returns. All gateway registration and execution
 in this round used standalone processes. Redirect installation, actual
 game-site execution, broader machine-state qualification and native
 publication remain gated.
+
+## Detached redirect transaction
+
+The byte transaction acquires exclusion before it reads all twelve source
+spans. Every original must match before the first write. Installation writes
+each redirect in order and checks the complete span. The backend releases
+exclusion only after it has synchronized the final bytes.
+
+A failed or uncertain write marks its span for restoration. The transaction
+verifies originals in reverse order before it releases exclusion. If a read,
+write or barrier completion fails, it retains its remaining work and the
+barrier for a retry. A span with bytes outside the two known values is held
+without another write.
+
+Restoration after a completed installation reacquires exclusion and checks all
+redirects before it writes. A change made outside the barrier is refused even
+if it resembles a partial write. A failed barrier exit does not give that
+transaction ownership of the changed span.
+
+The standalone fixture exercised the transaction on owned byte arrays. It
+did not patch an executable site. Pairing the transaction with the exact
+gateway registrations and qualifying a native execution barrier remain
+separate. Restored site bytes alone do not establish that old relay paths
+have drained.

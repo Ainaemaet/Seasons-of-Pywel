@@ -8,6 +8,10 @@
 #include <limits>
 #include <stdexcept>
 
+#ifdef PYWEL_TEST_FIELD_REDIRECT
+void verify_field_redirect_transaction(const std::array<pywel::FieldRelayCode, pywel::field_relay_count>& plan);
+#endif
+
 #ifdef PYWEL_TEST_WINDOWS_RELAY_REGISTRATION
 void verify_windows_relay_registrations(std::span<const pywel::FieldRelayPlacement> placements,
                                        pywel::NativeRangeReader read, void* context);
@@ -124,6 +128,10 @@ void verify(const char* path)
                     "position-independent replay changed an original instruction");
         }
     }
+
+#ifdef PYWEL_TEST_FIELD_REDIRECT
+    verify_field_redirect_transaction(*emitted);
+#endif
 
 #ifdef PYWEL_TEST_WINDOWS_RELAY_REGISTRATION
     verify_windows_relay_registrations(placements, read_fixture, &fixture);
