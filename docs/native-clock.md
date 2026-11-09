@@ -522,3 +522,42 @@ simulated in owned arrays. It checked the order and retried failed site
 restoration, an unconfirmed drain, failed unwind removal, partial
 registration and partial installation. Native site execution, exclusion
 and relay-path proof remain separate.
+
+## Pinned native stack and branch audit
+
+The audit read the exact pinned executable on disk. Each of the twelve
+spans is covered by one PE exception-table entry. Six enclosing functions
+have version-one unwind records with no chaining or declared frame register.
+The native prologues agree with the records for stack allocation, pushed
+registers and register saves.
+
+| Observation group | Function RVA | Stack bytes below entry |
+| --- | --- | ---: |
+| Transition and owner update calls and returns | 0xbdfbd0 | 280 |
+| Selection store and next instruction | 0xaaace0 | 2312 |
+| Clear store and next instruction | 0x98307c0 | 136 |
+| Ordinary completion store and next instruction | 0x855c50 | 488 |
+| Alternate completion store | 0x859730 | 88 |
+| Registered clock store | 0x22a9bb0 | 104 |
+
+The walk starts at each normal Windows x64 function entry, follows both
+arms of direct conditional branches and models ordinary call returns. The
+ordinary completion function has a bounded indirect switch. The audit
+followed all 23 table entries after checking the index guard and instruction
+boundaries. Every reachable visit to each observation site had RSP aligned
+to 16 bytes. All displaced spans cover complete instructions. No branch
+or call in these walks enters the interior of a span.
+
+The call redirect adds an eight-byte return slot. The gateway's flags slot
+and frame restore 16-byte alignment before the observer call. The generated
+frame supplies Windows home space and recovers the original site RSP. The
+clock span consumes both lanes of YMM0. The replay also depends on native
+integer inputs, flags and the original RIP-relative comparison target.
+The reachable bodies use XMM and YMM registers. This scope excludes
+transitive callees and process-wide extended state.
+
+Five functions declare unwind handlers. Exception entry and scope
+behavior through relocated instructions still need qualification. The PE
+mitigation declarations describe the file on disk. The loaded process's
+mitigations, OS-enabled vector state, instruction visibility and thread
+exclusion require separate evidence before a native redirect is eligible.
