@@ -25,9 +25,15 @@ std::filesystem::path module_path(HMODULE module)
 
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
-    char line[256]{};
+    char line[384]{};
+    SYSTEMTIME now{};
+    GetSystemTime(&now);
     const auto message = pywel::describe_startup(status);
-    const int length = std::snprintf(line, sizeof(line), "Pywel Climate bootstrap: %s\r\n", message.c_str());
+    const int length = std::snprintf(line, sizeof(line),
+        "Pywel Climate bootstrap %04u-%02u-%02uT%02u:%02u:%02uZ pid=%lu %s\r\n",
+        static_cast<unsigned>(now.wYear), static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wDay),
+        static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
+        GetCurrentProcessId(), message.c_str());
     if (length <= 0 || static_cast<std::size_t>(length) >= sizeof(line)) {
         return;
     }

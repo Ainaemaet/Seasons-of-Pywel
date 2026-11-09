@@ -172,7 +172,9 @@ On a matching host, the bootstrap reads the optional local
 A missing profile selects the default calendar. Calendar mode waits for a
 confirmed field day. A fixed profile records the requested season. An
 unreadable or malformed profile leaves the request unset. The bounded
-`PywelClimate.bootstrap.log` beside the plugin records the startup result.
+`PywelClimate.bootstrap.log` beside the plugin records UTC time, process ID,
+and the startup result. The detached-observer status distinguishes a
+matching image profile from active game observation.
 The Windows replay uses these same startup results with the copied-field
 session. The session retires pending work when the current owner route is
 lost. ASI startup has no native event subscription or publisher.

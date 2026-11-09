@@ -448,6 +448,9 @@ std::string describe_startup(const StartupStatus& status)
             message += describe_climate_image(*status.climate_image);
         }
     }
+    if (status.host == HostStatus::matching_disk_profile) {
+        message += ", native observation detached";
+    }
     return message;
 }
 

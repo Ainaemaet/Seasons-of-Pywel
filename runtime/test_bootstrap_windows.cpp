@@ -46,8 +46,9 @@ void verify_profiles(const std::filesystem::path& image, const std::filesystem::
     require(fixed.calendar == StartupCalendarStatus::fixed_season && fixed.profile.settings
             && fixed.fixed && fixed.fixed->season == Season::winter && fixed.fixed->temperature_shift_c == -24
             && pywel::describe_startup(fixed).find("fixed season requested Winter") != std::string::npos
-            && pywel::describe_startup(fixed).find("climate capture disk profile matched") != std::string::npos,
-            "fixed profile did not expose the requested season");
+            && pywel::describe_startup(fixed).find("climate capture disk profile matched") != std::string::npos
+            && pywel::describe_startup(fixed).ends_with("native observation detached"),
+            "fixed profile did not distinguish the request and matching disk profile from native observation");
 
     const auto malformed = pywel::inspect_startup(image, fixtures / L"malformed");
     require(malformed.calendar == StartupCalendarStatus::invalid_profile
@@ -173,8 +174,9 @@ void verify_mapped_climate(const std::filesystem::path& file)
     status.climate_capture = pywel::HostStatus::matching_disk_profile;
     status.climate_image = ClimateImageStatus::different_profile;
     const auto message = pywel::describe_startup(status);
-    require(message.find("climate capture disk profile matched, loaded profile differs") != std::string::npos,
-            "loaded mismatch was not distinguished from the disk match");
+    require(message.find("climate capture disk profile matched, loaded profile differs") != std::string::npos
+            && message.ends_with("native observation detached"),
+            "loaded mismatch was not distinguished from the disk match and detached observer");
     require(pywel::inspect_current_climate_image() != ClimateImageStatus::matching_profile,
             "test executable admitted as a loaded game image");
     std::cout << "Mapped climate profile verified with " << fixture.ranges.size()
