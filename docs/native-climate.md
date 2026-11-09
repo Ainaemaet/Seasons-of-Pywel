@@ -255,8 +255,7 @@ Signal. An intervening reset of that holder invalidates the recording.
 At 0x3b80844 it matches the native queue, fence and value to the same
 typed timeline and checks the lane 2 caller. The 0x3b80847 return must
 have a nonnegative HRESULT. The fixture supplies copied observations
-for these stages. The retained timeline and fence query still use
-fixture events. Signal submission alone does not establish completion.
+for these stages. The fence query still uses fixture events. Signal submission alone does not establish completion.
 
 ### Startup capture profile
 
@@ -334,14 +333,31 @@ and `0x2f027ac`. It reads the saved cursor and verifies the typed upload
 buffer, native resource and available range. The cursor's retained buffer
 and the observed next offset must match the reservation.
 
-The allocator's positive return at `0x3c07910` links the command context,
-pool and descriptor. The validator's Map return at `0x3ba47b9` must match
-the same descriptor and slot and reproduce the reserved pointer. The
+The allocator's positive return at 0x3c07910 links the command context,
+pool and the RDX output at the upload's RSP+0x70. The fifth argument at
+RBP-0x70 is separate layout scratch. The staging-copy return at
+0x3c0796f precedes the validator. Its Map return at 0x3ba47b9 must match
+the RDX output and slot and reproduce the reserved pointer. The
 positive return at `0x3ba4856` must return that slot and leave the descriptor
 consumed. The adapter then copies the bounded pool, buffer and layout
 records for the existing replay checks. Before copy recording, an observed
 overlap, buffer retirement or selected pool disposal ends the candidate
 before further reads. Replay also checks for reuse after recording.
 
-The CPU fixture uses register values and local byte ranges for these five
-observations. The runtime subscription and coverage remain pending.
+The CPU fixture uses copied registers and local byte ranges, including a
+separate decoy for the layout scratch. Runtime coverage remains pending.
+
+### Observed timeline retention
+
+The context acquisition return at 0x3c076f0 must identify the typed
+context inside the exact initial-data stack. The same context and stack
+must survive through staging and the positive recording-wrapper return
+at 0x3c0798b. At 0x3c07acc the adapter checks the typed graphics object
+and timeline pair. It copies the previous entry after checking the
+owner's slot index against the graphics object's table length.
+
+The helper must return that index in AX at 0x3c07ad1, and 0x3c07ad8
+must observe the matching stored index and entry. A larger retained
+value requires a previous entry for the same timeline. Close cannot
+advance without the matched store. The CPU fixture covers this sequence
+and also checks that a new slot receives the current context value.

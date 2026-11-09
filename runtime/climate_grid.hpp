@@ -417,6 +417,13 @@ struct NativeClimateInitialData {
     std::uint64_t generation, upload_id;
 };
 
+struct NativeClimateContextAcquired {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RAX and RSP at the owned-context return.
+    std::uint64_t command_context, stack_pointer;
+};
+
 struct NativeClimateStagingReserve {
     ClimateWorkerFrame frame;
     std::uint32_t instruction_rva, caller_return_rva;
@@ -437,8 +444,15 @@ struct NativeClimateStagingAllocationReturn {
     ClimateWorkerFrame frame;
     std::uint32_t return_rva;
     std::uint8_t result;
-    // R15 and RBP at the allocator return.
-    std::uint64_t command_context, stack_frame;
+    // R15 and RSP at the allocator return.
+    std::uint64_t command_context, stack_pointer;
+};
+
+struct NativeClimateStagingCopyReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // R15, R14 and RSP after the void staging data copy.
+    std::uint64_t command_context, graphics_texture, stack_pointer;
 };
 
 struct NativeClimateStagingMapReturn {
@@ -471,6 +485,30 @@ struct NativeClimateCopyReturn {
     std::uint32_t return_rva;
     // RBX and RSP at the first instruction after the void COM call.
     std::uint64_t command_context, stack_pointer;
+};
+
+struct NativeClimateRecordReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    std::uint8_t result;
+    // R15 and RSP at the recording wrapper return.
+    std::uint64_t command_context, stack_pointer;
+};
+
+struct NativeClimateTimelineMergeCall {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // R15, RSP, RCX and RDX before the retaining helper.
+    std::uint64_t command_context, stack_pointer, graphics_texture, timeline_argument;
+    std::uint64_t timeline_generation;
+};
+
+struct NativeClimateTimelineIndex {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // R15, RSP, RBX and AX at the index store and just after it.
+    std::uint64_t command_context, stack_pointer, graphics_texture;
+    std::uint16_t index;
 };
 
 struct NativeClimateCloseCall {
@@ -526,18 +564,27 @@ public:
                void* context) noexcept;
     bool observe_upload(const ClimateCaptured<NativeClimateInitialData>& observation,
                         NativeRangeReader read, void* context);
+    bool observe_context_acquired(const ClimateCaptured<NativeClimateContextAcquired>& observation,
+                                  NativeRangeReader read, void* context);
     bool observe_staging_reserve(const ClimateCaptured<NativeClimateStagingReserve>& observation,
                                  NativeRangeReader read, void* context);
     bool observe_staging_advance(const ClimateCaptured<NativeClimateStagingAdvance>& observation,
                                  NativeRangeReader read, void* context);
     bool observe_staging_allocation(const ClimateCaptured<NativeClimateStagingAllocationReturn>& observation,
                                     NativeRangeReader read, void* context);
+    bool observe_staging_copy(const ClimateCaptured<NativeClimateStagingCopyReturn>& observation);
     bool observe_staging_map(const ClimateCaptured<NativeClimateStagingMapReturn>& observation);
     bool observe_staging_validation(const ClimateCaptured<NativeClimateStagingValidationReturn>& observation,
                                     NativeRangeReader read, void* context);
     bool observe_copy_call(const ClimateCaptured<NativeClimateCopyCall>& observation,
                            NativeRangeReader read, void* context);
     bool observe_copy_return(const ClimateCaptured<NativeClimateCopyReturn>& observation);
+    bool observe_record_return(const ClimateCaptured<NativeClimateRecordReturn>& observation);
+    bool observe_timeline_merge(const ClimateCaptured<NativeClimateTimelineMergeCall>& observation,
+                                NativeRangeReader read, void* context);
+    bool observe_timeline_index(const ClimateCaptured<NativeClimateTimelineIndex>& observation);
+    bool observe_timeline_store(const ClimateCaptured<NativeClimateTimelineIndex>& observation,
+                                NativeRangeReader read, void* context);
     bool observe_close_call(const ClimateCaptured<NativeClimateCloseCall>& observation,
                             NativeRangeReader read, void* context);
     bool observe_execute_call(const ClimateCaptured<NativeClimateExecuteCall>& observation,
@@ -557,14 +604,25 @@ public:
 
 private:
     enum class Phase { idle, requested, capturing, returned, named, closed };
-    enum class StagingPhase { pending, reserved, advanced, allocated, mapped, validated, calling, recorded };
-
+    enum class StagingPhase { pending, reserved, advanced, allocated, copied, mapped, validated, calling, recorded };
+    enum class TimelinePhase { waiting, recording_returned, merging, index_returned, stored };
     enum class SubmissionPhase { awaiting_close, closing, closed, executing, executed, signalling, signalled };
 
     bool refuse() noexcept;
     bool expects_staging(StagingPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
-
+    bool expects_timeline(TimelinePhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
     bool expects_submission(SubmissionPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
+
+    struct TimelineSnapshot {
+        std::array<std::uint8_t, 0x7f8> context{};
+        std::array<std::uint8_t, 0xac> texture{};
+        std::array<std::uint8_t, 0x10> timeline{}, entry{};
+        std::array<std::uint8_t, 0x4e> owner{};
+        std::uint64_t entry_address = 0;
+        std::uint16_t slot = 0;
+    };
+
+    bool copy_timeline_entry(NativeRangeReader read, void* context, TimelineSnapshot& snapshot) const noexcept;
 
     ClimateD3D12Capture capture_;
     Phase phase_ = Phase::idle;
@@ -577,6 +635,7 @@ private:
     ClimateStagingReserve reserve_{};
     std::array<std::uint8_t, 0x28> staging_layout_{};
     std::uint64_t upload_id_ = 0;
+    std::uint64_t upload_stack_ = 0;
     std::uint64_t copy_stack_pointer_ = 0;
     std::uint64_t staging_buffer_ = 0;
     std::uint64_t staging_context_ = 0;
@@ -586,6 +645,11 @@ private:
     std::uint64_t staging_slot_ = 0;
     std::uint64_t staging_mapped_base_ = 0;
     std::uint32_t staging_slot_index_ = 0;
+
+    TimelinePhase timeline_phase_ = TimelinePhase::waiting;
+    std::uint64_t timeline_generation_ = 0, timeline_entry_ = 0;
+    std::uint16_t timeline_slot_ = 0;
+    std::array<std::uint8_t, 0x10> previous_timeline_entry_{};
 
     SubmissionPhase submission_phase_ = SubmissionPhase::awaiting_close;
     std::uint64_t list_holder_ = 0, base_list_ = 0, graphics_list_ = 0, recording_generation_ = 0;
