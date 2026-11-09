@@ -20,10 +20,12 @@ void verify_profiles(const std::filesystem::path& image, const std::filesystem::
     using pywel::StartupCalendarStatus;
     const auto wrong = pywel::inspect_startup(wrong_image, fixtures / L"fixed");
     require(wrong.host == HostStatus::different_profile && wrong.calendar == StartupCalendarStatus::not_checked
-            && !wrong.profile.settings && !wrong.fixed, "unrecognized host read the profile");
+            && !wrong.profile.settings && !wrong.fixed && !wrong.climate_capture,
+            "unrecognized host read the profile or checked climate capture");
 
     const auto missing = pywel::inspect_startup(image, fixtures / L"missing");
     require(missing.host == HostStatus::matching_disk_profile
+            && missing.climate_capture == HostStatus::matching_disk_profile
             && missing.calendar == StartupCalendarStatus::default_calendar
             && missing.profile.settings && !missing.profile.settings->fixed_season && !missing.fixed
             && pywel::describe_startup(missing).find("waiting for a confirmed field day") != std::string::npos,
@@ -38,7 +40,8 @@ void verify_profiles(const std::filesystem::path& image, const std::filesystem::
     const auto fixed = pywel::inspect_startup(image, fixtures / L"fixed");
     require(fixed.calendar == StartupCalendarStatus::fixed_season && fixed.profile.settings
             && fixed.fixed && fixed.fixed->season == Season::winter && fixed.fixed->temperature_shift_c == -24
-            && pywel::describe_startup(fixed).find("fixed season requested Winter") != std::string::npos,
+            && pywel::describe_startup(fixed).find("fixed season requested Winter") != std::string::npos
+            && pywel::describe_startup(fixed).find("climate capture disk profile matched") != std::string::npos,
             "fixed profile did not expose the requested season");
 
     const auto malformed = pywel::inspect_startup(image, fixtures / L"malformed");
@@ -59,13 +62,27 @@ void verify_profiles(const std::filesystem::path& image, const std::filesystem::
     std::cout << "Startup profile gate verified with seven host and profile cases\n";
 }
 
+void verify_climate_refusal(const std::filesystem::path& changed_image, const std::filesystem::path& fixtures)
+{
+    using pywel::HostStatus;
+    const auto startup = pywel::inspect_startup(changed_image, fixtures / L"fixed");
+    require(pywel::inspect_game_file(changed_image) == HostStatus::matching_disk_profile
+            && startup.host == HostStatus::matching_disk_profile
+            && startup.climate_capture == HostStatus::different_profile
+            && startup.calendar == pywel::StartupCalendarStatus::fixed_season
+            && startup.fixed && startup.fixed->season == pywel::Season::winter
+            && pywel::describe_startup(startup).find("climate capture disk profile differs") != std::string::npos,
+            "climate-only change did not refuse capture independently of the calendar");
+    std::cout << "Altered climate window refused while the base host and calendar passed\n";
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
 try {
-    if (argc != 5 && argc != 6) {
+    if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
-                     "<missing image> [profile fixtures]\n";
+                     "<missing image> [profile fixtures [climate-only changed image]]\n";
         return 2;
     }
     using pywel::HostStatus;
@@ -89,8 +106,11 @@ try {
         }
     }
     std::cout << "Windows host bootstrap verified: admitted profile and four refusal paths\n";
-    if (argc == 6) {
+    if (argc >= 6) {
         verify_profiles(argv[1], argv[3], argv[5]);
+    }
+    if (argc == 7) {
+        verify_climate_refusal(argv[6], argv[5]);
     }
 }
 catch (const std::exception& error) {

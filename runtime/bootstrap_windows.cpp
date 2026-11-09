@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <fstream>
+#include <span>
 #include <sstream>
 
 namespace pywel {
@@ -65,9 +66,87 @@ constexpr std::array disk_windows{
     DiskWindow{0x8559ed, 8},
     DiskWindow{0x858b54, 7},
 };
-constexpr std::array<std::uint8_t, 32> disk_profile{
+using DiskDigest = std::array<std::uint8_t, 32>;
+constexpr DiskDigest disk_profile{
     0x68, 0xed, 0xf7, 0x21, 0x7c, 0xfd, 0x0c, 0x1a, 0x69, 0x4c, 0x8b, 0x83, 0x29, 0x79, 0xae, 0x4b,
     0xd6, 0x73, 0xad, 0x1c, 0x87, 0xd9, 0xde, 0x0a, 0x62, 0x0e, 0x57, 0x7b, 0xf0, 0x17, 0x83, 0x27,
+};
+
+// Additional raw PE windows for the owned-context D3D12 climate route.
+// The build evidence records each window and its source anchors.
+constexpr std::array climate_capture_windows{
+    DiskWindow{0x2f01b31, 58},
+    DiskWindow{0x2f01ba4, 11},
+    DiskWindow{0x31712e0, 134},
+    DiskWindow{0x33b9488, 32},
+    DiskWindow{0x33b9564, 32},
+    DiskWindow{0x33bcae5, 32},
+    DiskWindow{0x33bcc2d, 46},
+    DiskWindow{0x33bcd47, 70},
+    DiskWindow{0x33bce01, 33},
+    DiskWindow{0x3b741c0, 29},
+    DiskWindow{0x3b75be6, 40},
+    DiskWindow{0x3b76117, 26},
+    DiskWindow{0x3b7ea11, 35},
+    DiskWindow{0x3b7ea73, 40},
+    DiskWindow{0x3b7eae6, 60},
+    DiskWindow{0x3b7f866, 51},
+    DiskWindow{0x3b7f9d8, 30},
+    DiskWindow{0x3b7fa58, 107},
+    DiskWindow{0x3b7faee, 53},
+    DiskWindow{0x3b7fb80, 95},
+    DiskWindow{0x3b7fc12, 71},
+    DiskWindow{0x3b80084, 20},
+    DiskWindow{0x3b8021c, 15},
+    DiskWindow{0x3b802cf, 40},
+    DiskWindow{0x3ba38dc, 7},
+    DiskWindow{0x3ba3964, 34},
+    DiskWindow{0x3ba39e8, 55},
+    DiskWindow{0x3ba3ad0, 7},
+    DiskWindow{0x3ba3b5a, 155},
+    DiskWindow{0x3ba3c20, 275},
+    DiskWindow{0x3ba5812, 35},
+    DiskWindow{0x3bab534, 70},
+    DiskWindow{0x3bb68f8, 49},
+    DiskWindow{0x3bb7a80, 263},
+    DiskWindow{0x3bc79b4, 4},
+    DiskWindow{0x3c04de2, 84},
+    DiskWindow{0x3c0694e, 17},
+    DiskWindow{0x3c06ab0, 67},
+    DiskWindow{0x3c06ce5, 47},
+    DiskWindow{0x3c06d2d, 94},
+    DiskWindow{0x3c06e30, 76},
+    DiskWindow{0x3c06eb0, 40},
+    DiskWindow{0x3c06ee4, 41},
+    DiskWindow{0x3c072ef, 12},
+    DiskWindow{0x3c07317, 4},
+    DiskWindow{0x4100723, 10},
+    DiskWindow{0x4144751, 56},
+    DiskWindow{0x41447eb, 12},
+    DiskWindow{0x416b77c, 22},
+    DiskWindow{0x416b9fd, 56},
+    DiskWindow{0x416ba4b, 26},
+    DiskWindow{0x60bd5e8, 24},
+    DiskWindow{0x60bdc48, 8},
+    DiskWindow{0x60bdd10, 32},
+    DiskWindow{0x60bdd60, 56},
+    DiskWindow{0x6122378, 16},
+    DiskWindow{0x6122400, 24},
+    DiskWindow{0x6130ee0, 8},
+    DiskWindow{0x61320a8, 8},
+    DiskWindow{0x61320b8, 8},
+    DiskWindow{0x6132138, 8},
+    DiskWindow{0xf3dade5, 71},
+    DiskWindow{0x10b0bcfb, 42},
+    DiskWindow{0x115ffeb4, 10},
+    DiskWindow{0x11600987, 123},
+    DiskWindow{0x116073ad, 10},
+    DiskWindow{0x11607ef8, 24},
+    DiskWindow{0x11613074, 18},
+};
+constexpr DiskDigest climate_capture_profile{
+    0x72, 0x07, 0xbc, 0x1e, 0xde, 0x00, 0xe5, 0x1a, 0x81, 0x47, 0x33, 0x26, 0xd7, 0xf1, 0xb1, 0x6a,
+    0xbb, 0xa3, 0xa6, 0xb7, 0xb2, 0xe4, 0x3d, 0x35, 0x5d, 0xb8, 0xbe, 0xd3, 0x7f, 0x2b, 0xa7, 0xf2,
 };
 
 struct ProfileFile {
@@ -96,21 +175,8 @@ struct Hasher {
     }
 };
 
-}  // namespace
-
-HostStatus inspect_game_file(const std::filesystem::path& image)
+HostStatus check_disk_windows(std::ifstream& file, std::span<const DiskWindow> windows, const DiskDigest& expected)
 {
-    if (_wcsicmp(image.filename().c_str(), L"CrimsonDesert.exe") != 0) {
-        return HostStatus::other_process;
-    }
-    std::ifstream file(image, std::ios::binary | std::ios::ate);
-    if (!file || file.tellg() < 0) {
-        return HostStatus::unreadable;
-    }
-    if (file.tellg() != image_size) {
-        return HostStatus::wrong_size;
-    }
-
     Hasher hasher;
     if (BCryptOpenAlgorithmProvider(&hasher.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0
             || BCryptCreateHash(hasher.algorithm, &hasher.hash, nullptr, 0, nullptr, 0, 0) < 0) {
@@ -118,7 +184,7 @@ HostStatus inspect_game_file(const std::filesystem::path& image)
     }
 
     std::array<std::uint8_t, 1686> bytes{};
-    for (const auto& window : disk_windows) {
+    for (const auto& window : windows) {
         if (window.bytes > bytes.size()
                 || !file.seekg(window.offset)
                 || !file.read(reinterpret_cast<char*>(bytes.data()), window.bytes)) {
@@ -128,11 +194,43 @@ HostStatus inspect_game_file(const std::filesystem::path& image)
             return HostStatus::crypto_error;
         }
     }
-    std::array<std::uint8_t, disk_profile.size()> observed{};
+    DiskDigest observed{};
     if (BCryptFinishHash(hasher.hash, observed.data(), static_cast<ULONG>(observed.size()), 0) < 0) {
         return HostStatus::crypto_error;
     }
-    return observed == disk_profile ? HostStatus::matching_disk_profile : HostStatus::different_profile;
+    return observed == expected ? HostStatus::matching_disk_profile : HostStatus::different_profile;
+}
+
+struct GameProfiles {
+    HostStatus host;
+    std::optional<HostStatus> climate_capture{};
+};
+
+GameProfiles inspect_game_profiles(const std::filesystem::path& image, bool check_climate)
+{
+    if (_wcsicmp(image.filename().c_str(), L"CrimsonDesert.exe") != 0) {
+        return {HostStatus::other_process};
+    }
+    std::ifstream file(image, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() < 0) {
+        return {HostStatus::unreadable};
+    }
+    if (file.tellg() != image_size) {
+        return {HostStatus::wrong_size};
+    }
+
+    const auto host = check_disk_windows(file, disk_windows, disk_profile);
+    if (host != HostStatus::matching_disk_profile || !check_climate) {
+        return {host};
+    }
+    return {host, check_disk_windows(file, climate_capture_windows, climate_capture_profile)};
+}
+
+}  // namespace
+
+HostStatus inspect_game_file(const std::filesystem::path& image)
+{
+    return inspect_game_profiles(image, false).host;
 }
 
 const char* describe_host(HostStatus status) noexcept
@@ -151,7 +249,9 @@ const char* describe_host(HostStatus status) noexcept
 StartupStatus inspect_startup(
     const std::filesystem::path& image, const std::filesystem::path& plugin_directory)
 {
-    StartupStatus status{inspect_game_file(image)};
+    const auto profiles = inspect_game_profiles(image, true);
+    StartupStatus status{profiles.host};
+    status.climate_capture = profiles.climate_capture;
     if (status.host != HostStatus::matching_disk_profile) {
         return status;
     }
@@ -230,6 +330,10 @@ std::string describe_startup(const StartupStatus& status)
             }
         }
         break;
+    }
+    if (status.climate_capture) {
+        message += ", climate capture ";
+        message += describe_host(*status.climate_capture);
     }
     return message;
 }

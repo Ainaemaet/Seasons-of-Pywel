@@ -218,3 +218,23 @@ Replay also requires distinct record, Close, Execute, Signal, native fence
 return and consumer comparison events. A synthetic ordered stream assembled
 around the existing DDS fixtures covers this route. Live event collection and
 gameplay qualification are pending.
+
+### Startup capture profile
+
+For 2.04.08 the existing Windows bootstrap checks the base profile first.
+A separate SHA-256 covers 3,268 additional bytes in 68 raw PE windows for
+the verified D3D12 route. These windows cover the initial-data call, staging
+reservation and validation, command recording and submission, and the fence
+comparison. The earlier generic Map lead is excluded. A capture-window
+mismatch leaves the calendar request available. The status covers the
+selected on-disk windows. Live callbacks, loaded-image validation and
+resource mutation remain separate work.
+
+A future observation producer owns each byte copy. It copies data during
+the verified native phase while the source is still valid, then freezes the
+event storage and all byte and list storage before passing spans to the CPU
+collector. An event carries addresses for identity checks only. The CPU
+collector does not dereference a native address. The producer keeps the
+frozen storage alive through replay, reports every dropped observation and
+abandons the candidate if it cannot establish coverage for an invalidating
+event. The admitted climate map owns its pixel snapshot.

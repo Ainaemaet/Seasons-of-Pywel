@@ -30,13 +30,16 @@ struct StartupStatus {
     StartupCalendarStatus calendar = StartupCalendarStatus::not_checked;
     CalendarProfileResult profile{{}, {}, 0};
     std::optional<SeasonReading> fixed{};
+    // Separate on-disk qualification. Empty means the base profile was refused.
+    std::optional<HostStatus> climate_capture{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
 const char* describe_host(HostStatus status) noexcept;
 
-// Inspect the calendar only on a matching host. This reads one bounded
-// regular profile beside the ASI and does not query a native field.
+// Check the calendar and D3D12 capture windows only on a matching host.
+// Calendar settings come from one bounded regular profile beside the ASI.
+// This function reads files and does not attach to the game.
 StartupStatus inspect_startup(
     const std::filesystem::path& image, const std::filesystem::path& plugin_directory);
 std::string describe_startup(const StartupStatus& status);

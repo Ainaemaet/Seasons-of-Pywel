@@ -134,7 +134,10 @@ export. Use the loader's normal deferred setting for this candidate.
 `DllMain` stores the module handle. At initialization the ASI checks the
 executable filename and length, then hashes 6,576 on-disk bytes from the pinned PE,
 climate loader, texture and field windows for game build 2.04.08. The field
-windows include the ordinary and alternate completion stores.
+windows include the ordinary and alternate completion stores. On a matching
+base profile, the bootstrap separately checks 3,268 bytes from the D3D12
+climate capture route. The calendar remains available if those additional
+windows differ.
 
 On a matching host, the bootstrap reads the optional local
 `PywelClimate.calendar` profile using the same parser as the offline checker.
@@ -159,7 +162,9 @@ cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe 
 
 The standalone fixture reads the game executable as a file. Its other inputs
 are scratch paths named `CrimsonDesert.exe` in separate directories for
-the short, same-size wrong-content, and missing-image cases.
+the short, same-size wrong-content, and missing-image cases. With calendar
+fixtures and an image altered only in a D3D12 capture window, the test also
+checks that capture is refused while calendar startup succeeds.
 
 - [Ultimate ASI Loader entry point and loading configuration](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/master/readme.md?plain=1)
 - [Microsoft DLL entry point guidance](https://learn.microsoft.com/en-us/windows/win32/Dlls/dynamic-link-library-best-practices)
