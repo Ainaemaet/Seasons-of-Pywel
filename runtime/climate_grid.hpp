@@ -618,6 +618,8 @@ public:
                                 NativeRangeReader read, void* context);
     bool append(ClimateD3D12Event event);
 
+    bool has_observed_completion() const noexcept;
+
     // lossless covers the request boundary through captured_through.
     std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
                                              std::uint64_t captured_through, bool lossless);
@@ -682,6 +684,45 @@ private:
     FencePhase fence_phase_ = FencePhase::waiting;
     ClimateWorkerFrame fence_frame_{};
     std::uint64_t fence_stack_ = 0, fence_value_ = 0, completed_at_ = 0;
+};
+
+struct NativeClimateRegisters {
+    std::uint64_t thread = 0, worker_stack = 0;
+    std::uint32_t rva = 0;
+    std::uint64_t rax = 0, rbx = 0, rcx = 0, rdx = 0, rsi = 0, rdi = 0, rbp = 0, rsp = 0;
+    std::uint64_t r8 = 0, r9 = 0, r10 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
+};
+
+// One candidate on a serialized observation stream. The source associates
+// nested callbacks with the ordinary worker's entry RSP and reports
+// invalidations and losses. Ordinals are unique for the producer stream.
+class ClimateObservationProducer {
+public:
+    explicit ClimateObservationProducer(std::uint64_t image_base) noexcept : image_base_(image_base) {}
+
+    bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
+    bool unrelated(std::uint64_t ordinal);
+    bool invalidate(const ClimateCaptureInvalidation& event);
+    void mark_lost() noexcept { failed_ = true; }
+
+    // Coverage is supplied by the source, including invalidation callbacks.
+    // The producer cannot establish live coverage from register snapshots.
+    std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline, bool coverage_complete);
+
+private:
+    bool accept_ordinal(std::uint64_t ordinal) noexcept;
+    bool append_unrelated();
+    bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+
+    ClimateD3D12RequestCapture capture_;
+    std::uint64_t image_base_;
+    std::uint64_t last_ordinal_ = 0;
+    ClimateWorkerFrame worker_{}, poll_{};
+    std::uint64_t worker_stack_ = 0, owner_ = 0;
+    std::uint64_t recording_generation_ = 0, timeline_generation_ = 0;
+    std::uint64_t timeline_ = 0, fence_ = 0;
+    bool capturing_ = false, returned_ = false, named_ = false;
+    bool failed_ = false, closed_ = false;
 };
 
 // Generate both representations from the same admitted baseline. The caller

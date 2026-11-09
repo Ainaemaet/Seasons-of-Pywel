@@ -146,7 +146,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         list_range, receiver_range, list_table_range, pixels_range, close_stack_range, execute_stack_range,
         signal_stack_range, queue_range, native_queue_range, native_queue_table_range, timeline_range,
         upload_return_range, upload_scratch_range, timeline_entry_range, fence_stack_range, fence_table_slot_range,
-        fence_receiver_range, fence_methods_range, range_count
+        fence_receiver_range, fence_methods_range, worker_stack_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -162,7 +162,10 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     constexpr std::uint64_t reserve_frame = 0x280000;
     constexpr std::uint64_t validation_stack = 0x290000;
     const auto upload_stack = staging.allocated.descriptor.address - 0x70;
-    std::array<std::uint8_t, 8> upload_return_bytes{};
+    const auto initial_stack = upload_stack + 0x60c8;
+    const auto worker_stack = initial_stack + 0x2a0;
+    std::array<std::uint8_t, 0x1f8> upload_return_bytes{};
+    std::array<std::uint8_t, 8> worker_stack_bytes{};
     const std::array<std::uint8_t, 0x20> upload_scratch_bytes{};
     Bytes before_entry(linked.previous_entry.bytes.begin(), linked.previous_entry.bytes.end());
     Bytes after_entry(linked.entry.bytes.begin(), linked.entry.bytes.end());
@@ -212,6 +215,11 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     std::memcpy(context_bytes.data() + 0x8d0, &auxiliary_count, sizeof(auxiliary_count));
     write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
     write_u64(upload_return_bytes, 0, name.image_base + 0x416c631);
+    write_u64(upload_return_bytes, 0x100, name.image_base + 0x3c059f7);
+    write_u64(upload_return_bytes, 0x150, name.image_base + 0x3c07f89);
+    write_u64(upload_return_bytes, 0x1f0, name.image_base + factory_return);
+    write_u64(worker_stack_bytes, 0, name.image_base + request.payload.return_rva);
+    write_u64(reserve_frame_bytes, 0x38, name.image_base + staging.reserve.caller_return_rva);
     write_u64(close_stack_bytes, 0x38, name.image_base + 0x3ba6435);
     write_u64(close_stack_bytes, 0x98, name.image_base + 0x3c07aed);
     write_u64(execute_stack_bytes, 0xb8, name.image_base + submit.execute_dispatch_return_rva);
@@ -249,7 +257,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         {upload_stack + 0x60c8, upload_return_bytes}, {upload_stack + 0x90, upload_scratch_bytes},
         {linked.entry.address, before_entry}, {fence_stack, fence_stack_bytes},
         {name.image_base + 0x60be988, getter_slot_bytes}, {submit.signal_fence, fence_receiver_bytes},
-        {native_fence_table, fence_method_bytes}
+        {native_fence_table, fence_method_bytes}, {worker_stack, worker_stack_bytes}
     }};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
         auto& fixture = *static_cast<RequestMemory*>(context);
@@ -1226,6 +1234,210 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         require(prebuilt != shifted.end() && !bypass_fence.append(*prebuilt),
                 "prebuilt fence observation bypassed its native return");
     }
+
+    const NativeClimateRegisters request_registers{
+        .thread = frame.thread, .worker_stack = worker_stack, .rva = 0x3a4fa90,
+        .rdx = request.payload.descriptor_argument, .rsp = worker_stack, .r9 = request.payload.owner_argument
+    };
+    const auto send = [&](ClimateObservationProducer& producer, std::uint64_t ordinal, NativeClimateRegisters r) {
+        return producer.observe(ClimateCaptured{ordinal, r}, read, &memory);
+    };
+    const auto send_worker = [&](ClimateObservationProducer& producer, std::uint64_t ordinal, NativeClimateRegisters r) {
+        r.thread = frame.thread;
+        r.worker_stack = worker_stack;
+        return send(producer, ordinal, r);
+    };
+    const auto start_producer = [&](ClimateObservationProducer& producer) {
+        return send(producer, request.ordinal, request_registers);
+    };
+    const auto send_upload = [&](ClimateObservationProducer& producer) {
+        return send_worker(producer, upload_regs.ordinal, {
+            .rva = 0x3c07520, .rcx = upload_regs.payload.receiver_argument, .rsp = initial_stack,
+            .r8 = upload_regs.payload.source_argument
+        });
+    };
+    const auto feed_registers = [&](ClimateObservationProducer& producer, const ClimateD3D12Event& event) {
+        const auto ordinal = ordinal_of(event);
+        const auto worker_event = [&](NativeClimateRegisters r) { return send_worker(producer, ordinal, r); };
+        if (ordinal == upload_regs.ordinal) {
+            return send_upload(producer);
+        }
+        if (ordinal == acquire_regs.ordinal) {
+            return worker_event({.rva = acquire_regs.payload.return_rva, .rax = command_context.address, .rsp = upload_stack});
+        }
+        if (ordinal == reserve_regs.ordinal) {
+            return worker_event({.rva = staging.reserve.instruction_rva, .rbx = staging.reserve.buffer_owner,
+                .rdi = staging.reserve.first_byte, .rbp = reserve_frame, .r12 = staging.reserve.byte_count});
+        }
+        if (ordinal == reserve_regs.ordinal + 1) {
+            const auto reads = memory.reads;
+            const bool ignored = send(producer, ordinal, {
+                .thread = frame.thread, .worker_stack = worker_stack + 0x1000,
+                .rva = acquire_regs.payload.return_rva, .rax = 1, .rsp = 1
+            });
+            require(memory.reads == reads, "unrelated worker frame triggered a read");
+            return ignored;
+        }
+        if (ordinal == advance_regs.ordinal) {
+            return worker_event({.rva = staging.advance.instruction_rva, .rax = staging.advance.next_byte,
+                .rbx = staging.advance.buffer_owner, .rcx = staging.advance.cursor_owner});
+        }
+        if (ordinal == allocation_regs.ordinal) {
+            return worker_event({.rva = staging.allocated.return_rva, .rax = 1,
+                .rsp = upload_stack, .r15 = command_context.address});
+        }
+        if (ordinal == staging_copy_regs.ordinal) {
+            return worker_event({.rva = linked.staging_return_rva, .rsp = upload_stack,
+                .r14 = name.graphics_texture.address, .r15 = command_context.address});
+        }
+        if (ordinal == map_regs.ordinal) {
+            return worker_event({.rva = staging.validated.map_return_rva, .rax = staging.validated.mapped_base,
+                .rbx = staging.validated.descriptor, .rsi = staging.validated.selected_slot.address});
+        }
+        if (ordinal == validation_regs.ordinal) {
+            memory.ranges[descriptor_range].bytes = cleared;
+            const bool accepted = worker_event({.rva = staging.validated.return_rva, .rax = 1,
+                .rdi = command_context.address, .rsp = validation_stack});
+            memory.ranges[descriptor_range] = staging.allocated.descriptor;
+            return accepted;
+        }
+        if (ordinal == copy_call.ordinal) {
+            return worker_event({.rva = 0x3b7f71f, .rbx = command_context.address, .rcx = recorded.receiver,
+                .rdx = destination_address, .rsp = copy_stack, .r10 = copy_target});
+        }
+        if (ordinal == copy_return.ordinal) {
+            return worker_event({.rva = recorded.return_rva, .rbx = command_context.address, .rsp = copy_stack});
+        }
+        if (ordinal == record_return_regs.ordinal) {
+            return worker_event({.rva = linked.record_return_rva, .rax = 1,
+                .rsp = upload_stack, .r15 = command_context.address});
+        }
+        if (ordinal == merge_regs.ordinal) {
+            return worker_event({.rva = 0x3c07acc, .rcx = name.graphics_texture.address,
+                .rdx = linked.timeline_argument, .rsp = upload_stack, .r15 = command_context.address});
+        }
+        if (ordinal == index_regs.ordinal || ordinal == store_regs.ordinal) {
+            if (ordinal == store_regs.ordinal) {
+                memory.ranges[timeline_entry_range].bytes = after_entry;
+            }
+            const bool accepted = worker_event({
+                .rva = ordinal == index_regs.ordinal ? index_regs.payload.instruction_rva : store_regs.payload.instruction_rva,
+                .rax = slot, .rbx = name.graphics_texture.address, .rsp = upload_stack, .r15 = command_context.address
+            });
+            memory.ranges[timeline_entry_range].bytes = before_entry;
+            return accepted;
+        }
+        if (ordinal == close_call.ordinal) {
+            return worker_event({.rva = 0x3b76d25, .rbx = command_context.address,
+                .rcx = recorded.receiver, .rdx = list_table, .rsp = close_stack});
+        }
+        if (ordinal == close_return.ordinal) {
+            return worker_event({.rva = submit.close.return_rva, .rax = static_cast<std::uint32_t>(submit.close_result),
+                .rbx = command_context.address, .rsp = close_stack});
+        }
+        if (ordinal == execute_call.ordinal) {
+            return worker_event({.rva = 0x3b80ef4, .rcx = submit.execute.receiver, .rdx = count,
+                .rdi = command_context.address, .rsp = execute_stack, .r8 = array_address,
+                .r9 = execute_target, .r13 = submit.queue.address});
+        }
+        if (ordinal == execute_return.ordinal) {
+            return worker_event({.rva = submit.execute.return_rva, .rdi = command_context.address, .rsp = execute_stack});
+        }
+        if (ordinal == signal_call.ordinal) {
+            return worker_event({.rva = 0x3b80844, .rcx = submit.signal.receiver, .rdx = submit.signal_fence,
+                .rsi = native_timeline.address, .rdi = submit.queue.address, .rsp = signal_stack,
+                .r8 = submit.signal_value, .r9 = signal_target});
+        }
+        if (ordinal == signal_return.ordinal) {
+            return worker_event({.rva = submit.signal.return_rva, .rax = static_cast<std::uint32_t>(submit.signal_result),
+                .rdi = submit.queue.address, .rsp = signal_stack});
+        }
+        if (ordinal == return_regs.ordinal) {
+            return worker_event({.rva = return_regs.payload.return_rva, .rax = 1, .rsp = worker_stack + 8});
+        }
+        if (ordinal == name_regs.ordinal) {
+            return send(producer, ordinal, {.thread = frame.thread + 1, .rva = name_regs.payload.next_rva,
+                .rcx = name.owner.address, .rsi = name_regs.payload.owner_slot, .rdi = name.named_reference.address});
+        }
+        if (ordinal == fence_call.ordinal) {
+            return send(producer, ordinal, {.thread = poll_frame.thread, .rva = 0x3b74dd0,
+                .rax = native_fence_table, .rbx = native_timeline.address, .rcx = poll.native_receiver, .rsp = fence_stack});
+        }
+        if (ordinal == fence_return.ordinal) {
+            return send(producer, ordinal, {.thread = poll_frame.thread, .rva = poll.native_return_rva,
+                .rax = poll.native_completed_value, .rbx = native_timeline.address, .rsp = fence_stack});
+        }
+        if (ordinal == fence_snapshot.ordinal) {
+            memory.ranges[timeline_entry_range].bytes = after_entry;
+            const bool accepted = send(producer, ordinal, {.thread = poll_frame.thread, .rva = poll.getter_return_rva,
+                .rax = poll.native_completed_value, .rdi = native_timeline.address, .rsp = fence_stack + 0x30});
+            memory.ranges[timeline_entry_range].bytes = before_entry;
+            return accepted;
+        }
+        if (const auto* change = std::get_if<ClimateCaptured<ClimateCaptureInvalidation>>(&event)) {
+            return producer.invalidate(change->payload);
+        }
+        require(std::holds_alternative<ClimateCaptured<std::monostate>>(event), "raw fixture missed a candidate site");
+        return producer.unrelated(ordinal);
+    };
+    const auto replay_registers = [&](ClimateObservationProducer& producer) {
+        require(start_producer(producer), "register producer refused the ordinary worker");
+        for (const auto& event : shifted) {
+            if (!feed_registers(producer, event)) {
+                throw std::runtime_error("register producer refused ordinal " + std::to_string(ordinal_of(event)));
+            }
+        }
+    };
+    ClimateObservationProducer producer(name.image_base);
+    replay_registers(producer);
+    const auto from_registers = producer.finish(baseline, true);
+    auto producer_lifetime = result.payload.lifetime;
+    producer_lifetime.generation = request.ordinal;
+    require(from_registers && from_registers->texture() == producer_lifetime
+            && std::ranges::equal(from_registers->cpu_words(), *decoded),
+            "register producer did not seal an owned baseline with its assigned generation");
+    require(!producer.finish(baseline, true) && !producer.unrelated(through + 1),
+            "closed producer accepted a second seal or later event");
+
+    ClimateObservationProducer incomplete_coverage(name.image_base);
+    replay_registers(incomplete_coverage);
+    require(!incomplete_coverage.finish(baseline, false), "register stream invented live coverage");
+
+    ClimateObservationProducer lost_event(name.image_base);
+    replay_registers(lost_event);
+    lost_event.mark_lost();
+    require(!lost_event.finish(baseline, true), "reported observation loss was ignored");
+
+    ClimateObservationProducer skipped_event(name.image_base);
+    require(start_producer(skipped_event) && !skipped_event.unrelated(upload_regs.ordinal + 1)
+            && !send_upload(skipped_event), "producer allowed an ordinal gap");
+
+    ClimateObservationProducer nested_worker(name.image_base);
+    require(start_producer(nested_worker) && !send(nested_worker, upload_regs.ordinal, request_registers),
+            "producer admitted overlapping same-thread workers");
+
+    ClimateObservationProducer wrong_factory_stack(name.image_base);
+    require(start_producer(wrong_factory_stack), "wrong factory fixture did not start");
+    upload_return_bytes[0x150] ^= 1;
+    memory.reads = 0;
+    require(!send_upload(wrong_factory_stack) && memory.reads == 3,
+            "producer followed an initial-data call from another factory stack");
+    upload_return_bytes[0x150] ^= 1;
+
+    ClimateObservationProducer unclassified_mutation(name.image_base);
+    require(start_producer(unclassified_mutation) && send_upload(unclassified_mutation),
+            "unclassified mutation fixture did not start");
+    memory.reads = 0;
+    require(!send(unclassified_mutation, acquire_regs.ordinal, {
+                .thread = frame.thread + 1, .rva = staging.reserve.instruction_rva, .rbp = 1
+            }) && memory.reads == 0, "foreign reservation was silently treated as unrelated");
+
+    ClimateObservationProducer unknown_site(name.image_base);
+    auto unknown = request_registers;
+    ++unknown.rva;
+    memory.reads = 0;
+    require(!send(unknown_site, request.ordinal, unknown) && memory.reads == 0,
+            "unclassified callback was silently admitted");
 }
 
 void check_native_owner(std::span<const std::uint8_t> baseline)
@@ -2006,7 +2218,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, 14 fence bridge refusals, "
+                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, 14 fence bridge refusals, 8 producer refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

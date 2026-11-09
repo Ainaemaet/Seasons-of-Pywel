@@ -382,3 +382,39 @@ must observe the matching stored index and entry. A larger retained
 value requires a previous entry for the same timeline. Close cannot
 advance without the matched store. The CPU fixture covers this sequence
 and also checks that a new slot receives the current context value.
+
+
+### Register observation producer
+
+The offline producer accepts a serialized, contiguous stream of register
+snapshots. The source associates nested callbacks with the ordinary
+worker's entry stack. The producer verifies that entry, all four upload
+return addresses, and the reservation caller before selecting the
+existing bounded readers. It uses the stream ordinals to identify the
+worker, upload, list recording, retained timeline and fence poll.
+The name and fence may arrive on a different thread. They join by the
+retained owner or signalled fence rather than the worker stack.
+
+| Phase | Pinned callback RVAs |
+| --- | --- |
+| Worker and graphics entry | 0x3a4fa90, 0x3c07520 |
+| Context and reservation | 0x3c076f0, 0x2f02769, 0x2f027ac |
+| Allocation, staging and Map | 0x3c07910, 0x3c0796f, 0x3ba47b9, 0x3ba4856 |
+| Copy call and returns | 0x3b7f71f, 0x3b7f722, 0x3c0798b |
+| Timeline helper and index | 0x3c07acc, 0x3c07ad1, 0x3c07ad8 |
+| Close, Execute and Signal | 0x3b76d25, 0x3b76d28, 0x3b80ef4, 0x3b80ef7, 0x3b80844, 0x3b80847 |
+| Worker result and name | 0x3a4fa27, 0x36515e2 |
+| Fresh fence call and returns | 0x3b74dd0, 0x3b74dd3, 0x33ba094 |
+
+The source reports classified invalidations and loss separately.
+Other-frame reserve, copy and Execute callbacks require classification
+because they can affect the candidate's resources. A gap, overlapping
+worker, unknown callback, dropped event or incomplete coverage prevents
+publication. Ordinals distinguish invocations within this stream.
+Native lifetime tracking still depends on complete invalidation coverage.
+
+The pinned file identifies the graphics destructor at 0x416b590,
+timeline destructor at 0x3b814f0 and upload buffer destructor at
+0x4144e30. The pool helper at 0x3b80750 releases footprint layouts.
+These are individual verified leads. The Windows ASI still lacks the
+subscriptions and coverage needed to admit a live capture.
