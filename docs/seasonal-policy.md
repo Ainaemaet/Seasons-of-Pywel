@@ -377,5 +377,25 @@ block and cell. It requires both published owner slots to point to
 the observed provider, and the voxel dispatch and writer to share
 the same unchanged sample buffer. It accepts a classified sample
 when the stored and returned bytes agree. The adapter must supply
-copies from the same protected invocation. Individual shape
-ownership and physical player contact still need qualification.
+copies from the same protected invocation.
+
+### Navigation shape contribution
+
+The default world bounds collector at 0x45b5100 delegates through
+its +0xb70 field and names the scope TtWorldQueryAabb. Its returned
+keys pass through a filter before being copied into 0x40-byte
+candidate records. The ordinary secondary collector preserves the
+full key in the 0x18-byte records consumed at 0x3ce2c8c.
+
+The conversion at 0x3ce7870 can pass that key to 0x3513c00. On
+the qualified default world branch, slot +0x80 on the world +0x20
+interface selects the body. The accessor returns its shape at
+body +0x78. The non-compound branch can change sample byte +0xa.
+
+The matcher checks that one selected list entry resolved to the
+active seasonal body and its top shape in the same world and
+changed byte +0xa of the provider sample. Direct keys need the
+full packed handle. Indirect keys need the original seasonal key
+and its separate body resolution. Other contributors can update
+the sample again. Compound children, the alternate world and
+physical player contact still need separate qualification.

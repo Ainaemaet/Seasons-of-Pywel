@@ -36,6 +36,10 @@ constexpr std::uint32_t navigation_generation_return = 0x217e599;
 constexpr std::uint32_t navigation_voxel_provider_return = 0x2179d8d;
 constexpr std::uint64_t navigation_provider_slot = 0x70dbfe0;
 constexpr std::uint64_t navigation_voxel_provider_target = 0x3ce2390;
+constexpr std::uint32_t navigation_candidate_sample_return = 0x3ce2c91;
+constexpr std::uint32_t navigation_shape_return = 0x3ce7910;
+constexpr std::uint32_t navigation_body_return = 0x3513d27;
+constexpr auto direct_token_bit = std::uint64_t{1} << 63;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
 constexpr std::uint64_t world_vtable = 0x60df460;
@@ -87,6 +91,18 @@ bool matches_physics_queue(std::uint64_t image_base, const NativePhysicsQueueCop
         && queue.owner.address <= max_address - physics_queue_offset
         && queue.owner_queue_link.address == queue.owner.address + physics_queue_offset
         && value_at<std::uint64_t>(queue.owner_queue_link.bytes, 0) == queue.queue_argument;
+}
+
+bool matches_navigation_generation(std::uint64_t image, const NativeNavigationGenerationCopy& copy) noexcept
+{
+    return matches_physics_owner(image, copy.published_owner_slot, copy.provider)
+        && copy.level_return_rva == navigation_generation_return
+        && copy.provider_return_rva == navigation_voxel_provider_return
+        && copy.level_argument != 0 && copy.provider_receiver == copy.provider.address
+        && copy.provider_target == image + navigation_voxel_provider_target
+        && present(copy.provider_slot, 8) && copy.provider_slot.address == image + navigation_provider_slot
+        && value_at<std::uint64_t>(copy.provider_slot.bytes, 0) == copy.provider.address
+        && present(copy.sample, 11) && copy.sample_argument == copy.sample.address;
 }
 
 bool matches_default_physics_world(std::uint64_t image_base, const NativePhysicsWorldCopy& copy) noexcept
@@ -318,7 +334,6 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         return std::nullopt;
     }
 
-    constexpr auto direct_token_bit = std::uint64_t{1} << 63;
     std::uint32_t handle = static_cast<std::uint32_t>(copy.token_argument);
     if ((copy.token_argument & direct_token_bit) == 0) {
         const auto& resolved = copy.resolution;
@@ -454,16 +469,8 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
 {
     const auto& generation = copy.generation;
     const auto sample_size = copy.returned.size();
-    if (!matches_physics_owner(tile.image_base, generation.published_owner_slot, generation.provider)
-        || generation.level_return_rva != navigation_generation_return
-        || generation.provider_return_rva != navigation_voxel_provider_return
-        || generation.level_argument != tile.level || generation.provider_receiver != generation.provider.address
-        || generation.provider_target != tile.image_base + navigation_voxel_provider_target
-        || !present(generation.provider_slot, 8)
-        || generation.provider_slot.address != tile.image_base + navigation_provider_slot
-        || value_at<std::uint64_t>(generation.provider_slot.bytes, 0) != generation.provider.address
-        || !present(generation.sample, sample_size) || !present(copy.generated, sample_size)
-        || generation.sample_argument != generation.sample.address
+    if (!matches_navigation_generation(tile.image_base, generation)
+        || generation.level_argument != tile.level || !present(copy.generated, sample_size)
         || generation.sample.address != copy.generated.address
         || copy.write_sample_argument != copy.generated.address
         || !std::ranges::equal(generation.sample.bytes.first(sample_size),
@@ -531,6 +538,57 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
     return (generated_flags & 0x7f) != 0 && (flags & generated_flags) == generated_flags
         && std::ranges::equal(copy.cell.bytes.first(sample_count), copy.generated.bytes.first(sample_count))
         && std::ranges::equal(copy.cell.bytes.first(sample_size), copy.returned);
+}
+
+bool matches_native_navigation_shape_sample(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world, const NativeNavigationGenerationCopy& generation,
+    const NativeNavigationShapeSampleCopy& copy) noexcept
+{
+    if (copy.sample_return_rva != navigation_candidate_sample_return
+        || copy.shape_return_rva != navigation_shape_return || copy.body_return_rva != navigation_body_return
+        || !matches_navigation_generation(token.token.attachment.image_base, generation)
+        || copy.provider_receiver != generation.provider_receiver || copy.sample_argument != generation.sample.address
+        || match_native_water_membership(token, active, world) != NativeWaterMembership::active
+        || copy.body_receiver != active.receiver || copy.returned_body != active.body.address
+        || !present(copy.top_shape, 0x19) || copy.top_shape.bytes[0x18] == 9
+        || copy.top_shape.address != value_at<std::uint64_t>(active.body.bytes, 0x78)
+        || !present(copy.candidates, 0x10) || !present(copy.candidate, 0x18)
+        || copy.candidate_argument != copy.candidate.address) {
+        return false;
+    }
+
+    constexpr std::uint64_t candidate_stride = 0x18;
+    constexpr std::uint32_t invalid_index = 0xffffff;
+    const auto count = value_at<std::uint32_t>(copy.candidates.bytes, 8);
+    const auto capacity = value_at<std::uint32_t>(copy.candidates.bytes, 0xc);
+    const auto entries = value_at<std::uint64_t>(copy.candidates.bytes, 0);
+    const auto offset = copy.candidate_index * candidate_stride;
+    const auto key = value_at<std::uint64_t>(copy.candidate.bytes, 0);
+    const auto packed = value_at<std::uint32_t>(copy.candidate.bytes, 8);
+    if (copy.candidate_index >= count || count > capacity || entries == 0
+        || entries > max_address - offset - (candidate_stride - 1)
+        || copy.candidate.address != entries + offset || key == max_address || key != copy.body_key
+        || packed != static_cast<std::uint32_t>(key) || (packed & invalid_index) == invalid_index) {
+        return false;
+    }
+
+    const auto handle = value_at<std::uint32_t>(active.body.bytes, 0x50);
+    const auto& resolution = copy.body_resolution;
+    if ((key & direct_token_bit) != 0) {
+        if (resolution || packed != handle) {
+            return false;
+        }
+    } else if (key != token.token.token || !resolution || !resolution->resolved
+               || resolution->resolver_return_rva != body_resolver_return
+               || resolution->receiver != active.receiver + 0x10c8
+               || resolution->token_argument != key || resolution->handle != handle) {
+        return false;
+    }
+
+    // This non-compound conversion can update the packed classification at +0xa.
+    return copy.sample_before.back() != copy.sample_after.back()
+        && std::equal(copy.sample_before.begin(), copy.sample_before.end() - 1, copy.sample_after.begin());
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(

@@ -490,6 +490,82 @@ struct WaterSourceFixture {
         require(!match_native_water_shape_mass_dispatch(*bound, active, wrong_dispatch, copied_world),
                 "different native dispatch target admitted");
 
+        constexpr std::uint64_t provider_address = 0x380000;
+        constexpr std::uint64_t sample_address = 0x390000;
+        constexpr std::uint64_t list_address = 0x3a0000;
+        constexpr std::uint64_t records_address = 0x3b0000;
+        constexpr std::uint64_t candidate_address = records_address + 0x18;
+        std::array<std::uint8_t, 8> provider_type{};
+        std::array<std::uint8_t, 8> provider_slot{};
+        std::array<std::uint8_t, 0x10> candidates{};
+        std::array<std::uint8_t, 0x18> candidate{};
+        put(provider_type, 0, image + 0x60e16a0);
+        put(provider_slot, 0, provider_address);
+        put(candidates, 0, records_address);
+        put(candidates, 8, std::uint32_t{2});
+        put(candidates, 0xc, std::uint32_t{4});
+        put(candidate, 0, token.token);
+        put(candidate, 8, static_cast<std::uint32_t>(token.token));
+        const std::array<std::uint8_t, 11> before{1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 0};
+        auto after = before;
+        after.back() = 0x21;
+        const NativeNavigationGenerationCopy generation{
+            0x217e599, 0x2179d8d, 0x3c0000, provider_address, image + 0x3ce2390, sample_address,
+            {image + 0x70dbfe0, provider_slot}, {image + 0x70ddac8, provider_slot},
+            {provider_address, provider_type}, {sample_address, after}
+        };
+        const NativeNavigationShapeSampleCopy contributor{
+            0x3ce2c91, 0x3ce7910, 0x3513d27, provider_address, active.receiver, token.token,
+            active.body.address, candidate_address, sample_address, 1,
+            {list_address, candidates}, {candidate_address, candidate}, {shape_address, shape},
+            dispatch.body_resolution, before, after
+        };
+        const auto matches_contributor = [&](const NativeNavigationShapeSampleCopy& copy) {
+            return matches_native_navigation_shape_sample(*bound, active, copied_world, generation, copy);
+        };
+        require(matches_contributor(contributor), "indirect shape sample contributor refused");
+        auto other = contributor;
+        other.body_resolution->handle ^= 0x01000000;
+        require(!matches_contributor(other), "recycled contributor handle admitted");
+        other = contributor;
+        other.body_receiver += 8;
+        require(!matches_contributor(other), "unrelated contributor world admitted");
+        other = contributor;
+        other.candidate_index = 2;
+        require(!matches_contributor(other), "candidate outside live list admitted");
+        other = contributor;
+        other.sample_argument++;
+        require(!matches_contributor(other), "unrelated sample buffer admitted");
+        other = contributor;
+        other.sample_after = other.sample_before;
+        require(!matches_contributor(other), "unchanged contributor sample admitted");
+        other = contributor;
+        other.sample_after[0]++;
+        require(!matches_contributor(other), "unrelated sample mutation admitted");
+        shape[0x18] = 9;
+        require(!matches_contributor(contributor), "compound child route admitted as top shape");
+        shape[0x18] = shape_type;
+        const auto direct_key = (std::uint64_t{1} << 63) | handle;
+        put(candidate, 0, direct_key);
+        put(candidate, 8, handle);
+        other = contributor;
+        other.body_key = direct_key;
+        other.body_resolution.reset();
+        require(matches_contributor(other), "direct handle for the same active body refused");
+        put(candidate, 8, handle ^ 0x01000000);
+        require(!matches_contributor(other), "inconsistent candidate packed handle admitted");
+        const auto recycled_handle = handle ^ 0x01000000;
+        const auto recycled_key = (std::uint64_t{1} << 63) | recycled_handle;
+        put(candidate, 0, recycled_key);
+        put(candidate, 8, recycled_handle);
+        other.body_key = recycled_key;
+        require(!matches_contributor(other), "recycled direct handle admitted");
+        put(candidate, 0, direct_key);
+        put(candidate, 8, handle);
+        other.body_key = direct_key;
+        put(candidates, 0xc, std::uint32_t{1});
+        require(!matches_contributor(other), "candidate count beyond capacity admitted");
+
         auto wrong_factory = factory;
         wrong_factory.receiver += 8;
         require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "unrelated factory interface admitted");

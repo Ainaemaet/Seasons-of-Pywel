@@ -245,6 +245,32 @@ struct NativeNavigationCacheRefreshCopy {
 bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
                                              const NativeNavigationCacheRefreshCopy& copy) noexcept;
 
+struct NativeNavigationShapeSampleCopy {
+    std::uint32_t sample_return_rva;
+    std::uint32_t shape_return_rva;
+    std::uint32_t body_return_rva;
+    std::uint64_t provider_receiver;
+    std::uint64_t body_receiver;
+    std::uint64_t body_key;
+    std::uint64_t returned_body;
+    std::uint64_t candidate_argument;
+    std::uint64_t sample_argument;
+    std::uint32_t candidate_index;
+    CopiedNativeBytes candidates;
+    CopiedNativeBytes candidate;
+    CopiedNativeBytes top_shape;
+    std::optional<NativeWaterHandleResolution> body_resolution;
+    std::array<std::uint8_t, 11> sample_before;
+    std::array<std::uint8_t, 11> sample_after;
+};
+
+// Match a changed sample byte from one guarded contributor of the same
+// provider invocation. Later contributors may update that byte again.
+bool matches_native_navigation_shape_sample(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world, const NativeNavigationGenerationCopy& generation,
+    const NativeNavigationShapeSampleCopy& copy) noexcept;
+
 struct NativeWaterRetirementRequestCopy {
     std::uint32_t cleanup_call_rva;
     std::uint64_t attachment_generation;
