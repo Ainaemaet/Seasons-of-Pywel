@@ -61,6 +61,13 @@ constexpr std::uint64_t queue_table = 0x60be910;
 constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
 constexpr std::uint64_t graphics_table = 0x6132b90;
+constexpr std::uint32_t graphics_clear_rva = 0x416b6a0;
+constexpr std::uint32_t fence_destroy_rva = 0x3b814f0;
+constexpr std::uint32_t staging_buffer_destroy_rva = 0x4144e30;
+constexpr std::uint32_t staging_pool_destroy_rva = 0x3b802d0;
+constexpr std::uint32_t staging_pool_dispose_rva = 0x3b80750;
+constexpr std::uint32_t list_reset_with_holder_rva = 0x3b76993;
+constexpr std::uint32_t list_reset_without_holder_rva = 0x3b7699b;
 constexpr char climate_texture_path[] = "texture/climate_texture_1.dds";
 
 struct ClimateRangeCopy {
@@ -90,6 +97,27 @@ bool matches_com_call(const ClimateRangeCopy& copy, std::uint64_t receiver,
                       std::uint64_t slot, std::uint64_t target) noexcept
 {
     return target != 0 && copy_pointer(copy, copy_pointer(copy, receiver, 0), slot) == target;
+}
+
+struct ClimateStagingBuffer {
+    std::uint64_t address = 0, resource = 0;
+    std::uint32_t capacity = 0;
+
+    bool contains(std::uint32_t first_byte, std::uint32_t byte_count) const noexcept
+    {
+        return resource != 0 && byte_count != 0 && std::uint64_t{first_byte} + byte_count <= capacity;
+    }
+};
+
+ClimateStagingBuffer copy_staging_buffer(
+    const ClimateRangeCopy& copy, std::uint64_t image_base, std::uint64_t address) noexcept
+{
+    using native_bytes::value_at;
+    std::array<std::uint8_t, 0xe0> buffer{};
+    if (!copy(address, buffer) || value_at<std::uint64_t>(buffer, 0) != image_base + staging_buffer_table) {
+        return {};
+    }
+    return {address, value_at<std::uint64_t>(buffer, 0xd8), value_at<std::uint32_t>(buffer, 0xb4)};
 }
 
 struct ClimatePathCopy {
@@ -1061,7 +1089,6 @@ bool ClimateD3D12RequestCapture::observe_context_acquired(
 bool ClimateD3D12RequestCapture::observe_staging_reserve(
     const ClimateCaptured<NativeClimateStagingReserve>& observation, NativeRangeReader read, void* context)
 {
-    using native_bytes::value_at;
     const auto& reserve = observation.payload;
     if (!expects_staging(StagingPhase::pending, reserve.frame, observation.ordinal) || staging_context_ == 0
         || reserve.instruction_rva != staging_reserve_rva || reserve.caller_return_rva != staging_reserve_return
@@ -1070,25 +1097,19 @@ bool ClimateD3D12RequestCapture::observe_staging_reserve(
     }
     const ClimateRangeCopy copy{read, context};
     const auto cursor = copy_pointer(copy, reserve.stack_frame, 0x48);
-    const auto buffer_address = cursor ? copy_pointer(copy, reserve.buffer_owner, 0x30) : 0;
-    std::array<std::uint8_t, 0xe0> buffer{};
-    if (!copy(buffer_address, buffer) || value_at<std::uint64_t>(buffer, 0) != image_base_ + staging_buffer_table) {
-        return refuse();
-    }
-    const auto resource = value_at<std::uint64_t>(buffer, 0xd8);
-    const auto capacity = value_at<std::uint32_t>(buffer, 0xb4);
-    if (resource == 0 || std::uint64_t{reserve.first_byte} + reserve.byte_count > capacity) {
+    const auto buffer = copy_staging_buffer(copy, image_base_, cursor ? copy_pointer(copy, reserve.buffer_owner, 0x30) : 0);
+    if (!buffer.contains(reserve.first_byte, reserve.byte_count)) {
         return refuse();
     }
     const ClimateStagingReserve recorded{
         reserve.instruction_rva, reserve.caller_return_rva, cursor, reserve.buffer_owner,
-        resource, reserve.first_byte, reserve.byte_count
+        buffer.resource, reserve.first_byte, reserve.byte_count
     };
     if (!capture_.append(ClimateCaptured{observation.ordinal, recorded})) {
         return refuse();
     }
     reserve_ = recorded;
-    staging_buffer_ = buffer_address;
+    staging_buffer_ = buffer.address;
     staging_phase_ = StagingPhase::reserved;
     return true;
 }
@@ -2025,11 +2046,16 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
 
     const bool belongs = worker_.invocation != 0 && !returned_
         && r.thread == worker_.thread && r.worker_stack == worker_stack_;
-    // Other frames can still touch the candidate's resources. The source
-    // must classify these mutating sites before forwarding them.
-    if (capturing_ && !belongs && (r.rva == staging_reserve_rva || r.rva == copy_call_rva || r.rva == execute_call_rva)) {
+    // Competing copies and submissions need list identity and write coverage.
+    if (capturing_ && !belongs && (r.rva == copy_call_rva || r.rva == execute_call_rva)) {
         return false;
     }
+    const auto record_change = [&](ClimateCaptureChange change, std::uint64_t object,
+                                   std::uint32_t first_byte = 0, std::uint32_t byte_count = 0) {
+        return object != 0 && capture_.append(ClimateCaptured{
+            ordinal, ClimateCaptureInvalidation{ordinal, change, object, first_byte, byte_count}
+        });
+    };
     const auto forward = [&]<typename Payload, typename Method>(Payload payload, Method method) {
         if (!belongs) {
             return append_unrelated();
@@ -2061,13 +2087,24 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
     case owned_context_return:
         return forward(NativeClimateContextAcquired{worker_, r.rva, r.rax, r.rsp},
                        &ClimateD3D12RequestCapture::observe_context_acquired);
-    case staging_reserve_rva:
-        if (belongs && !stack_return(r.rbp, 0x38, staging_reserve_return)) {
+    case staging_reserve_rva: {
+        const auto first_byte = static_cast<std::uint32_t>(r.rdi);
+        const auto byte_count = static_cast<std::uint32_t>(r.r12);
+        if (!belongs) {
+            if (!capturing_) {
+                return append_unrelated();
+            }
+            // The shared suballocator has already selected RBX and computed EDI and R12D.
+            const auto buffer = copy_staging_buffer(copy, image_base_, copy_pointer(copy, r.rbx, 0x30));
+            return buffer.contains(first_byte, byte_count)
+                && record_change(ClimateCaptureChange::staging_range_changed, buffer.resource, first_byte, byte_count);
+        }
+        if (!stack_return(r.rbp, 0x38, staging_reserve_return)) {
             return false;
         }
         return forward(NativeClimateStagingReserve{worker_, r.rva, staging_reserve_return, r.rbp, r.rbx,
-                           static_cast<std::uint32_t>(r.rdi), static_cast<std::uint32_t>(r.r12)},
-                       &ClimateD3D12RequestCapture::observe_staging_reserve);
+                           first_byte, byte_count}, &ClimateD3D12RequestCapture::observe_staging_reserve);
+    }
     case staging_advance_rva:
         return forward(NativeClimateStagingAdvance{worker_, r.rva, r.rcx, r.rbx, eax},
                        &ClimateD3D12RequestCapture::observe_staging_advance);
@@ -2108,6 +2145,38 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         return r.rva == timeline_index_rva
             ? forward(index, &ClimateD3D12RequestCapture::observe_timeline_index)
             : forward(index, &ClimateD3D12RequestCapture::observe_timeline_store);
+    }
+    case graphics_clear_rva:
+        return !capturing_ || (copy_pointer(copy, r.rcx, 0) == image_base_ + graphics_table
+            && record_change(ClimateCaptureChange::texture_retired, r.rcx));
+    case fence_destroy_rva:
+        return !capturing_ || (copy_pointer(copy, r.rcx, 0) == image_base_ + fence_table
+            && record_change(ClimateCaptureChange::timeline_retired, r.rcx));
+    case staging_buffer_destroy_rva:
+        return !capturing_ || record_change(ClimateCaptureChange::staging_resource_retired,
+                                             copy_staging_buffer(copy, image_base_, r.rcx).resource);
+    case staging_pool_destroy_rva:
+    case staging_pool_dispose_rva:
+        return !capturing_ || (copy_pointer(copy, r.rcx, 0) == image_base_ + staging_pool_table
+            && record_change(ClimateCaptureChange::staging_pool_layout_disposed, r.rcx));
+    case list_reset_with_holder_rva:
+    case list_reset_without_holder_rva: {
+        if (!capturing_) {
+            return true;
+        }
+        if (copy_pointer(copy, r.rdi, 0) != image_base_ + context_table) {
+            return false;
+        }
+        // RDI preserves the command context even on the branch that clears R8.
+        const auto holder = copy_pointer(copy, r.rdi, 0x8c0);
+        std::array<std::uint8_t, 0x14> list{};
+        if (!copy(holder, list) || native_bytes::value_at<std::uint64_t>(list, 8) != r.rcx
+            || !matches_com_call(copy, r.rcx, 0x50, r.r9)) {
+            return false;
+        }
+        const bool uses_holder = native_bytes::value_at<std::uint32_t>(list, 0x10) == 5;
+        return uses_holder == (r.rva == list_reset_with_holder_rva) && r.r8 == (uses_holder ? holder : 0)
+            && record_change(ClimateCaptureChange::command_list_reset, holder);
     }
     case close_call_rva:
         return forward(NativeClimateCloseCall{worker_, r.rva, r.rbx, r.rsp, r.rcx, r.rdx},

@@ -1424,13 +1424,99 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             "producer followed an initial-data call from another factory stack");
     upload_return_bytes[0x150] ^= 1;
 
-    ClimateObservationProducer unclassified_mutation(name.image_base);
-    require(start_producer(unclassified_mutation) && send_upload(unclassified_mutation),
-            "unclassified mutation fixture did not start");
-    memory.reads = 0;
-    require(!send(unclassified_mutation, acquire_regs.ordinal, {
-                .thread = frame.thread + 1, .rva = staging.reserve.instruction_rva, .rbp = 1
-            }) && memory.reads == 0, "foreign reservation was silently treated as unrelated");
+    const auto feed_through = [&](ClimateObservationProducer& candidate, std::uint64_t last) {
+        require(start_producer(candidate), "invalidation fixture could not start");
+        for (const auto& event : shifted) {
+            if (ordinal_of(event) > last) {
+                break;
+            }
+            require(feed_registers(candidate, event), "invalidation fixture could not reach its callback");
+        }
+    };
+    const auto refuses_native_change = [&](std::uint64_t last, NativeClimateRegisters registers) {
+        ClimateObservationProducer candidate(name.image_base);
+        feed_through(candidate, last);
+        registers.thread = frame.thread + 1;
+        return !send(candidate, last + 1, registers) && !candidate.unrelated(last + 2)
+            && !candidate.finish(baseline, true);
+    };
+    require(refuses_native_change(upload_regs.ordinal, {.rva = 0x416b6a0, .rcx = name.graphics_texture.address}),
+            "texture clear retained the old graphics lifetime");
+    require(refuses_native_change(signal_return.ordinal, {.rva = 0x3b814f0, .rcx = native_timeline.address}),
+            "fence destructor retained the old timeline lifetime");
+    require(refuses_native_change(reserve_regs.ordinal, {.rva = 0x4144e30, .rcx = staging.validated.buffer.address}),
+            "buffer destructor retained the staging resource");
+    for (auto rva : {0x3b802d0u, 0x3b80750u}) {
+        require(refuses_native_change(allocation_regs.ordinal, {.rva = rva, .rcx = staging.validated.pool.address}),
+                "pool disposal retained the pending staging layout");
+    }
+    require(refuses_native_change(upload_regs.ordinal, {.rva = 0x416b6a0, .rcx = name.owner.address}),
+            "untyped graphics receiver was treated as unrelated");
+    require(refuses_native_change(upload_regs.ordinal, {.rva = 0x3b814f0}),
+            "missing timeline receiver was treated as unrelated");
+
+    std::array<std::uint8_t, 0x14> reset_holder{};
+    std::ranges::copy(recorded.list.bytes.first(0x10), reset_holder.begin());
+    constexpr std::uint64_t reset_target = 0x751000;
+    write_u64(list_table_bytes, 0x50, reset_target);
+    memory.ranges[list_range].bytes = reset_holder;
+    NativeClimateRegisters reset_registers{.thread = frame.thread + 1, .rva = 0x3b7699b, .rcx = recorded.receiver,
+        .rdi = command_context.address, .r9 = reset_target};
+    require(refuses_native_change(copy_return.ordinal, reset_registers), "zero-R8 reset retained the recorded list");
+    reset_registers.rva = 0x3b76993;
+    reset_registers.r8 = recorded.list.address;
+    reset_holder[0x10] = 5;
+    require(refuses_native_change(copy_return.ordinal, reset_registers), "holder reset retained the recorded list");
+    ClimateObservationProducer reset_after_execute(name.image_base);
+    replay_registers(reset_after_execute);
+    require(send(reset_after_execute, through + 1, reset_registers) && reset_after_execute.finish(baseline, true),
+            "reset after execution invalidated the submitted copy");
+    reset_registers.r8 = 0;
+    require(refuses_native_change(copy_return.ordinal, reset_registers), "malformed Reset branch was treated as unrelated");
+    memory.ranges[list_range] = recorded.list;
+
+    NativeClimateRegisters foreign_reservation{
+        .thread = frame.thread + 1, .rva = staging.reserve.instruction_rva, .rbx = staging.reserve.buffer_owner,
+        .rdi = staging.reserve.first_byte, .r12 = staging.reserve.byte_count
+    };
+    require(refuses_native_change(reserve_regs.ordinal, foreign_reservation),
+            "overlapping reservation retained the staging bytes");
+    auto missing_buffer = foreign_reservation;
+    missing_buffer.rbx = 1;
+    require(refuses_native_change(reserve_regs.ordinal, missing_buffer),
+            "unreadable foreign reservation was treated as unrelated");
+    auto outside_capacity = foreign_reservation;
+    outside_capacity.rdi = 0xffffffff;
+    require(refuses_native_change(reserve_regs.ordinal, outside_capacity), "out-of-range reservation was admitted");
+
+    ClimateObservationProducer unrelated_native_change(name.image_base);
+    const auto nonoverlapping = reserve_regs.ordinal + 1;
+    feed_through(unrelated_native_change, reserve_regs.ordinal);
+    foreign_reservation.rdi = std::uint64_t{staging.reserve.first_byte} + staging.reserve.byte_count;
+    foreign_reservation.r12 = 1;
+    require(send(unrelated_native_change, nonoverlapping, foreign_reservation),
+            "adjacent staging reservation invalidated nonoverlapping bytes");
+    for (const auto& event : shifted) {
+        if (ordinal_of(event) > nonoverlapping) {
+            require(feed_registers(unrelated_native_change, event), "adjacent reservation prevented completion");
+        }
+    }
+    foreign_reservation.rdi = staging.reserve.first_byte;
+    require(send(unrelated_native_change, through + 1, foreign_reservation),
+            "reservation after fresh fence completion invalidated completed staging");
+    std::array<std::uint8_t, 8> other_graphics{};
+    write_u64(other_graphics, 0, name.image_base + 0x6132b90);
+    memory.ranges[request_range] = {descriptor_address, other_graphics};
+    require(send(unrelated_native_change, through + 2, {
+                .thread = frame.thread + 1, .rva = 0x416b6a0, .rcx = descriptor_address
+            }) && unrelated_native_change.finish(baseline, true),
+            "unrelated graphics lifetime blocked the original capture");
+    memory.ranges[request_range] = {descriptor_address, descriptor};
+
+    for (auto rva : {0x3b7f71fu, 0x3b80ef4u}) {
+        require(refuses_native_change(upload_regs.ordinal, {.rva = rva}),
+                "unclassified copy or submission was treated as unrelated");
+    }
 
     ClimateObservationProducer unknown_site(name.image_base);
     auto unknown = request_registers;
@@ -2218,7 +2304,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, 14 fence bridge refusals, 8 producer refusals, "
+                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, 14 fence bridge refusals, producer lifetime and stream checks, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

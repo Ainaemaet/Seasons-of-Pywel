@@ -406,15 +406,27 @@ retained owner or signalled fence rather than the worker stack.
 | Worker result and name | 0x3a4fa27, 0x36515e2 |
 | Fresh fence call and returns | 0x3b74dd0, 0x3b74dd3, 0x33ba094 |
 
-The source reports classified invalidations and loss separately.
-Other-frame reserve, copy and Execute callbacks require classification
-because they can affect the candidate's resources. A gap, overlapping
-worker, unknown callback, dropped event or incomplete coverage prevents
-publication. Ordinals distinguish invocations within this stream.
-Native lifetime tracking still depends on complete invalidation coverage.
+The producer derives these invalidations from pinned register sites and
+readable object identities. The same ordered replay checks their
+impact on the candidate.
 
-The pinned file identifies the graphics destructor at 0x416b590,
-timeline destructor at 0x3b814f0 and upload buffer destructor at
-0x4144e30. The pool helper at 0x3b80750 releases footprint layouts.
-These are individual verified leads. The Windows ASI still lacks the
-subscriptions and coverage needed to admit a live capture.
+| Callback RVA | Captured identity and effect |
+| --- | --- |
+| 0x416b6a0 | Graphics texture in RCX, table 0x6132b90. Clears readiness and the texture index before resource release. The destructor at 0x416b590 calls this same method. |
+| 0x3b814f0 | Engine timeline in RCX, table 0x60be980. Releases its native fence from +0x38. |
+| 0x4144e30 | Staging buffer in RCX, table 0x6131aa8. Retires the native resource at +0xd8. |
+| 0x3b802d0, 0x3b80750 | Staging pool in RCX, table 0x60be960. The destructor destroys the vector at +0x30, and the separate disposal method releases its footprint layouts. |
+| 0x3b76993, 0x3b7699b | RDI retains the typed command context on both branches. Its +0x8c0 points to the holder whose +8 matches the COM Reset receiver. The producer verifies slot +0x50, the branch discriminator at holder +0x10 and the branch-specific R8 before recording the holder identity. |
+| 0x2f02769 | A reservation outside the selected worker uses EDI and R12D for its byte range. RBX +0x30 identifies the typed buffer, whose +0xb4 capacity bounds the range on the resource at +0xd8. |
+
+A matching reset before Execute conservatively invalidates the
+recording at the pre-call site, including when Reset would fail.
+A staging reservation is checked for overlap through fresh fence
+completion. Missing or untyped identities refuse the capture. Known
+sites may still emit unrelated events when their exact lifetime differs.
+
+The source can report other classified invalidations and losses.
+Unclassified competing copy and Execute callbacks still refuse capture.
+The Windows ASI still needs to establish complete coverage, including
+other writers and submission paths. A gap, overlapping worker, unknown
+callback, dropped event or incomplete coverage prevents publication.
