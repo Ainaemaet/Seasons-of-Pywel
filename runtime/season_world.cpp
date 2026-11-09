@@ -662,6 +662,11 @@ bool FieldObserverCallbacks::open() const noexcept
     return (admissions_.load(std::memory_order_acquire) & closed_bit) == 0;
 }
 
+bool FieldObserverCallbacks::claim_relay_owner() noexcept
+{
+    return open() && !relay_claimed_.test_and_set(std::memory_order_acq_rel) && open();
+}
+
 void FieldObserverCallbacks::report_loss() noexcept
 {
     const auto admission = admit();

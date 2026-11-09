@@ -51,12 +51,15 @@ public:
 
 private:
     friend class FieldGatewayRegistrations;
+    friend class WindowsFieldRelaySession;
     friend std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
         std::uint64_t, std::span<const WindowsFieldRelayPlacement>, WindowsFieldGatewayBinding&,
         NativeRangeReader, void*) noexcept;
 
     explicit WindowsFieldRelayPlan(WindowsFieldGatewayBinding& binding) noexcept
         : binding_address_(reinterpret_cast<std::uintptr_t>(&binding)), lifetime_(binding.observer_lifetime()) {}
+    bool matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept;
+
     std::uintptr_t binding_address_;
     std::uint64_t lifetime_;
     std::array<WindowsFieldRelay, field_relay_count> relays_{};
@@ -92,9 +95,13 @@ public:
     bool retire(bool relay_paths_drained) noexcept;
 
 private:
+    friend class WindowsFieldRelaySession;
+    void close_admission() noexcept;
+
     WindowsFieldGatewayBinding& binding_;
     FieldGatewayRegistry registry_;
     std::size_t registered_ = 0;
+    bool owns_binding_ = false;
     bool closing_ = false;
 };
 

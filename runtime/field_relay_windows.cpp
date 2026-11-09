@@ -60,12 +60,18 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     return plan;
 }
 
+bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept
+{
+    return binding_address_ == reinterpret_cast<std::uintptr_t>(&binding) && lifetime_ == binding.observer_lifetime();
+}
+
 bool FieldGatewayRegistrations::prepare(const WindowsFieldRelayPlan& plan) noexcept
 {
-    if (closing_ || registered_ != 0 || plan.binding_address_ != reinterpret_cast<std::uintptr_t>(&binding_)
-        || plan.lifetime_ != binding_.observer_lifetime() || !registry_.add || !registry_.remove) {
+    if (closing_ || owns_binding_ || !plan.matches_binding(binding_) || !registry_.add || !registry_.remove
+        || !binding_.callbacks_.claim_relay_owner()) {
         return false;
     }
+    owns_binding_ = true;
     for (const auto& relay : plan.relays()) {
         if (!registry_.add(registry_.context, registered_, relay)) {
             // No redirect can reach a registration from a failed preparation.
@@ -77,10 +83,20 @@ bool FieldGatewayRegistrations::prepare(const WindowsFieldRelayPlan& plan) noexc
     return true;
 }
 
-bool FieldGatewayRegistrations::retire(bool relay_paths_drained) noexcept
+void FieldGatewayRegistrations::close_admission() noexcept
 {
     closing_ = true;
-    binding_.callbacks_.close();
+    if (owns_binding_) {
+        binding_.callbacks_.close();
+    }
+}
+
+bool FieldGatewayRegistrations::retire(bool relay_paths_drained) noexcept
+{
+    close_admission();
+    if (!owns_binding_) {
+        return true;
+    }
     if (!binding_.callbacks_.can_reclaim(relay_paths_drained)) {
         return false;
     }

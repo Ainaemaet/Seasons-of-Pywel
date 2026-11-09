@@ -501,3 +501,24 @@ did not patch an executable site. Pairing the transaction with the exact
 gateway registrations and qualifying a native execution barrier remain
 separate. Restored site bytes alone do not establish that old relay paths
 have drained.
+
+## Combined detached relay lifetime
+
+A session uses one immutable plan for both Windows unwind registration and
+site redirection. A registration claims its observer lifetime once. A
+rejected second owner leaves the active observer open. All twelve unwind
+registrations must succeed before any site write.
+
+Retirement closes callback admission, restores and synchronizes the site
+bytes, obtains separate proof that old relay paths are drained, and then
+removes unwind registrations. It retains the backing objects while any of
+these steps is incomplete. A failed installation never released execution
+with partial redirects, so after byte rollback its unused registrations
+can retire without an old execution path to drain.
+
+The standalone Windows fixture registered real unwind tables for the
+generated gateway pages. The site bytes and execution barrier were
+simulated in owned arrays. It checked the order and retried failed site
+restoration, an unconfirmed drain, failed unwind removal, partial
+registration and partial installation. Native site execution, exclusion
+and relay-path proof remain separate.

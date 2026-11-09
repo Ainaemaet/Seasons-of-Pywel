@@ -315,6 +315,9 @@ public:
     std::uint64_t lifetime() const noexcept { return lifetime_; }
 
 private:
+    friend class FieldGatewayRegistrations;
+    bool claim_relay_owner() noexcept;
+
     class Admission {
     public:
         explicit Admission(FieldObserverCallbacks* owner) noexcept : owner_(owner) {}
@@ -335,6 +338,7 @@ private:
     SeasonSession session_;
     FieldCaptureIngress ingress_;
     std::atomic<std::uint64_t> admissions_{0};
+    std::atomic_flag relay_claimed_ = ATOMIC_FLAG_INIT;
 };
 
 struct WaterChangeRequest {
