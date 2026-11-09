@@ -24,6 +24,15 @@ constexpr std::uint32_t worker_factory_return = 0x3a4fca1;
 constexpr std::uint32_t name_store_next_rva = 0x36515e2;
 constexpr std::uint32_t climate_worker_return = 0x3a4fa27;
 constexpr std::uint32_t climate_initial_data_return = 0x416c631;
+constexpr std::uint32_t graphics_allocate_return = 0x416c602;
+constexpr std::uint32_t resource_create_extended_rva = 0x416d2a9;
+constexpr std::uint32_t resource_create_standard_rva = 0x416d537;
+constexpr std::uint32_t resource_create_result_rva = 0x416d53a;
+constexpr std::uint32_t resource_create_other_rva = 0x416d4be;
+constexpr std::uint64_t resource_interface_id_rva = 0x5f36ef8;
+constexpr std::uint64_t graphics_owner_table = 0x6132cc0;
+constexpr std::uint64_t graphics_resource_offset = 0x100;
+constexpr std::uint32_t rgba8_unorm = 28;
 constexpr std::uint64_t climate_reference_table = 0x5ff4828;
 constexpr std::uint64_t staging_pool_table = 0x60be960;
 constexpr std::uint64_t staging_buffer_table = 0x6131aa8;
@@ -104,6 +113,27 @@ bool matches_com_call(const ClimateRangeCopy& copy, std::uint64_t receiver,
     return target != 0 && copy_pointer(copy, copy_pointer(copy, receiver, 0), slot) == target;
 }
 
+bool is_climate_resource_descriptor(std::span<const std::uint8_t> bytes) noexcept
+{
+    using native_bytes::value_at;
+    constexpr std::uint32_t texture_2d = 3;
+    constexpr std::uint32_t rgba8_typeless = 27;
+    constexpr std::uint32_t unknown_layout = 0;
+    constexpr std::uint32_t allow_simultaneous_access = 0x20;
+    const auto format = value_at<std::uint32_t>(bytes, 0x20);
+    const auto flags = value_at<std::uint32_t>(bytes, 0x30);
+    return value_at<std::uint32_t>(bytes, 0) == texture_2d
+        && value_at<std::uint64_t>(bytes, 0x10) == climate_side
+        && value_at<std::uint32_t>(bytes, 0x18) == climate_side
+        && value_at<std::uint16_t>(bytes, 0x1c) == 1
+        && value_at<std::uint16_t>(bytes, 0x1e) == 1
+        && (format == rgba8_typeless || format == rgba8_unorm)
+        && value_at<std::uint32_t>(bytes, 0x24) == 1
+        && value_at<std::uint32_t>(bytes, 0x28) == 0
+        && value_at<std::uint32_t>(bytes, 0x2c) == unknown_layout
+        && (flags & ~allow_simultaneous_access) == 0;
+}
+
 bool copy_execute_lists(const ClimateRangeCopy& copy, std::uint64_t address, std::uint32_t count,
                         std::array<std::uint64_t, execute_list_limit>& lists) noexcept
 {
@@ -170,14 +200,13 @@ bool matches_upload_objects(std::uint64_t owner, const NativeClimateD3D12UploadC
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint64_t owner_table = 0x6132cc0;
 
     return call.return_rva == climate_initial_data_return && call.generation != 0 && call.upload_id != 0
-        && call.image_base != 0 && call.image_base <= std::numeric_limits<std::uint64_t>::max() - owner_table
+        && call.image_base != 0 && call.image_base <= std::numeric_limits<std::uint64_t>::max() - graphics_owner_table
         && present(call.owner, 0x38) && present(call.graphics_texture, 0x18) && present(call.source, 8)
         && call.owner.address == owner && call.graphics_texture.address == call.receiver
         && call.source_argument == call.source.address
-        && value_at<std::uint64_t>(call.owner.bytes, 0) == call.image_base + owner_table
+        && value_at<std::uint64_t>(call.owner.bytes, 0) == call.image_base + graphics_owner_table
         && value_at<std::uint64_t>(call.owner.bytes, 0x30) == call.receiver
         && value_at<std::uint64_t>(call.graphics_texture.bytes, 0) == call.image_base + graphics_table
         && value_at<std::uint64_t>(call.graphics_texture.bytes, 0x10) == owner
@@ -273,7 +302,6 @@ std::optional<ClimateCopyFootprint> climate_copy_footprint(
     using native_bytes::value_at;
     constexpr std::uint32_t subresource_index = 0;
     constexpr std::uint32_t placed_footprint = 1;
-    constexpr std::uint32_t rgba8_unorm = 28;
     constexpr std::uint64_t placement_alignment = 512;
     constexpr std::uint32_t pitch_alignment = 256;
 
@@ -1996,6 +2024,63 @@ bool ClimateObservationProducer::observe(
     return true;
 }
 
+bool ClimateObservationProducer::observe_resource_allocation(
+    const NativeClimateRegisters& r, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    const ClimateRangeCopy copy{read, context};
+    if (copy_pointer(copy, owner_, 0) != image_base_ + graphics_owner_table
+        || copy_pointer(copy, owner_, 0x30) != r.rsi
+        || copy_pointer(copy, r.rsi, 0) != image_base_ + graphics_table
+        || copy_pointer(copy, r.rsi, 0x10) != owner_) {
+        return false;
+    }
+    const auto output = native_offset(r.rsi, graphics_resource_offset);
+    if (r.rbx != output) {
+        return false;
+    }
+    if (r.rva == resource_create_result_rva) {
+        if (resource_allocation_.stack != r.rsp || resource_allocation_.graphics != r.rsi
+            || resource_allocation_.resource != 0 || static_cast<std::int32_t>(static_cast<std::uint32_t>(r.rax)) < 0) {
+            return false;
+        }
+        resource_allocation_.resource = copy_pointer(copy, output, 0);
+        return resource_allocation_.resource != 0;
+    }
+
+    if (resource_allocation_.stack != 0 || native_offset(r.rsp, 0x3f8) != worker_stack_
+        || r.rbp != native_offset(r.rsp, 0x100)
+        || copy_pointer(copy, r.rsp, 0x158) != image_base_ + graphics_allocate_return
+        || copy_pointer(copy, r.rsp, 0x258) != image_base_ + backend_factory_return
+        || copy_pointer(copy, r.rsp, 0x2a8) != image_base_ + upload_factory_return
+        || copy_pointer(copy, r.rsp, 0x348) != image_base_ + worker_factory_return
+        || r.r9 != native_offset(r.rsp, 0x1c0) || copy_pointer(copy, r.rsp, 0x168) != r.r9
+        || r.rdx != native_offset(r.rsp, 0x70)) {
+        return false;
+    }
+
+    const bool extended = r.rva == resource_create_extended_rva;
+    const auto device = copy_pointer(copy, r.rsi, 8);
+    const auto target = copy_pointer(copy, r.rsp, extended ? 0x88 : 0x160);
+    if (r.rcx == 0 || r.rcx != r.r13 || copy_pointer(copy, device, extended ? 0x928 : 0x918) != r.rcx
+        || !matches_com_call(copy, r.rcx, extended ? 0x260 : 0xd8, target)
+        || copy_pointer(copy, r.rsp, extended ? 0x48 : 0x30) != image_base_ + resource_interface_id_rva
+        || copy_pointer(copy, r.rsp, extended ? 0x50 : 0x38) != output) {
+        return false;
+    }
+    std::array<std::uint8_t, 8> before{};
+    std::array<std::uint8_t, 0x34> descriptor{};
+    std::array<std::uint8_t, 0x14> heap{};
+    if (!copy(output, before) || value_at<std::uint64_t>(before, 0) != 0
+        || !copy(r.r9, descriptor) || !is_climate_resource_descriptor(descriptor)
+        || !copy(r.rdx, heap) || value_at<std::uint32_t>(heap, 0) != 1) {
+        return false;
+    }
+
+    resource_allocation_ = {r.rsp, r.rsi, 0};
+    return true;
+}
+
 bool ClimateObservationProducer::knows_recording(
     std::uint64_t holder, std::uint64_t base, std::uint64_t receiver) const noexcept
 {
@@ -2232,6 +2317,17 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
     const auto al = static_cast<std::uint8_t>(r.rax);
     const auto eax = static_cast<std::uint32_t>(r.rax);
     switch (r.rva) {
+    case resource_create_other_rva:
+        return !belongs && (resource_allocation_.graphics == 0 || r.rsi != resource_allocation_.graphics)
+            && append_unrelated();
+    case resource_create_standard_rva:
+    case resource_create_extended_rva:
+    case resource_create_result_rva:
+        if (!belongs) {
+            return (resource_allocation_.graphics == 0 || r.rsi != resource_allocation_.graphics)
+                && append_unrelated();
+        }
+        return observe_resource_allocation(r, read, context);
     case climate_upload_entry:
         if (!belongs) {
             return append_unrelated();
@@ -2239,6 +2335,11 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         if (native_offset(r.rsp, 0x2a0) != worker_stack_ || !stack_return(r.rsp, 0, climate_initial_data_return)
             || !stack_return(r.rsp, 0x100, backend_factory_return) || !stack_return(r.rsp, 0x150, upload_factory_return)
             || !stack_return(r.rsp, 0x1f0, worker_factory_return)) {
+            return false;
+        }
+        if (resource_allocation_.resource == 0 || r.rcx != resource_allocation_.graphics
+            || native_offset(resource_allocation_.stack, 0x158) != r.rsp
+            || copy_pointer(copy, r.rcx, graphics_resource_offset) != resource_allocation_.resource) {
             return false;
         }
         capturing_ = capture_.observe_upload(ClimateCaptured{ordinal, NativeClimateInitialData{
@@ -2289,6 +2390,9 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         if (!belongs) {
             return observe_competing_copy(r, read, context);
         }
+        if (copy_pointer(copy, resource_allocation_.graphics, graphics_resource_offset) != resource_allocation_.resource) {
+            return false;
+        }
         recording_generation_ = ordinal;
         return forward(NativeClimateCopyCall{worker_, r.rva, r.rbx, r.rsp, r.r10, r.rcx, r.rdx,
                            static_cast<std::uint32_t>(r.r8), static_cast<std::uint32_t>(r.r9), recording_generation_},
@@ -2315,6 +2419,9 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
             : forward(index, &ClimateD3D12RequestCapture::observe_timeline_store);
     }
     case graphics_clear_rva:
+        if (!capturing_ && resource_allocation_.graphics != 0 && r.rcx == resource_allocation_.graphics) {
+            return false;
+        }
         return !capturing_ || (copy_pointer(copy, r.rcx, 0) == image_base_ + graphics_table
             && record_change(ClimateCaptureChange::texture_retired, r.rcx));
     case fence_destroy_rva:

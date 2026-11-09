@@ -13,6 +13,8 @@
 
 namespace {
 
+constexpr std::uint32_t standard_create = 0x416d537, extended_create = 0x416d2a9;
+
 using Bytes = std::vector<std::uint8_t>;
 
 Bytes read_fixture(const char* path)
@@ -148,7 +150,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         upload_return_range, upload_scratch_range, timeline_entry_range, fence_stack_range, fence_table_slot_range,
         fence_receiver_range, fence_methods_range, worker_stack_range, foreign_context_range, foreign_holder_range,
         foreign_receiver_range, foreign_copy_stack_range, foreign_array_range,
-        auxiliary_context_range, auxiliary_holder_range, auxiliary_receiver_range, range_count
+        auxiliary_context_range, auxiliary_holder_range, auxiliary_receiver_range,
+        resource_stack_range, resource_backend_range, resource_device_range, resource_methods_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -1279,9 +1282,49 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     memory.ranges[auxiliary_holder_range] = {auxiliary_holder, auxiliary_holder_bytes};
     memory.ranges[auxiliary_receiver_range] = {auxiliary_receiver, auxiliary_receiver_bytes};
 
+    constexpr std::uint64_t resource_backend = 0x9c0000, resource_device = 0x9d0000, resource_methods = 0x9e0000;
+    constexpr std::uint64_t standard_target = 0x9f0000, extended_target = 0xa00000;
+    const auto resource_stack = initial_stack - 0x158;
+    const auto resource_descriptor = initial_stack + 0x68;
+    const auto resource_output = name.graphics_texture.address + 0x100;
+    const auto resource_address = submit.destination_resource;
+    std::array<std::uint8_t, 0x158> resource_stack_bytes{};
+    std::array<std::uint8_t, 0x930> resource_backend_bytes{};
+    std::array<std::uint8_t, 8> resource_device_bytes{};
+    std::array<std::uint8_t, 0x268> resource_methods_bytes{};
+    std::array<std::uint8_t, 0x108> resource_graphics_bytes{};
+    std::ranges::copy(name.graphics_texture.bytes.first(0x108), resource_graphics_bytes.begin());
+    write_u64(resource_graphics_bytes, 8, resource_backend);
+    write_u64(resource_graphics_bytes, 0x100, resource_address);
+    write_u64(resource_backend_bytes, 0x918, resource_device);
+    write_u64(resource_backend_bytes, 0x928, resource_device);
+    write_u64(resource_device_bytes, 0, resource_methods);
+    write_u64(resource_methods_bytes, 0xd8, standard_target);
+    write_u64(resource_methods_bytes, 0x260, extended_target);
+    write_u64(resource_stack_bytes, 0x30, name.image_base + 0x5f36ef8);
+    write_u64(resource_stack_bytes, 0x38, resource_output);
+    write_u64(resource_stack_bytes, 0x48, name.image_base + 0x5f36ef8);
+    write_u64(resource_stack_bytes, 0x50, resource_output);
+    write_u64(resource_stack_bytes, 0x70, 1);
+    write_u64(resource_stack_bytes, 0x88, extended_target);
+    write_u64(upload_return_bytes, 8, standard_target);
+    write_u64(upload_return_bytes, 0x10, resource_descriptor);
+    write_u64(upload_return_bytes, 0x68, 3);
+    write_u64(upload_return_bytes, 0x78, climate_side);
+    write_u64(upload_return_bytes, 0x80, (std::uint64_t{1} << 48) | (std::uint64_t{1} << 32) | climate_side);
+    write_u64(upload_return_bytes, 0x88, (std::uint64_t{1} << 32) | 27);
+    memory.ranges[graphics_range].bytes = resource_graphics_bytes;
+    memory.ranges[resource_stack_range] = {resource_stack, resource_stack_bytes};
+    memory.ranges[resource_backend_range] = {resource_backend, resource_backend_bytes};
+    memory.ranges[resource_device_range] = {resource_device, resource_device_bytes};
+    memory.ranges[resource_methods_range] = {resource_methods, resource_methods_bytes};
+
     constexpr std::uint64_t preamble = 6;
-    const auto coverage = [=](std::uint64_t through_ordinal) {
-        return ClimateObservationCoverage{1, through_ordinal + preamble, true, true};
+    const auto source_ordinal = [&](std::uint64_t ordinal) {
+        return ordinal + preamble + (ordinal > request.ordinal ? 2 : 0);
+    };
+    const auto coverage = [&](std::uint64_t through_ordinal) {
+        return ClimateObservationCoverage{1, source_ordinal(through_ordinal), true, true};
     };
     const auto seal = [&](ClimateObservationProducer& candidate, std::uint64_t last) {
         return candidate.finish(baseline, coverage(last));
@@ -1305,14 +1348,14 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         .rdx = request.payload.descriptor_argument, .rsp = worker_stack, .r9 = request.payload.owner_argument
     };
     const auto send = [&](ClimateObservationProducer& producer, std::uint64_t ordinal, NativeClimateRegisters r) {
-        return producer.observe(ClimateCaptured{ordinal + preamble, r}, read, &memory);
+        return producer.observe(ClimateCaptured{source_ordinal(ordinal), r}, read, &memory);
     };
     const auto send_worker = [&](ClimateObservationProducer& producer, std::uint64_t ordinal, NativeClimateRegisters r) {
         r.thread = frame.thread;
         r.worker_stack = worker_stack;
         return send(producer, ordinal, r);
     };
-    const auto start_producer = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset = true) {
+    const auto start_request = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset = true) {
         if (!reset_list(producer, 1, command_context.address, recorded.receiver, recorded.list.address,
                         reset_holder[0x10] == 5, true)
             || !reset_list(producer, 3, foreign_context, foreign_receiver, foreign_holder, false, true)) {
@@ -1322,6 +1365,31 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             ? reset_list(producer, 5, auxiliary_context, auxiliary_receiver, auxiliary_holder, false, *auxiliary_reset)
             : producer.unrelated(5) && producer.unrelated(6);
         return auxiliary_ready && send(producer, request.ordinal, request_registers);
+    };
+    const auto allocate_resource = [&](ClimateObservationProducer& producer, std::uint32_t route = standard_create,
+                                       std::uint64_t initial_resource = 0, std::uint32_t result = 0,
+                                       std::uint64_t result_stack_delta = 0) {
+        const auto ordinal = source_ordinal(request.ordinal) + 1;
+        const NativeClimateRegisters call{
+            .thread = frame.thread, .worker_stack = worker_stack, .rva = route,
+            .rbx = resource_output, .rcx = resource_device, .rdx = resource_stack + 0x70,
+            .rsi = name.graphics_texture.address, .rbp = resource_stack + 0x100, .rsp = resource_stack,
+            .r9 = resource_descriptor, .r13 = resource_device
+        };
+        write_u64(resource_graphics_bytes, 0x100, initial_resource);
+        write_u64(upload_return_bytes, 0, name.image_base + 0x416c602);
+        const bool accepted = producer.observe(ClimateCaptured{ordinal, call}, read, &memory);
+        write_u64(upload_return_bytes, 0, name.image_base + 0x416c631);
+        write_u64(resource_graphics_bytes, 0x100, resource_address);
+        const NativeClimateRegisters returned{
+            .thread = frame.thread, .worker_stack = worker_stack, .rva = 0x416d53a, .rax = result,
+            .rbx = resource_output, .rsi = name.graphics_texture.address, .rsp = resource_stack + result_stack_delta
+        };
+        return accepted && producer.observe(ClimateCaptured{ordinal + 1, returned}, read, &memory);
+    };
+    const auto start_producer = [&](ClimateObservationProducer& producer, std::optional<bool> auxiliary_reset = true,
+                                    std::uint32_t create = standard_create) {
+        return start_request(producer, auxiliary_reset) && allocate_resource(producer, create);
     };
     const auto send_upload = [&](ClimateObservationProducer& producer, std::uint64_t offset = 0) {
         return send_worker(producer, upload_regs.ordinal + offset, {
@@ -1451,14 +1519,14 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         }
         if (const auto* change = std::get_if<ClimateCaptured<ClimateCaptureInvalidation>>(&event)) {
             auto shifted_change = change->payload;
-            shifted_change.ordinal = dispatch + preamble;
+            shifted_change.ordinal = source_ordinal(dispatch);
             return producer.invalidate(shifted_change);
         }
         require(std::holds_alternative<ClimateCaptured<std::monostate>>(event), "raw fixture missed a candidate site");
-        return producer.unrelated(dispatch + preamble);
+        return producer.unrelated(source_ordinal(dispatch));
     };
-    const auto replay_registers = [&](ClimateObservationProducer& producer) {
-        require(start_producer(producer), "register producer refused the ordinary worker");
+    const auto replay_registers = [&](ClimateObservationProducer& producer, std::uint32_t create = standard_create) {
+        require(start_producer(producer, true, create), "register producer refused the ordinary worker");
         for (const auto& event : shifted) {
             if (!feed_registers(producer, event)) {
                 throw std::runtime_error("register producer refused ordinal " + std::to_string(ordinal_of(event)));
@@ -1469,18 +1537,51 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     replay_registers(producer);
     const auto from_registers = seal(producer, through);
     auto producer_lifetime = result.payload.lifetime;
-    producer_lifetime.generation = request.ordinal + preamble;
+    producer_lifetime.generation = source_ordinal(request.ordinal);
     require(from_registers && from_registers->texture() == producer_lifetime
             && std::ranges::equal(from_registers->cpu_words(), *decoded),
             "register producer did not seal an owned baseline with its assigned generation");
-    require(!seal(producer, through) && !producer.unrelated(through + 1 + preamble),
+    require(!seal(producer, through) && !producer.unrelated(source_ordinal(through + 1)),
             "closed producer accepted a second seal or later event");
 
+    ClimateObservationProducer extended_creation(name.image_base);
+    upload_return_bytes[0x88] = 28;
+    upload_return_bytes[0x98] = 0x20;
+    replay_registers(extended_creation, extended_create);
+    require(seal(extended_creation, through).has_value(), "the extended committed allocation did not seal");
+    upload_return_bytes[0x88] = 27;
+    upload_return_bytes[0x98] = 0;
+
+    const auto refuses_creation = [&](std::uint32_t route, std::uint64_t prior, std::uint32_t result, std::uint64_t stack_delta) {
+        ClimateObservationProducer candidate(name.image_base);
+        require(start_request(candidate), "resource refusal fixture could not start");
+        return !allocate_resource(candidate, route, prior, result, stack_delta) && !send_upload(candidate);
+    };
+    require(refuses_creation(0x416d4be, 0, 0, 0), "unsupported resource creation was admitted");
+    require(refuses_creation(standard_create, resource_address, 0, 0), "occupied resource output was admitted");
+    require(refuses_creation(standard_create, 0, 0x80004005u, 0), "failed resource creation was admitted");
+    require(refuses_creation(standard_create, 0, 0, 8), "resource result from another stack was admitted");
+    for (const auto offset : {0x68u, 0x78u, 0x80u, 0x86u, 0x88u, 0x8cu, 0x94u, 0x98u}) {
+        upload_return_bytes[offset] ^= 1;
+        require(refuses_creation(standard_create, 0, 0, 0), "unsupported resource descriptor was admitted");
+        upload_return_bytes[offset] ^= 1;
+    }
+    ClimateObservationProducer absent_creation(name.image_base);
+    const auto first_creation_ordinal = source_ordinal(request.ordinal) + 1;
+    require(start_request(absent_creation) && absent_creation.unrelated(first_creation_ordinal)
+            && absent_creation.unrelated(first_creation_ordinal + 1) && !send_upload(absent_creation),
+            "existing resource pointer replaced missing creation evidence");
+    ClimateObservationProducer rebound_creation(name.image_base);
+    require(start_producer(rebound_creation), "resource rebind fixture could not start");
+    write_u64(resource_graphics_bytes, 0x100, resource_address + 8);
+    require(!send_upload(rebound_creation), "initial upload accepted a different native resource");
+    write_u64(resource_graphics_bytes, 0x100, resource_address);
+
     for (auto incomplete : {
-            ClimateObservationCoverage{1, through + preamble, false, true},
-            ClimateObservationCoverage{1, through + preamble, true, false},
-            ClimateObservationCoverage{2, through + preamble, true, true},
-            ClimateObservationCoverage{1, through + preamble + 1, true, true}
+            ClimateObservationCoverage{1, source_ordinal(through), false, true},
+            ClimateObservationCoverage{1, source_ordinal(through), true, false},
+            ClimateObservationCoverage{2, source_ordinal(through), true, true},
+            ClimateObservationCoverage{1, source_ordinal(through + 1), true, true}
          }) {
         ClimateObservationProducer incomplete_coverage(name.image_base);
         replay_registers(incomplete_coverage);
@@ -1506,7 +1607,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     require(!seal(lost_event, through), "reported observation loss was ignored");
 
     ClimateObservationProducer skipped_event(name.image_base);
-    require(start_producer(skipped_event) && !skipped_event.unrelated(upload_regs.ordinal + 1 + preamble)
+    require(start_producer(skipped_event) && !skipped_event.unrelated(source_ordinal(upload_regs.ordinal + 1))
             && !send_upload(skipped_event), "producer allowed an ordinal gap");
 
     ClimateObservationProducer nested_worker(name.image_base);
@@ -1530,11 +1631,20 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             require(feed_registers(candidate, event), "invalidation fixture could not reach its callback");
         }
     };
+    ClimateObservationProducer rebound_after_upload(name.image_base);
+    feed_through(rebound_after_upload, copy_call.ordinal - 1);
+    write_u64(resource_graphics_bytes, 0x100, resource_address + 8);
+    require(!send_worker(rebound_after_upload, copy_call.ordinal, {
+                .rva = 0x3b7f71f, .rbx = command_context.address, .rcx = recorded.receiver,
+                .rdx = destination_address, .rsp = copy_stack, .r10 = copy_target
+            }), "copy accepted a resource rebound after initial upload");
+    write_u64(resource_graphics_bytes, 0x100, resource_address);
+
     const auto refuses_native_change = [&](std::uint64_t last, NativeClimateRegisters registers) {
         ClimateObservationProducer candidate(name.image_base);
         feed_through(candidate, last);
         registers.thread = frame.thread + 1;
-        return !send(candidate, last + 1, registers) && !candidate.unrelated(last + 2 + preamble)
+        return !send(candidate, last + 1, registers) && !candidate.unrelated(source_ordinal(last + 2))
             && !seal(candidate, last + 1);
     };
     require(refuses_native_change(upload_regs.ordinal, {.rva = 0x416b6a0, .rcx = name.graphics_texture.address}),

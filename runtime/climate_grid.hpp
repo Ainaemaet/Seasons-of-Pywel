@@ -723,6 +723,7 @@ private:
     bool append_unrelated();
     bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
 
+    bool observe_resource_allocation(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
     bool observe_competing_copy(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
     bool check_submitted_writes(const NativeClimateRegisters& registers, bool belongs,
                                 NativeRangeReader read, void* context);
@@ -741,6 +742,10 @@ private:
     std::array<RecordingList, 64> recordings_{};
     std::array<RecordedWrite, 64> writes_{};
     std::array<std::uint64_t, 64> early_submitted_resources_{};
+
+    struct ResourceAllocation {
+        std::uint64_t stack = 0, graphics = 0, resource = 0;
+    } resource_allocation_{};
 
     ClimateD3D12RequestCapture capture_;
     std::uint64_t image_base_;

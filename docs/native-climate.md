@@ -156,6 +156,36 @@ separate command paths. This initial-data call check stops at invocation.
 The direct path below qualifies later submission and completion evidence
 for the same texture lifetime.
 
+### Native creation descriptor
+
+The register producer qualifies the allocation before accepting the initial
+upload. The ordinary graphics method builds the resource descriptor at its
+RSP +0x60 and passes it to 0x416cb70. At either qualified creation call,
+the native frame is 0x158 bytes below the initial-data entry stack.
+The saved descriptor and caller chain identify the same selected worker.
+RSI preserves the typed graphics object and RBX is its +0x100 output slot.
+
+| Pre-call RVA | Device and output arguments |
+| --- | --- |
+| 0x416d537 | The graphics backend's device at +0x918 and COM slot +0xd8. The IID and output are at RSP +0x30 and +0x38. |
+| 0x416d2a9 | The extended device at +0x928 and COM slot +0x260. The IID and output are at RSP +0x48 and +0x50. |
+
+Both routes pass the descriptor in R9 and heap properties in RDX. The
+producer requires the default heap, a 512 by 512 Texture2D with one array
+slice, one mip, one sample and quality zero. It admits RGBA8 typeless or
+UNORM, the default texture layout, and flags zero or simultaneous access.
+This excludes render-target, depth-stencil, and unordered-access bindings
+for this admitted resource. Qualified copy and resolve writers still count.
+
+The output slot must be readable and null before the call. The common result
+at 0x416d53a supplies HRESULT and the filled output on the same stack.
+The resource identity must still match at the initial upload and before
+the copy. An occupied output, failed return, rebound resource or creation
+without the qualified call pair refuses publication. The alternate call
+at 0x416d4be and reuse branches still need separate qualification.
+The descriptor does not establish that previously submitted queue work
+has completed.
+
 ### Retained D3D12 timeline demand
 
 The initial-data handler has a path that acquires a command context
@@ -398,6 +428,7 @@ retained owner or signalled fence rather than the worker stack.
 | Phase | Pinned callback RVAs |
 | --- | --- |
 | Worker and graphics entry | 0x3a4fa90, 0x3c07520 |
+| Native resource allocation and result | 0x416d2a9, 0x416d537, 0x416d53a |
 | Context and reservation | 0x3c076f0, 0x2f02769, 0x2f027ac |
 | Allocation, staging and Map | 0x3c07910, 0x3c0796f, 0x3ba47b9, 0x3ba4856 |
 | Copy call and returns | 0x3b7f71f, 0x3b7f722, 0x3c0798b |
