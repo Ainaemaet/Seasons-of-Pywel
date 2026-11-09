@@ -379,6 +379,27 @@ the same unchanged sample buffer. It accepts a classified sample
 when the stored and returned bytes agree. The adapter must supply
 copies from the same protected invocation.
 
+### Resident navigation cache reset
+
+The serialized import sets block +0x29 and adds occupancy. The
+regional reset takes a separate route. NavigationUpdater consumes
+0x40-byte requests from its manager and passes the selected bounds
+and mode to the level reset. The producer at 0x20a1320 queues the
+two bounds, region key, readiness value and two mode bytes.
+
+The bounds walk reaches the guarded tile at 0x217c688. Its direct
+indexed clear returns at 0x217def3. The clear writes nine empty
+height bytes and clears the classification and material bytes. It
+decrements block, tile and level occupancy once. The filtered mode
+clears only a previously classified cell with bit 0x40 set.
+
+The offline matcher links that clear to the next cache miss and
+regeneration in the same retained block and level lifetime. It
+requires protected, ordered copies and stable aggregate counters
+around the clear. Column, shared-block and released-block paths
+need separate evidence. The relationship between the queue request
+and a seasonal physics attachment change remains unverified.
+
 ### Navigation shape contribution
 
 The default world bounds collector at 0x45b5100 delegates through

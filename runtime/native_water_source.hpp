@@ -245,6 +245,32 @@ struct NativeNavigationCacheRefreshCopy {
 bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
                                              const NativeNavigationCacheRefreshCopy& copy) noexcept;
 
+struct NativeNavigationCacheResetSnapshot {
+    CopiedNativeBytes block;
+    CopiedNativeBytes cell;
+    // Native counters at tile +0xb0 and level +0x134.
+    std::uint32_t tile_occupancy;
+    std::uint32_t level_occupancy;
+};
+
+struct NativeNavigationCacheResetCopy {
+    std::uint64_t level;
+    std::uint64_t tile;
+    std::uint64_t level_generation;
+    NativeNavigationCacheCall clear;
+    CopiedNativeBytes coordinates;
+    bool require_flag_0x40;
+    NativeNavigationCacheResetSnapshot before;
+    NativeNavigationCacheResetSnapshot after;
+};
+
+// Match a protected single-cell clear and the next miss for that retained
+// block. The caller supplies ordered copies without intervening cell writes
+// or lifetime changes, and stable tile and level counts across the clear.
+bool matches_native_navigation_cache_reset(const ObservedNavigationTileRead& tile,
+                                           const NativeNavigationCacheResetCopy& reset,
+                                           const NativeNavigationCacheRefreshCopy& refresh) noexcept;
+
 struct NativeNavigationBoundsKeyCopy {
     std::uint32_t query_return_rva;
     std::uint32_t key_store_rva;

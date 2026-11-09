@@ -31,6 +31,7 @@ constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
 constexpr std::uint32_t navigation_cache_write_return = 0x217e6c8;
 constexpr std::uint32_t navigation_cache_read_return = 0x217e7bd;
+constexpr std::uint32_t navigation_cache_single_clear_return = 0x217def3;
 constexpr std::uint64_t navigation_level_vtable = 0x5cbdf98;
 constexpr std::uint32_t navigation_generation_return = 0x217e599;
 constexpr std::uint32_t navigation_voxel_provider_return = 0x2179d8d;
@@ -542,6 +543,47 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
     return (generated_flags & 0x7f) != 0 && (flags & generated_flags) == generated_flags
         && std::ranges::equal(copy.cell.bytes.first(sample_count), copy.generated.bytes.first(sample_count))
         && std::ranges::equal(copy.cell.bytes.first(sample_size), copy.returned);
+}
+
+bool matches_native_navigation_cache_reset(const ObservedNavigationTileRead& tile,
+                                           const NativeNavigationCacheResetCopy& reset,
+                                           const NativeNavigationCacheRefreshCopy& refresh) noexcept
+{
+    constexpr std::size_t sample_count = 9;
+    constexpr std::array<std::uint8_t, 11> empty_sample{
+        0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0, 0
+    };
+    if (reset.clear.return_rva != navigation_cache_single_clear_return || reset.clear.result != 1
+        || reset.level != tile.level || reset.tile != tile.tile || reset.level_generation != tile.level_generation
+        || reset.clear.receiver != refresh.block.address || reset.clear.coordinate_argument != reset.coordinates.address
+        || !present(reset.coordinates, 3) || !matches_native_navigation_cache_refresh(tile, refresh)
+        || !std::ranges::equal(reset.coordinates.bytes.first(3), refresh.coordinates.bytes.first(3))) {
+        return false;
+    }
+
+    const auto same_retained_cell = [&](const NativeNavigationCacheResetSnapshot& snapshot) {
+        return present(snapshot.block, 0x2a) && snapshot.block.address == refresh.block.address
+            && present(snapshot.cell, empty_sample.size()) && snapshot.cell.address == refresh.cell.address
+            && std::ranges::equal(snapshot.block.bytes.first(0x18), refresh.block.bytes.first(0x18))
+            && value_at<std::uint64_t>(snapshot.block.bytes, 8) == 0
+            && std::ranges::equal(snapshot.block.bytes.subspan(0x1c, 3), refresh.block.bytes.subspan(0x1c, 3))
+            && snapshot.block.bytes[0x28] == 0;
+    };
+    if (!same_retained_cell(reset.before) || !same_retained_cell(reset.after)) {
+        return false;
+    }
+
+    const auto before_flags = reset.before.cell.bytes[sample_count];
+    const auto after_block_count = value_at<std::uint32_t>(reset.after.block.bytes, 0x18);
+    const auto lost_one = [](std::uint32_t before, std::uint32_t after) {
+        return before != 0 && before - 1 == after;
+    };
+    return before_flags != 0 && (!reset.require_flag_0x40 || (before_flags & 0x40) != 0)
+        && reset.after.block.bytes[0x29] == 0 && after_block_count != 0
+        && lost_one(value_at<std::uint32_t>(reset.before.block.bytes, 0x18), after_block_count)
+        && lost_one(reset.before.tile_occupancy, reset.after.tile_occupancy)
+        && lost_one(reset.before.level_occupancy, reset.after.level_occupancy)
+        && std::ranges::equal(reset.after.cell.bytes.first(empty_sample.size()), empty_sample);
 }
 
 bool matches_native_navigation_bounds_key(

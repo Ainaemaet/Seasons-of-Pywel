@@ -197,6 +197,53 @@ void verify_native_navigation_cache_refresh()
     require(!matches_native_navigation_cache_refresh(selected, wrong), "unclassified generation admitted");
     put(geometry, 0x34, std::uint32_t{23});
     require(!matches_native_navigation_cache_refresh(selected, copy), "out-of-range cell admitted");
+    put(geometry, 0x34, std::uint32_t{64});
+
+    auto before_block = block;
+    auto after_block = block;
+    put(before_block, 0x18, std::uint32_t{7});
+    put(after_block, 0x18, std::uint32_t{6});
+    before_block[0x29] = 1;
+    auto before_cell = stored;
+    before_cell[9] |= 0x40;
+    std::array<std::uint8_t, 11> after_cell{};
+    std::fill_n(after_cell.begin(), 9, std::uint8_t{0xfe});
+    constexpr auto reset_coordinates = coordinates_address + 0x100;
+    const NativeNavigationCacheResetCopy reset{
+        level_address, tile_address, selected.level_generation,
+        {0x217def3, block_address, reset_coordinates, 1}, {reset_coordinates, coordinates}, true,
+        {{block_address, before_block}, {cell_address, before_cell}, 38, 281},
+        {{block_address, after_block}, {cell_address, after_cell}, 37, 280},
+    };
+    require(matches_native_navigation_cache_reset(selected, reset, copy), "retained single-cell reset refused");
+    auto wrong_reset = reset;
+    wrong_reset.level_generation++;
+    require(!matches_native_navigation_cache_reset(selected, wrong_reset, copy), "prior level lifetime admitted");
+    wrong_reset = reset;
+    wrong_reset.clear.return_rva = 0x217de91;
+    require(!matches_native_navigation_cache_reset(selected, wrong_reset, copy), "column clear admitted");
+    wrong_reset = reset;
+    wrong_reset.after.cell.address += 11;
+    require(!matches_native_navigation_cache_reset(selected, wrong_reset, copy), "different cleared cell admitted");
+    wrong_reset = reset;
+    auto other_coordinates = coordinates;
+    other_coordinates[2]--;
+    wrong_reset.coordinates.bytes = other_coordinates;
+    require(!matches_native_navigation_cache_reset(selected, wrong_reset, copy), "different reset coordinates admitted");
+    wrong_reset = reset;
+    wrong_reset.after.tile_occupancy--;
+    require(!matches_native_navigation_cache_reset(selected, wrong_reset, copy), "multiple cleared cells admitted");
+    before_cell[9] &= 0xbf;
+    require(!matches_native_navigation_cache_reset(selected, reset, copy), "filtered classification admitted");
+    auto unfiltered = reset;
+    unfiltered.require_flag_0x40 = false;
+    require(matches_native_navigation_cache_reset(selected, unfiltered, copy), "unfiltered reset refused");
+    after_cell[9] = 1;
+    require(!matches_native_navigation_cache_reset(selected, unfiltered, copy), "still-classified cell admitted");
+    after_cell[9] = 0;
+    put(before_block, 0x18, std::uint32_t{1});
+    put(after_block, 0x18, std::uint32_t{0});
+    require(!matches_native_navigation_cache_reset(selected, unfiltered, copy), "emptied block admitted");
 }
 
 struct WaterSourceFixture {
