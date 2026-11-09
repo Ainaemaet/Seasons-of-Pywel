@@ -305,3 +305,20 @@ an absent or recycled row from an allocated inactive or active row.
 That active bit describes the native predicate. It does not certify
 complete collision, fluid or visual publication, or establish why
 a token is absent.
+
+### Active body shape dispatch
+
+In the pinned executable, the caller checks the active predicate at
+return 0x3cbcd71, then looks up the same token through world +0x20
+slot +0x80. At return 0x3cbcd8d it reads the body's shape pointer at
++0x78. The byte at shape +0x18 indexes the dispatch table through image
+RVA 0x704f550. The caller takes the function pointer from the type's
+0x200-byte row at +0x38 and passes the shape to it at 0x3cbcdb1.
+
+The matcher checks the active predicate, returned body and shape, and
+the exact dispatch entry from one owned invocation. Indirect tokens
+require the body accessor's separate resolution at 0x3ccfe92 to match
+the full packed handle, including its generation. A recycled index can
+otherwise select the same body address. The evidence identifies this
+dispatch input. Its output, coverage of player contact and swimming,
+and native lifetime synchronization still need qualification.

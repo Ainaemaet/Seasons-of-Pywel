@@ -143,6 +143,36 @@ std::optional<NativeWaterMembership> match_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterShapeDispatchCopy {
+    std::uint32_t active_return_rva;
+    std::uint32_t body_return_rva;
+    std::uint32_t dispatch_call_rva;
+    std::uint64_t body_receiver;
+    std::uint64_t body_token_argument;
+    std::uint64_t returned_body;
+    std::uint64_t shape_argument;
+    std::uint64_t dispatch_target;
+    std::optional<NativeWaterHandleResolution> body_resolution;
+    CopiedNativeBytes shape;
+    CopiedNativeBytes dispatch_table_slot;
+    CopiedNativeBytes dispatch_entry;
+};
+
+struct ObservedWaterShapeDispatch {
+    BoundNativeWaterToken token;
+    std::uint32_t handle;
+    std::uint64_t body;
+    std::uint64_t shape;
+    std::uint8_t shape_type;
+    std::uint64_t target;
+};
+
+// The caller supplies one native invocation and copies taken under its
+// lifetime guard. This identifies a dispatch input, without interpreting its result.
+std::optional<ObservedWaterShapeDispatch> match_native_water_shape_dispatch(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterShapeDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeWaterRetirementRequestCopy {
     std::uint32_t cleanup_call_rva;
     std::uint64_t attachment_generation;

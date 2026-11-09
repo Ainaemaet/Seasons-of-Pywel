@@ -197,6 +197,7 @@ struct WaterSourceFixture {
                 "Summer append with an earlier token was refused");
         verify_retirement(*scalar_token, *appended_token, scalar.attachment, entry.attachment);
         verify_membership(*scalar_token);
+        verify_membership(*appended_token);
 
         auto invalid = scalar;
         invalid.executed_store_rva = 0x3a0414a;
@@ -288,6 +289,54 @@ struct WaterSourceFixture {
         require(match_native_water_membership(*bound, active, copied_world) == NativeWaterMembership::active,
                 "active indirect token refused");
 
+        constexpr std::uint64_t shape_address = 0x350000;
+        constexpr std::uint64_t dispatch_table_address = 0x360000;
+        constexpr std::uint64_t dispatch_target = 0x370000;
+        constexpr std::uint8_t shape_type = 7;
+        std::array<std::uint8_t, 0x19> shape{};
+        std::array<std::uint8_t, 8> dispatch_table_slot{};
+        std::array<std::uint8_t, 8> dispatch_entry{};
+        put(body, 0x78, shape_address);
+        shape[0x18] = shape_type;
+        put(dispatch_table_slot, 0, dispatch_table_address);
+        put(dispatch_entry, 0, dispatch_target);
+        const NativeWaterShapeDispatchCopy dispatch{
+            0x3cbcd71, 0x3cbcd8d, 0x3cbcdb1, active.receiver, token.token, active.body.address,
+            shape_address, dispatch_target,
+            NativeWaterHandleResolution{0x3ccfe92, world_address + 0x10e8, token.token, handle, true},
+            {shape_address, shape}, {image + 0x704f550, dispatch_table_slot},
+            {dispatch_table_address + shape_type * 0x200 + 0x38, dispatch_entry}
+        };
+        const auto observed = match_native_water_shape_dispatch(*bound, active, dispatch, copied_world);
+        require(observed && observed->handle == handle && observed->body == active.body.address
+                && observed->shape == shape_address && observed->shape_type == shape_type
+                && observed->target == dispatch_target, "active body shape dispatch refused");
+        auto wrong_dispatch = dispatch;
+        wrong_dispatch.body_resolution->handle += 0x01000000;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "recycled handle at body lookup admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.body_return_rva++;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "unrelated body lookup admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.returned_body += 0xc0;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "other returned body admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.shape.address++;
+        wrong_dispatch.shape_argument++;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "other body shape admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.dispatch_entry.address += 0x200;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "different shape type's dispatch row admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.dispatch_target++;
+        require(!match_native_water_shape_dispatch(*bound, active, wrong_dispatch, copied_world),
+                "different native dispatch target admitted");
+
         auto wrong_factory = factory;
         wrong_factory.receiver += 8;
         require(!bind_native_water_factory_world(token, wrong_factory, copied_world), "unrelated factory interface admitted");
@@ -319,6 +368,8 @@ struct WaterSourceFixture {
         require(match_native_water_membership(*bound, inactive, copied_world) == NativeWaterMembership::present,
                 "allocated inactive token was refused");
         require(!match_native_water_membership(*bound, active, copied_world), "inconsistent predicate result admitted");
+        require(!match_native_water_shape_dispatch(*bound, inactive, dispatch, copied_world),
+                "inactive body shape dispatch admitted");
         auto wrong = inactive;
         wrong.resolution->receiver += 8;
         require(!match_native_water_membership(*bound, wrong, copied_world), "unrelated resolver admitted");
@@ -350,6 +401,14 @@ struct WaterSourceFixture {
         body[0x8c] = 1;
         require(match_native_water_membership(*direct_bound, direct_copy, copied_world) == NativeWaterMembership::active,
                 "direct token did not match active row");
+        auto direct_dispatch = dispatch;
+        direct_dispatch.body_token_argument = direct.token;
+        require(!match_native_water_shape_dispatch(*direct_bound, direct_copy, direct_dispatch, copied_world),
+                "direct body lookup with indirect resolution admitted");
+        direct_dispatch.body_resolution.reset();
+        require(match_native_water_shape_dispatch(*direct_bound, direct_copy, direct_dispatch, copied_world)
+                    .has_value(),
+                "direct active body shape dispatch refused");
     }
 
     static void verify_retirement(const ObservedWaterToken& cold, const ObservedWaterToken& summer,

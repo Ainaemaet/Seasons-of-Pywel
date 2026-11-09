@@ -21,6 +21,11 @@ constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
 constexpr std::uint32_t presence_resolver_return = 0x3ccff12;
 constexpr std::uint32_t active_resolver_return = 0x3ccffb2;
+constexpr std::uint32_t shape_active_return = 0x3cbcd71;
+constexpr std::uint32_t shape_body_return = 0x3cbcd8d;
+constexpr std::uint32_t shape_dispatch_call = 0x3cbcdb1;
+constexpr std::uint32_t body_resolver_return = 0x3ccfe92;
+constexpr std::uint64_t shape_dispatch_table_slot = 0x704f550;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
 constexpr std::uint64_t world_vtable = 0x60df460;
@@ -349,6 +354,47 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         return NativeWaterMembership::absent;
     }
     return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
+}
+
+std::optional<ObservedWaterShapeDispatch> match_native_water_shape_dispatch(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterShapeDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    if (copy.active_return_rva != shape_active_return || copy.body_return_rva != shape_body_return
+        || copy.dispatch_call_rva != shape_dispatch_call
+        || match_native_water_membership(token, active, world) != NativeWaterMembership::active
+        || copy.body_receiver != active.receiver || copy.body_token_argument != active.token_argument
+        || copy.returned_body != active.body.address || !present(copy.shape, 0x19)
+        || copy.shape.address > max_address - 0x18 || copy.shape_argument != copy.shape.address
+        || copy.shape.address != value_at<std::uint64_t>(active.body.bytes, 0x78)
+        || copy.dispatch_target == 0 || image > max_address - shape_dispatch_table_slot - 7
+        || !present(copy.dispatch_table_slot, 8)
+        || copy.dispatch_table_slot.address != image + shape_dispatch_table_slot) {
+        return std::nullopt;
+    }
+
+    const auto handle = value_at<std::uint32_t>(active.body.bytes, 0x50);
+    if (active.resolution.has_value() != copy.body_resolution.has_value()) {
+        return std::nullopt;
+    }
+    if (const auto& resolved = copy.body_resolution; resolved
+        && (!resolved->resolved || resolved->resolver_return_rva != body_resolver_return
+            || resolved->receiver != active.resolution->receiver
+            || resolved->token_argument != active.token_argument || resolved->handle != handle)) {
+        return std::nullopt;
+    }
+
+    const auto shape_type = copy.shape.bytes[0x18];
+    const auto table = value_at<std::uint64_t>(copy.dispatch_table_slot.bytes, 0);
+    const auto offset = static_cast<std::uint64_t>(shape_type) * 0x200 + 0x38;
+    if (table == 0 || table > max_address - offset - 7 || !present(copy.dispatch_entry, 8)
+        || copy.dispatch_entry.address != table + offset
+        || value_at<std::uint64_t>(copy.dispatch_entry.bytes, 0) != copy.dispatch_target) {
+        return std::nullopt;
+    }
+    return ObservedWaterShapeDispatch{token, handle, copy.returned_body, copy.shape.address,
+                                      shape_type, copy.dispatch_target};
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(
