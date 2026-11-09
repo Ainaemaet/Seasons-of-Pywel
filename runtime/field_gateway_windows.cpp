@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <intrin.h>
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 extern "C" {
 extern const std::uint8_t field_gateway_template_begin[];
@@ -10,6 +14,8 @@ extern const std::uint8_t field_gateway_template_end[];
 extern const std::uint8_t field_gateway_site_value[];
 extern const std::uint8_t field_gateway_callback_value[];
 extern const std::uint8_t field_gateway_context_value[];
+extern const std::uint8_t field_gateway_save_mask[];
+extern const std::uint8_t field_gateway_restore_mask[];
 }
 
 namespace pywel {
@@ -21,14 +27,79 @@ std::uintptr_t template_offset(const std::uint8_t* label) noexcept
         - reinterpret_cast<std::uintptr_t>(field_gateway_template_begin);
 }
 
-// Version 1, no handler. The main range has an eight-byte flags slot
-// and a 0x2c0-byte stack allocation. The flags range starts with its
-// slot already present. Replay has no allocation.
-constexpr std::array<std::uint8_t, 12> body_unwind{1, 8, 3, 0, 8, 1, 0x58, 0, 1, 2, 0, 0};
+constexpr std::uint64_t avx_state = 0x7;
+constexpr std::uint64_t wide_state = avx_state | 0xe0;
+constexpr std::uint32_t xsave_capacity = 0xc00;
+constexpr std::uint32_t frame = windows_field_gateway_frame_bytes;
+static_assert(0x2c0 + 63 + xsave_capacity <= frame && frame + 16 < 0x1000 && frame % 16 == 0);
+
+constexpr bool qualified_xsave(std::uint64_t xcr0, std::uint64_t os_enabled,
+                               std::uint32_t supported, std::uint32_t bytes) noexcept
+{
+    return (xcr0 == avx_state || xcr0 == wide_state) && (os_enabled & wide_state) == xcr0
+        && (supported & xcr0) == xcr0 && bytes >= (xcr0 == wide_state ? 0x980u : 0x340u)
+        && bytes <= xsave_capacity;
+}
+
+static_assert(qualified_xsave(0x7, 0x7, 0xe7, 0x340));
+static_assert(qualified_xsave(0xe7, 0x8e7, 0xe7, 0xa80));
+static_assert(!qualified_xsave(0x27, 0x27, 0xe7, 0xa80));
+static_assert(!qualified_xsave(0xe7, 0x7, 0xe7, 0xa80));
+static_assert(!qualified_xsave(0xe7, 0xe7, 0x7, 0xa80));
+static_assert(!qualified_xsave(0x207, 0x207, 0x207, 0xa80));
+static_assert(!qualified_xsave(0xe7, 0xe7, 0xe7, 0x340));
+static_assert(!qualified_xsave(0xe7, 0xe7, 0xe7, 0xc01));
+
+std::optional<std::uint32_t> current_xsave_mask() noexcept
+{
+    int registers[4]{};
+    __cpuid(registers, 0);
+    if (registers[0] < 0xd || !IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE)) {
+        return std::nullopt;
+    }
+    __cpuid(registers, 1);
+    constexpr unsigned features = (1u << 26) | (1u << 27) | (1u << 28);
+    if ((static_cast<unsigned>(registers[2]) & features) != features) {
+        return std::nullopt;
+    }
+
+    const auto xcr0 = _xgetbv(0);
+    __cpuidex(registers, 0xd, 0);
+    const auto supported = static_cast<std::uint32_t>(registers[0]);
+    const auto size = static_cast<std::uint32_t>(registers[1]);
+    if (!qualified_xsave(xcr0, GetEnabledXStateFeatures(), supported, size)) {
+        return std::nullopt;
+    }
+    struct StateComponent { int index; std::uint32_t bytes; };
+    constexpr std::array components{StateComponent{2, 0x100}, StateComponent{5, 0x40},
+                                    StateComponent{6, 0x200}, StateComponent{7, 0x400}};
+    std::uint32_t end = 0x240;
+    for (const auto component : components) {
+        if ((xcr0 & (std::uint64_t{1} << component.index)) == 0) {
+            continue;
+        }
+        __cpuidex(registers, 0xd, component.index);
+        const auto offset = static_cast<std::uint32_t>(registers[1]);
+        if (static_cast<std::uint32_t>(registers[0]) != component.bytes || offset < end
+            || offset > size || component.bytes > size - offset) {
+            return std::nullopt;
+        }
+        end = offset + component.bytes;
+    }
+    return static_cast<std::uint32_t>(xcr0);
+}
+
+// Version 1, no handler. The separate flags range starts with its slot
+// already present. The replay has no allocation.
+constexpr auto frame_low = static_cast<std::uint8_t>(frame);
+constexpr auto frame_high = static_cast<std::uint8_t>(frame >> 8);
+constexpr auto alloc_low = static_cast<std::uint8_t>(frame / 8);
+constexpr auto alloc_high = static_cast<std::uint8_t>((frame / 8) >> 8);
+constexpr std::array<std::uint8_t, 12> body_unwind{1, 8, 3, 0, 8, 1, alloc_low, alloc_high, 1, 2, 0, 0};
 constexpr std::array<std::uint8_t, 8> flags_unwind{1, 0, 1, 0, 0, 2, 0, 0};
 constexpr std::array<std::uint8_t, 4> replay_unwind{1, 0, 0, 0};
-constexpr std::array<std::uint8_t, 8> prologue{0x9c, 0x48, 0x81, 0xec, 0xc0, 0x02, 0x00, 0x00};
-constexpr std::array<std::uint8_t, 7> release_frame{0x48, 0x81, 0xc4, 0xc0, 0x02, 0x00, 0x00};
+constexpr std::array<std::uint8_t, 8> prologue{0x9c, 0x48, 0x81, 0xec, frame_low, frame_high, 0, 0};
+constexpr std::array<std::uint8_t, 7> release_frame{0x48, 0x81, 0xc4, frame_low, frame_high, 0, 0};
 
 bool address_slot(std::span<const std::uint8_t> body, std::size_t offset, std::uint8_t opcode) noexcept
 {
@@ -36,6 +107,16 @@ bool address_slot(std::span<const std::uint8_t> body, std::size_t offset, std::u
         && body[offset - 2] == 0x48 && body[offset - 1] == opcode
         && std::ranges::all_of(body.subspan(offset, sizeof(std::uint64_t)),
                                [](std::uint8_t byte) { return byte == 0; });
+}
+
+bool mask_slot(std::span<const std::uint8_t> body, std::size_t offset,
+               std::span<const std::uint8_t, 4> instruction) noexcept
+{
+    constexpr auto immediate = sizeof(std::uint32_t);
+    return offset >= 1 && offset <= body.size() && immediate + instruction.size() <= body.size() - offset
+        && body[offset - 1] == 0xb8
+        && std::ranges::all_of(body.subspan(offset, immediate), [](std::uint8_t byte) { return byte == 0; })
+        && std::ranges::equal(body.subspan(offset + immediate, instruction.size()), instruction);
 }
 
 }  // namespace
@@ -55,18 +136,25 @@ std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
     const auto site_slot = template_offset(field_gateway_site_value);
     const auto callback_slot = template_offset(field_gateway_callback_value);
     const auto context_slot = template_offset(field_gateway_context_value);
+    const auto save_slot = template_offset(field_gateway_save_mask);
+    const auto restore_slot = template_offset(field_gateway_restore_mask);
     if (original_site == 0 || !target.observe || replay.empty() || replay.size() > 16
         || replay_begin == 0 || flags_begin >= replay_begin
         || replay_begin - flags_begin != 1 || flags_begin < prologue.size() + release_frame.size()) {
         return std::nullopt;
     }
+    constexpr std::array<std::uint8_t, 4> xsave{0x49, 0x0f, 0xae, 0x22};
+    constexpr std::array<std::uint8_t, 4> xrstor{0x49, 0x0f, 0xae, 0x2a};
     const auto body = std::span(field_gateway_template_begin, flags_begin);
     if (!std::ranges::equal(body.first(prologue.size()), prologue)
         || !std::ranges::equal(body.last(release_frame.size()), release_frame)
         || field_gateway_template_begin[flags_begin] != 0x9d
         || !address_slot(body, site_slot, 0xb8) || !address_slot(body, callback_slot, 0xb8)
-        || !address_slot(body, context_slot, 0xba) || site_slot + sizeof(original_site) > context_slot
-        || context_slot + sizeof(std::uint64_t) > callback_slot) {
+        || !address_slot(body, context_slot, 0xba) || !mask_slot(body, save_slot, xsave)
+        || !mask_slot(body, restore_slot, xrstor)
+        || site_slot + sizeof(original_site) > save_slot || save_slot + sizeof(std::uint32_t) > context_slot
+        || context_slot + sizeof(std::uint64_t) > callback_slot
+        || callback_slot + sizeof(std::uint64_t) > restore_slot) {
         return std::nullopt;
     }
     const auto replay_end = replay_begin + replay.size();
@@ -77,7 +165,14 @@ std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
         return std::nullopt;
     }
 
+    const auto mask = current_xsave_mask();
+    if (!mask) {
+        return std::nullopt;
+    }
+
     std::memcpy(result.bytes.data(), field_gateway_template_begin, replay_begin);
+    std::memcpy(result.bytes.data() + save_slot, &*mask, sizeof(*mask));
+    std::memcpy(result.bytes.data() + restore_slot, &*mask, sizeof(*mask));
     std::memcpy(result.bytes.data() + site_slot, &original_site, sizeof(original_site));
     const auto callback = reinterpret_cast<std::uintptr_t>(target.observe);
     const auto context = reinterpret_cast<std::uintptr_t>(target.context);

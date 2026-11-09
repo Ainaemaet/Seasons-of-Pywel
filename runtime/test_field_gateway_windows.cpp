@@ -11,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <intrin.h>
 #include <stdexcept>
 #include <thread>
 
@@ -21,7 +22,11 @@ GatewaySnapshot gateway_after{};
 std::array<std::uint64_t, 6> gateway_unwind_pcs{};
 std::uintptr_t gateway_dynamic_entry{};
 std::array<std::array<std::uint8_t, 32>, 16> gateway_vectors{};
-std::array<std::uint8_t, 64> gateway_wide_seed{}, gateway_wide_after{};
+std::array<std::uint8_t, 64> gateway_wide_seed{}, gateway_wide_after{}, gateway_wide31_seed{}, gateway_wide31_after{};
+std::uint32_t gateway_wide_mask_after{};
+std::uint16_t gateway_x87_before{}, gateway_x87_seed = 0x077f, gateway_x87_after{};
+float gateway_x87_value{};
+std::uint64_t gateway_wide_observer_flags{}, gateway_wide_return_flags{};
 std::uint64_t gateway_expected_rsp{}, gateway_expected_site{}, gateway_expected_return{}, gateway_expected_resume{};
 std::uint64_t gateway_native_rsp{}, gateway_native_return{}, gateway_expected_flags{};
 std::uint32_t gateway_expected_mxcsr{}, gateway_replayed{};
@@ -32,6 +37,7 @@ void call_resume();
 void run_generated_call();
 void run_generated_inline();
 void run_generated_wide();
+void fixture_wide_observer(const GatewaySnapshot*, void*) noexcept;
 extern const std::uint8_t generated_call_site[];
 extern const std::uint8_t generated_inline_site[];
 extern const std::uint8_t generated_wide_site[];
@@ -47,6 +53,7 @@ bool backtrace_includes_native_return = false;
 bool virtual_walk_includes_native_return = false;
 int gateway_cookie = 0;
 bool cookie_matches = false;
+std::uint64_t stack_frame_depth = 0x2d0;
 
 bool unwinds_to_native_return(std::uint64_t pc, std::uint64_t rsp) noexcept
 {
@@ -104,7 +111,7 @@ extern "C" void copy_gateway_snapshot(const GatewaySnapshot* snapshot, void* coo
     ++callbacks;
     captured = *snapshot;
     cookie_matches = cookie == &gateway_cookie;
-    constexpr std::array<std::uint64_t, 6> stack_depths{8, 16, 0x2d0, 0x2d0, 16, 8};
+    const std::array<std::uint64_t, 6> stack_depths{8, 16, stack_frame_depth, stack_frame_depth, 16, 8};
     for (std::size_t i = 0; i < stack_depths.size(); ++i) {
         if (unwinds_to_native_return(gateway_unwind_pcs[i], snapshot->rsp - stack_depths[i])) {
             unwind_passes |= 1u << i;
@@ -128,6 +135,7 @@ void verify_gateway(void (*run)(), bool call_entry, bool generated = false)
     copied.reset();
     callbacks = 0;
     cookie_matches = false;
+    stack_frame_depth = generated ? pywel::windows_field_gateway_frame_bytes + 16 : 0x2d0;
     unwind_passes = 0;
     backtrace_includes_native_return = false;
     virtual_walk_includes_native_return = false;
@@ -312,7 +320,7 @@ void verify_exception_delivery()
     std::cout << "The enclosing Windows handler caught exceptions from the observer and generated replay.\n";
 }
 
-void verify_wide_vector_limit()
+void verify_wide_vector_preservation()
 {
     constexpr auto wide_state = XSTATE_MASK_AVX512;
     if ((GetEnabledXStateFeatures() & wide_state) != wide_state) {
@@ -321,22 +329,22 @@ void verify_wide_vector_limit()
     }
     for (std::size_t i = 0; i < gateway_wide_seed.size(); ++i) {
         gateway_wide_seed[i] = static_cast<std::uint8_t>(i + 1);
+        gateway_wide31_seed[i] = static_cast<std::uint8_t>(i + 0x81);
     }
     const std::array<std::uint8_t, 1> replay{0xc3};
-    const auto quiet = [](const GatewaySnapshot*, void*) noexcept {};
     const auto site = reinterpret_cast<std::uintptr_t>(generated_wide_site);
-    const auto image = pywel::generate_windows_field_gateway(site, {quiet, nullptr}, replay);
+    const auto image = pywel::generate_windows_field_gateway(site, {fixture_wide_observer, nullptr}, replay);
     require(image.has_value(), "could not generate the standalone wide vector fixture");
     SyntheticGateway memory;
     gateway_dynamic_entry = memory.install(*image);
     run_generated_wide();
     gateway_dynamic_entry = 0;
-    require(std::ranges::equal(std::span(gateway_wide_after).first<32>(),
-                               std::span(gateway_wide_seed).first<32>())
-            && std::ranges::all_of(std::span(gateway_wide_after).last<32>(),
-                                   [](std::uint8_t byte) { return byte == 0; })
-            && memory.unregister(), "the expected AVX-512 preservation limitation changed");
-    std::cout << "The current gateway clears the upper 256 bits of ZMM0 when AVX-512 is enabled.\n";
+    require(gateway_wide_after == gateway_wide_seed && gateway_wide31_after == gateway_wide31_seed
+            && gateway_wide_mask_after == 0xa55a && gateway_x87_after == gateway_x87_seed
+            && gateway_x87_value == 1.0f && (gateway_wide_observer_flags & 0x400) == 0
+            && (gateway_wide_return_flags & 0x400) != 0 && memory.unregister(),
+            "the generated gateway lost extended state or failed to bracket the direction flag");
+    std::cout << "The generated gateway preserved ZMM0, ZMM31, K1, x87 state and the direction flag across a clobbering observer.\n";
 }
 
 bool standalone_avx_enabled() noexcept
@@ -352,6 +360,7 @@ bool standalone_avx_enabled() noexcept
     const bool guard_known = GetProcessMitigationPolicy(process, ProcessControlFlowGuardPolicy, &guard, sizeof(guard));
     const bool shadow_known = GetProcessMitigationPolicy(process, ProcessUserShadowStackPolicy, &shadow, sizeof(shadow));
     std::cout << "Standalone policy. XState 0x" << std::hex << enabled << std::dec
+              << ", XCR0 0x" << std::hex << (avx ? _xgetbv(0) : 0) << std::dec
               << ", dynamic code prohibited " << (dynamic_known ? int(dynamic.ProhibitDynamicCode) : -1)
               << ", CFG " << (guard_known ? int(guard.EnableControlFlowGuard) : -1)
               << ", user shadow stack " << (shadow_known ? int(shadow.EnableUserShadowStack) : -1) << '\n';
@@ -428,7 +437,7 @@ try {
     verify_generated_gateway(false);
     verify_bound_gateway();
     verify_exception_delivery();
-    verify_wide_vector_limit();
+    verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';
     std::cout << "Static and generated gateways preserved the tested 256-bit vector state and unwound to their native returns.\n";
 }

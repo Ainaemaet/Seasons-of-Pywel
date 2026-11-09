@@ -8,6 +8,8 @@
 
 namespace pywel {
 
+inline constexpr std::uint32_t windows_field_gateway_frame_bytes = 0xf00;
+
 struct GatewaySnapshot {
     std::uint64_t rip, rsp, flags;
     std::array<std::uint64_t, 15> gpr;
@@ -39,7 +41,8 @@ struct GeneratedFieldGateway {
 // The planner uses this offset to address the replay from its gateway entry.
 std::uint32_t windows_field_gateway_replay_offset() noexcept;
 
-// The caller supplies the audited replay bytes. This only produces data.
+// The caller supplies the audited replay bytes. The generator refuses an
+// unsupported current OS user-state layout and produces data only.
 std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
     std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay) noexcept;
 

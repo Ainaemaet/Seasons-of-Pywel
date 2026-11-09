@@ -6,6 +6,15 @@ EXTERN gateway_dynamic_entry:QWORD
 EXTERN gateway_vectors:BYTE
 EXTERN gateway_wide_seed:BYTE
 EXTERN gateway_wide_after:BYTE
+EXTERN gateway_wide31_seed:BYTE
+EXTERN gateway_wide31_after:BYTE
+EXTERN gateway_wide_mask_after:DWORD
+EXTERN gateway_x87_before:WORD
+EXTERN gateway_x87_seed:WORD
+EXTERN gateway_x87_after:WORD
+EXTERN gateway_x87_value:DWORD
+EXTERN gateway_wide_observer_flags:QWORD
+EXTERN gateway_wide_return_flags:QWORD
 EXTERN gateway_expected_rsp:QWORD
 EXTERN gateway_expected_site:QWORD
 EXTERN gateway_expected_return:QWORD
@@ -27,6 +36,7 @@ PUBLIC generated_call_site
 PUBLIC generated_inline_site
 PUBLIC generated_wide_site
 PUBLIC run_generated_wide
+PUBLIC fixture_wide_observer
 
 .code
 
@@ -392,6 +402,14 @@ run_generated_wide PROC FRAME
     save_fixture_caller
     seed_fixture generated_wide_site, generated_wide_continue, generated_wide_return
     vmovdqu64 zmm0, zmmword ptr [gateway_wide_seed]
+    vmovdqu64 zmm31, zmmword ptr [gateway_wide31_seed]
+    mov eax, 0A55Ah
+    kmovw k1, eax
+    fnstcw word ptr [gateway_x87_before]
+    fninit
+    fldcw word ptr [gateway_x87_seed]
+    fld1
+    std
 generated_wide_site::
     call generated_gateway_entry
 generated_wide_return::
@@ -399,10 +417,31 @@ generated_wide_return::
     nop
     nop
 generated_wide_continue::
+    pushfq
+    pop rax
+    mov gateway_wide_return_flags, rax
+    cld
     vmovdqu64 zmmword ptr [gateway_wide_after], zmm0
+    vmovdqu64 zmmword ptr [gateway_wide31_after], zmm31
+    kmovw eax, k1
+    mov gateway_wide_mask_after, eax
+    fnstcw word ptr [gateway_x87_after]
+    fstp dword ptr [gateway_x87_value]
+    fldcw word ptr [gateway_x87_before]
     vzeroupper
     restore_fixture_caller
 run_generated_wide ENDP
+
+fixture_wide_observer PROC
+    pushfq
+    pop rax
+    mov gateway_wide_observer_flags, rax
+    vpxord zmm0, zmm0, zmm0
+    vpxord zmm31, zmm31, zmm31
+    kxorw k1, k1, k1
+    fninit
+    ret
+fixture_wide_observer ENDP
 
 generated_gateway_entry PROC
     jmp qword ptr [gateway_dynamic_entry]

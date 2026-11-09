@@ -6,14 +6,17 @@ PUBLIC field_gateway_template_end
 PUBLIC field_gateway_site_value
 PUBLIC field_gateway_callback_value
 PUBLIC field_gateway_context_value
+PUBLIC field_gateway_save_mask
+PUBLIC field_gateway_restore_mask
 
 .code
 
 ; The generated image provides separate unwind metadata and replay.
-; The three immediate slots carry the site and the bound callback.
+; The template uses a bounded, 64-byte-aligned standard XSAVE area.
+; The final 0F00h-byte frame is below one page.
 field_gateway_template_begin LABEL BYTE
     pushfq
-    sub rsp, 2C0h
+    sub rsp, 0F00h
     mov qword ptr [rsp+038h], rax
     mov qword ptr [rsp+040h], rbx
     mov qword ptr [rsp+048h], rcx
@@ -33,10 +36,28 @@ field_gateway_template_begin LABEL BYTE
 field_gateway_site_value LABEL BYTE
     dq 0
     mov qword ptr [rsp+20h], rax
-    lea rax, [rsp+2D0h]
+    lea rax, [rsp+0F10h]
     mov qword ptr [rsp+28h], rax
-    mov rax, qword ptr [rsp+2C0h]
+    mov rax, qword ptr [rsp+0F00h]
     mov qword ptr [rsp+30h], rax
+    ; Keep the 0x2c0-byte snapshot and home area below the aligned state.
+    lea r10, [rsp+2FFh]
+    and r10, -64
+    ; XSAVE does not clear the standard header's reserved bytes.
+    xor eax, eax
+    mov qword ptr [r10+200h], rax
+    mov qword ptr [r10+208h], rax
+    mov qword ptr [r10+210h], rax
+    mov qword ptr [r10+218h], rax
+    mov qword ptr [r10+220h], rax
+    mov qword ptr [r10+228h], rax
+    mov qword ptr [r10+230h], rax
+    mov qword ptr [r10+238h], rax
+    xor edx, edx
+    db 0B8h
+field_gateway_save_mask LABEL BYTE
+    dd 0
+    xsave64 [r10]
     stmxcsr dword ptr [rsp+0B0h]
     mov qword ptr [rsp+0B4h], 0
     mov dword ptr [rsp+0BCh], 0
@@ -63,24 +84,15 @@ field_gateway_context_value LABEL BYTE
     db 048h, 0B8h
 field_gateway_callback_value LABEL BYTE
     dq 0
+    cld
     call rax
-    vmovdqu ymm0, ymmword ptr [rsp+0C0h]
-    vmovdqu ymm1, ymmword ptr [rsp+0E0h]
-    vmovdqu ymm2, ymmword ptr [rsp+100h]
-    vmovdqu ymm3, ymmword ptr [rsp+120h]
-    vmovdqu ymm4, ymmword ptr [rsp+140h]
-    vmovdqu ymm5, ymmword ptr [rsp+160h]
-    vmovdqu ymm6, ymmword ptr [rsp+180h]
-    vmovdqu ymm7, ymmword ptr [rsp+1A0h]
-    vmovdqu ymm8, ymmword ptr [rsp+1C0h]
-    vmovdqu ymm9, ymmword ptr [rsp+1E0h]
-    vmovdqu ymm10, ymmword ptr [rsp+200h]
-    vmovdqu ymm11, ymmword ptr [rsp+220h]
-    vmovdqu ymm12, ymmword ptr [rsp+240h]
-    vmovdqu ymm13, ymmword ptr [rsp+260h]
-    vmovdqu ymm14, ymmword ptr [rsp+280h]
-    vmovdqu ymm15, ymmword ptr [rsp+2A0h]
-    ldmxcsr dword ptr [rsp+0B0h]
+    lea r10, [rsp+2FFh]
+    and r10, -64
+    xor edx, edx
+    db 0B8h
+field_gateway_restore_mask LABEL BYTE
+    dd 0
+    xrstor64 [r10]
     mov rax, qword ptr [rsp+038h]
     mov rbx, qword ptr [rsp+040h]
     mov rcx, qword ptr [rsp+048h]
@@ -96,7 +108,7 @@ field_gateway_callback_value LABEL BYTE
     mov r13, qword ptr [rsp+098h]
     mov r14, qword ptr [rsp+0A0h]
     mov r15, qword ptr [rsp+0A8h]
-    add rsp, 2C0h
+    add rsp, 0F00h
 field_gateway_flags_begin LABEL BYTE
     popfq
 field_gateway_template_end LABEL BYTE

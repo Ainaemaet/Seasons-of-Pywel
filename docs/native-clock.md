@@ -587,3 +587,32 @@ and the high 256 bits were cleared. The existing AVX gateway is ineligible
 for live attachment on an unqualified extended-state profile. A replacement
 must preserve the required OS-enabled state and pass the wide-vector replay
 before native publication is considered.
+
+## Bounded extended-state preservation
+
+The generated gateway now saves and restores the selected standard XSAVE
+area in a fixed stack frame. Its existing copied snapshot still supplies
+YMM0 to the field observer. The state area is 64-byte aligned, and the frame
+plus the return and flags slots fits below one page. The assembler template
+and Windows unwind records agree on the frame size.
+
+The generator checks CPUID, the Windows enabled feature mask and XCR0.
+It admits the basic AVX user-state profile and the complete AVX-512
+profile. For either profile it checks the requested component sizes and
+offsets within the bounded area. Unknown user-state bits, partial vector
+profiles and oversized areas are refused. The same qualified mask is
+written into the exact save and restore instructions.
+
+The standalone AVX-512 fixture preserved ZMM0, ZMM31, K1 and x87 data
+through an observer that clobbered them. It also confirmed that the
+observer sees the direction flag clear and replay gets the incoming
+flag back. The regular fixture continued to preserve the tested
+general registers, YMM registers and MXCSR. Both standalone Windows
+exceptions reached their enclosing handler through the new frame.
+The exception test qualifies stack traversal. Full extended-state
+restore is exercised on the normal return path.
+
+The basic AVX-only profile passed compile-time qualification cases.
+Executable replay ran on the local AVX-512 profile. Actual game admission,
+loaded process mitigations and native exception scopes still need
+qualification before publication.
