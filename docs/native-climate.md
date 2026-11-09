@@ -203,7 +203,7 @@ matcher joins these copies for
 the same named texture generation and upload invocation.
 
 This establishes the retained timeline demand before the acquired
-context is returned. The direct lane 2 matcher also requires the
+context is returned. The immediate submission matcher for lane 2 also requires the
 CopyTextureRegion, successful Close, ExecuteCommandLists and
 successful Signal observations for the same command recording.
 A fresh native fence result after submission and name retention must reach
@@ -276,7 +276,7 @@ ordinary upload's dispatch. The two caller return addresses and the
 typed context must lead to the retained holder, base list and COM
 receiver. The matching 0x3b76d28 return must have a nonnegative HRESULT.
 
-At 0x3b80ef4 it verifies direct lane 2, the exact context and recording,
+At 0x3b80ef4 it verifies immediate lane 2 submission, the exact context and recording,
 the engine queue and native receiver, and the actual list-array header
 and count. It copies at most 64 base-list pointers from the verified
 inline or grown array. The recording's base list must occur exactly
@@ -498,13 +498,14 @@ table 0x60be980 points back to that engine queue at +8 and retains the
 native fence at +0x38. Engine queues, timelines and fences must have
 distinct identities and must match again at the worker boundary.
 
-The pinned native initializer can give multiple direct-lane wrappers
-the same receiver. The queue factory sets +0x3f0 from +0x3d0.
-The initializer at 0x11018f1b creates a native queue or takes the
-direct lane from backend +0xaa0. It copies that shared pointer into
-the wrapper's native slot and adds a reference. A duplicate native
-pointer is admitted only when both wrappers have lane 2, the same
-backend in both fields, and that backend's +0xaa0 matches the pointer.
+The pinned initializer can give multiple engine lane 2 wrappers the
+same receiver. The queue factory sets +0x3f0 from +0x3d0. The initializer
+creates a native queue or retrieves the backend's cached queue at
++0xaa0, copies it into the wrapper's native slot and adds a reference.
+Lane 2 maps to D3D12 COPY (3). In the submission path, "direct" refers
+to an immediate call instead of a batched submission. A duplicate
+native pointer requires both wrappers to have lane 2, the same backend
+in both fields, and a matching cache pointer.
 
 For every native queue, the producer observes a fresh completed fence
 value, a later successful Signal at a strictly larger value, and a fresh
@@ -529,7 +530,20 @@ needs complete inventory and callback coverage and proof that each
 primary fence has a single writer, including work queued before the
 stream began. The constructor at 0x11b0d09d increments backend +0x5a
 to allocate an identifier. It provides no active inventory by itself.
-The pinned primary-fence creation route writes the native result at
-timeline +0x38. The inventory enumeration and other CPU fence writers
-remain unqualified. The offline fixture supplies the coverage receipt. List creation and retirement, additional writer
-routes and live observation remain pending.
+A bounded offline birth observer accepts paired CreateCommandQueue
+call and return at 0x11018f1b and 0x11018f1e and the wrapper binding at
+0x11018fa0. The call checks the lane-mapped stack descriptor and the
+output at queue +0x3e8. A cached binding requires an already observed
+native origin on the same backend. It accepts paired CreateFence call
+and return at 0x11b0dbff and 0x11b0dc02. The call checks the device,
+initial value and flags, and the output at timeline +0x38. Returns
+match thread, stack, typed owner and a successful HRESULT. At sealing,
+the observer joins current queue +0x118 to an observed same-owner
+timeline and rechecks the native identities and shared cache. Missing
+pairs or loss refuse the inventory.
+
+The fixture passes a sealed inventory to the drain observer. Births
+establish identities within the observed stream. Primary assignment,
+CPU fence writers, alternate dispatch, lifetime and completeness of
+a real startup observation source still need qualification. Only the
+offline fixture supplies a complete coverage receipt.

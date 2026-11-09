@@ -74,6 +74,14 @@ constexpr std::uint32_t queue_swap_rva = 0x3b80bc0;
 constexpr std::uint32_t queue_clear_rva = 0x3b80c20;
 constexpr std::uint32_t queue_destroy_rva = 0x3b80910;
 constexpr std::uint32_t queue_initialize_rva = 0x3b809c0;
+constexpr std::uint32_t native_queue_create_rva = 0x11018f1b;
+constexpr std::uint32_t native_queue_created_rva = 0x11018f1e;
+constexpr std::uint32_t native_queue_bound_rva = 0x11018fa0;
+constexpr std::uint32_t native_fence_create_rva = 0x11b0dbff;
+constexpr std::uint32_t native_fence_created_rva = 0x11b0dc02;
+constexpr std::uint64_t native_queue_iid_rva = 0x60be950;
+constexpr std::uint64_t native_fence_iid_rva = 0x6122f78;
+constexpr std::uint64_t graphics_backend_global_rva = 0x70ddb38;
 constexpr std::uint32_t queue_wait_call_rva = 0x3b808cb;
 constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
@@ -130,13 +138,13 @@ bool same_queue_identity(const ClimateRangeCopy& copy, std::uint64_t image_base,
         && copy_pointer(copy, timeline, 0x38) == fence;
 }
 
-std::uint64_t shared_direct_queue_owner(
+std::uint64_t shared_queue_backend(
     const ClimateRangeCopy& copy, std::uint64_t engine, std::uint64_t native) noexcept
 {
-    constexpr std::uint8_t direct_lane = 2;
+    constexpr std::uint8_t shared_copy_lane = 2;
     std::array<std::uint8_t, 1> lane{};
     const auto owner = copy_pointer(copy, engine, 0x3d0);
-    return owner != 0 && copy(native_offset(engine, 0x4e), lane) && lane[0] == direct_lane
+    return owner != 0 && copy(native_offset(engine, 0x4e), lane) && lane[0] == shared_copy_lane
         && copy_pointer(copy, engine, 0x3f0) == owner && copy_pointer(copy, owner, 0xaa0) == native ? owner : 0;
 }
 
@@ -2004,6 +2012,170 @@ std::optional<OriginalClimateMap> ClimateD3D12RequestCapture::finish(
     return capture_.finish(baseline, captured_through, true);
 }
 
+bool ClimateQueueBirthCapture::observe(
+    const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context)
+{
+    if (failed_ || closed_ || image_base_ != 0x140000000 || observation.ordinal == 0
+        || (last_ordinal_ != 0 && (last_ordinal_ == std::numeric_limits<std::uint64_t>::max()
+            || observation.ordinal != last_ordinal_ + 1))
+        || !route(observation.payload, read, context)) {
+        failed_ = true;
+        return false;
+    }
+    last_ordinal_ = observation.ordinal;
+    return true;
+}
+
+bool ClimateQueueBirthCapture::route(const NativeClimateRegisters& r, NativeRangeReader read, void* context)
+{
+    if (r.thread == 0 || r.rsp == 0) {
+        return false;
+    }
+    using native_bytes::value_at;
+    const ClimateRangeCopy copy{read, context};
+    const auto empty_output = [&](std::uint64_t output) {
+        std::array<std::uint8_t, 8> bytes{};
+        return copy(output, bytes) && value_at<std::uint64_t>(bytes, 0) == 0;
+    };
+    const bool success = static_cast<std::int32_t>(static_cast<std::uint32_t>(r.rax)) >= 0;
+
+    switch (r.rva) {
+    case native_queue_create_rva:
+    case native_queue_created_rva:
+    case native_queue_bound_rva: {
+        const auto backend = copy_pointer(copy, r.rbx, 0x3d0);
+        const auto output = native_offset(r.rbx, 0x3e8);
+        if (backend == 0 || copy_pointer(copy, r.rbx, 0) != image_base_ + queue_table
+            || copy_pointer(copy, r.rbx, 0x3f0) != backend || r.rdi != output) {
+            return false;
+        }
+        const auto prior = std::ranges::find(queues_, r.rbx, &Queue::engine);
+        if (r.rva == native_queue_create_rva) {
+            constexpr std::array<std::uint32_t, 5> queue_types{0, 2, 3, 0, 5};
+            std::array<std::uint8_t, 1> lane{};
+            std::array<std::uint8_t, 0x10> descriptor{};
+            const auto slot = std::ranges::find(queues_, 0, &Queue::engine);
+            if (prior != queues_.end() || slot == queues_.end() || r.r9 != output
+                || r.rdx != native_offset(r.rsp, 0x20) || r.r8 != image_base_ + native_queue_iid_rva
+                || r.rcx == 0 || r.rcx != copy_pointer(copy, backend, 0x918)
+                || r.rax == 0 || copy_pointer(copy, r.rcx, 0) != r.rax || copy_pointer(copy, r.rax, 0x40) == 0
+                || !copy(native_offset(r.rbx, 0x4e), lane) || lane[0] >= queue_types.size()
+                || !copy(r.rdx, descriptor) || value_at<std::uint32_t>(descriptor, 0) != queue_types[lane[0]]
+                || value_at<std::uint32_t>(descriptor, 4) != 0 || value_at<std::uint64_t>(descriptor, 8) != 0
+                || !empty_output(output)) {
+                return false;
+            }
+            *slot = {r.rbx, backend, 0, r.thread, r.rsp};
+            return true;
+        }
+
+        const auto native = copy_pointer(copy, output, 0);
+        if (native == 0) {
+            return false;
+        }
+        if (r.rva == native_queue_created_rva) {
+            if (!success || prior == queues_.end() || prior->backend != backend || prior->thread != r.thread
+                || prior->stack != r.rsp || prior->native != 0
+                || std::ranges::find(queues_, native, &Queue::native) != queues_.end()) {
+                return false;
+            }
+            prior->native = native;
+            return true;
+        }
+        if (r.rax != native) {
+            return false;
+        }
+        if (prior != queues_.end()) {
+            if (prior->bound || prior->backend != backend || prior->native != native
+                || prior->thread != r.thread || prior->stack != r.rsp) {
+                return false;
+            }
+            prior->bound = true;
+            return true;
+        }
+        const auto source = std::ranges::find(queues_, native, &Queue::native);
+        const auto slot = std::ranges::find(queues_, 0, &Queue::engine);
+        if (source == queues_.end() || slot == queues_.end() || source->backend != backend
+            || shared_queue_backend(copy, r.rbx, native) != backend
+            || shared_queue_backend(copy, source->engine, native) != backend) {
+            return false;
+        }
+        *slot = {r.rbx, backend, native, r.thread, r.rsp, true};
+        return true;
+    }
+    case native_fence_create_rva:
+    case native_fence_created_rva: {
+        const auto engine = copy_pointer(copy, r.r14, 8);
+        const auto backend = copy_pointer(copy, image_base_ + graphics_backend_global_rva, 0);
+        const auto output = native_offset(r.r14, 0x38);
+        if (backend == 0 || copy_pointer(copy, r.r14, 0) != image_base_ + fence_table
+            || copy_pointer(copy, engine, 0) != image_base_ + queue_table
+            || copy_pointer(copy, engine, 0x3f0) != backend || r.rdi != output) {
+            return false;
+        }
+        const auto prior = std::ranges::find(fences_, r.r14, &Fence::timeline);
+        if (r.rva == native_fence_create_rva) {
+            const auto slot = std::ranges::find(fences_, 0, &Fence::timeline);
+            if (prior != fences_.end() || slot == fences_.end() || r.rcx == 0 || r.rcx != r.r15
+                || r.rcx != copy_pointer(copy, backend, 0x918) || !matches_com_call(copy, r.rcx, 0x120, r.r12)
+                || r.rdx != 0 || static_cast<std::uint32_t>(r.r8) != 0 || r.r9 != image_base_ + native_fence_iid_rva
+                || copy_pointer(copy, r.rsp, 0x20) != output || !empty_output(output)) {
+                return false;
+            }
+            *slot = {r.r14, engine, 0, r.thread, r.rsp};
+            return true;
+        }
+        const auto native = copy_pointer(copy, output, 0);
+        if (!success || prior == fences_.end() || prior->engine != engine || prior->thread != r.thread
+            || prior->stack != r.rsp || prior->native != 0 || native == 0
+            || std::ranges::find(fences_, native, &Fence::native) != fences_.end()) {
+            return false;
+        }
+        prior->native = native;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+std::span<const std::uint64_t> ClimateQueueBirthCapture::finish(NativeRangeReader read, void* context)
+{
+    if (failed_ || closed_) {
+        return {};
+    }
+    closed_ = true;
+    const ClimateRangeCopy copy{read, context};
+    std::size_t count = 0;
+    for (const auto& queue : queues_) {
+        if (queue.engine == 0) {
+            continue;
+        }
+        const auto timeline = copy_pointer(copy, queue.engine, 0x118);
+        const auto fence = std::ranges::find(fences_, timeline, &Fence::timeline);
+        if (!queue.bound || fence == fences_.end() || fence->engine != queue.engine
+            || !same_queue_identity(copy, image_base_, queue.engine, queue.native, timeline, fence->native)
+            || copy_pointer(copy, queue.engine, 0x3d0) != queue.backend
+            || copy_pointer(copy, queue.engine, 0x3f0) != queue.backend) {
+            return {};
+        }
+        const auto origin = std::ranges::find(queues_, queue.native, &Queue::native);
+        if (origin->engine != queue.engine
+            && (shared_queue_backend(copy, queue.engine, queue.native) != queue.backend
+                || shared_queue_backend(copy, origin->engine, queue.native) != queue.backend)) {
+            return {};
+        }
+        inventory_[count++] = queue.engine;
+    }
+    const auto inventory = std::span(inventory_).first(count);
+    for (const auto& fence : fences_) {
+        if (fence.timeline != 0 && (fence.native == 0 || std::ranges::find(inventory, fence.engine) == inventory.end())) {
+            return {};
+        }
+    }
+    return inventory;
+}
+
 bool ClimateObservationProducer::set_queue_inventory(
     std::span<const std::uint64_t> engine_queues, NativeRangeReader read, void* context)
 {
@@ -2031,9 +2203,9 @@ bool ClimateObservationProducer::set_queue_inventory(
                 continue;
             }
             if (shared_owner == 0) {
-                shared_owner = shared_direct_queue_owner(copy, engine, native);
+                shared_owner = shared_queue_backend(copy, engine, native);
             }
-            if (shared_owner == 0 || shared_direct_queue_owner(copy, queue.engine, native) != shared_owner) {
+            if (shared_owner == 0 || shared_queue_backend(copy, queue.engine, native) != shared_owner) {
                 failed_ = true;
                 return false;
             }
@@ -2055,7 +2227,7 @@ bool ClimateObservationProducer::queues_drained(NativeRangeReader read, void* co
         if (queue.operation != QueueOperation::idle
             || !same_queue_identity(copy, image_base_, queue.engine, queue.native, queue.timeline, queue.fence)
             || (queue.shared_owner != 0
-                && shared_direct_queue_owner(copy, queue.engine, queue.native) != queue.shared_owner)) {
+                && shared_queue_backend(copy, queue.engine, queue.native) != queue.shared_owner)) {
             return false;
         }
         // All wrappers submitting to this native queue share its execution order.

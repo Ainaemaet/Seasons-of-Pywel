@@ -153,7 +153,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         auxiliary_context_range, auxiliary_holder_range, auxiliary_receiver_range,
         resource_stack_range, resource_backend_range, resource_device_range, resource_methods_range,
         second_queue_range, second_native_queue_range, second_timeline_range, second_fence_range,
-        shared_queue_owner_range, range_count
+        shared_queue_owner_range, birth_stack_range, birth_backend_global_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -1687,11 +1687,119 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     auto alias_work = prior_observations;
     alias_work[2].r13 = second_engine;
     alias_work[3].r13 = second_engine;
-    ClimateObservationProducer shared_direct_queue(name.image_base);
-    require(begin_prior_queue_window(shared_direct_queue, true, two_queues)
-            && feed_prior_work(shared_direct_queue, alias_work)
-            && send(shared_direct_queue, request.ordinal, request_registers),
-            "one owning fence did not drain submissions from both direct wrappers");
+    ClimateObservationProducer shared_copy_queue(name.image_base);
+    require(begin_prior_queue_window(shared_copy_queue, true, two_queues)
+            && feed_prior_work(shared_copy_queue, alias_work)
+            && send(shared_copy_queue, request.ordinal, request_registers),
+            "one owning fence did not drain submissions from both copy wrappers");
+
+    {
+        constexpr std::uint64_t birth_stack = 0xa60000;
+        constexpr std::uint64_t queue_create_target = 0xa70000, fence_create_target = 0xa80000;
+        std::array<std::uint8_t, 0x30> birth_stack_bytes{};
+        std::array<std::uint8_t, 8> birth_backend_global{};
+        auto birth_timeline = Bytes(native_timeline.bytes.begin(), native_timeline.bytes.end());
+        memory.ranges[birth_stack_range] = {birth_stack, birth_stack_bytes};
+        memory.ranges[birth_backend_global_range] = {name.image_base + 0x70ddb38, birth_backend_global};
+        memory.ranges[timeline_range] = {native_timeline.address, birth_timeline};
+        write_u64(birth_backend_global, 0, shared_backend);
+        write_u64(shared_backend_bytes, 0x918, resource_device);
+        write_u64(resource_methods_bytes, 0x40, queue_create_target);
+        write_u64(resource_methods_bytes, 0x120, fence_create_target);
+
+        const auto primary_output = submit.queue.address + 0x3e8;
+        const NativeClimateRegisters queue_call{
+            .thread = frame.thread, .rva = 0x11018f1b, .rax = resource_methods, .rbx = submit.queue.address,
+            .rcx = resource_device, .rdx = birth_stack + 0x20, .rdi = primary_output, .rsp = birth_stack,
+            .r8 = name.image_base + 0x60be950, .r9 = primary_output};
+        auto queue_return = queue_call;
+        queue_return.rva = 0x11018f1e;
+        queue_return.rax = 0;
+        auto queue_bound = queue_return;
+        queue_bound.rva = 0x11018fa0;
+        queue_bound.rax = submit.execute.receiver;
+        auto alias_bound = queue_bound;
+        alias_bound.rbx = second_engine;
+        alias_bound.rdi = second_engine + 0x3e8;
+
+        const auto birth = [&](ClimateQueueBirthCapture& capture, std::uint64_t ordinal,
+                               const NativeClimateRegisters& registers) {
+            return capture.observe(ClimateCaptured{ordinal, registers}, read, &memory);
+        };
+        const auto fence_birth = [&](ClimateQueueBirthCapture& capture, std::uint64_t ordinal,
+                                     std::uint64_t timeline, std::span<std::uint8_t> bytes, std::uint64_t fence) {
+            const auto output = timeline + 0x38;
+            write_u64(birth_stack_bytes, 0x20, output);
+            write_u64(bytes, 0x38, 0);
+            NativeClimateRegisters call{
+                .thread = frame.thread, .rva = 0x11b0dbff, .rcx = resource_device, .rdi = output,
+                .rsp = birth_stack, .r9 = name.image_base + 0x6122f78, .r12 = fence_create_target,
+                .r14 = timeline, .r15 = resource_device};
+            const bool started = birth(capture, ordinal, call);
+            write_u64(bytes, 0x38, fence);
+            call.rva = 0x11b0dc02;
+            return started && birth(capture, ordinal + 1, call);
+        };
+        const auto record_births = [&](ClimateQueueBirthCapture& capture) {
+            write_u64(queue_bytes, 0x3e8, 0);
+            write_u64(birth_stack_bytes, 0x20, 3);
+            const bool started = birth(capture, 1, queue_call);
+            write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
+            return started && birth(capture, 2, queue_return) && birth(capture, 3, queue_bound)
+                && birth(capture, 4, alias_bound)
+                && fence_birth(capture, 5, native_timeline.address, birth_timeline, submit.signal_fence)
+                && fence_birth(capture, 7, second_timeline, second_timeline_bytes, second_fence);
+        };
+
+        ClimateQueueBirthCapture captured(name.image_base);
+        require(record_births(captured), "native queue and fence birth stream did not match");
+        const auto observed_inventory = captured.finish(read, &memory);
+        ClimateObservationProducer observed_producer(name.image_base);
+        require(std::ranges::equal(observed_inventory, two_queues)
+                && begin_prior_queue_window(observed_producer, true, observed_inventory)
+                && feed_prior_work(observed_producer, alias_work)
+                && send(observed_producer, request.ordinal, request_registers),
+                "observed inventory did not drain and admit the request");
+        require(captured.finish(read, &memory).empty(), "birth inventory sealed twice");
+
+        ClimateQueueBirthCapture rebound_birth(name.image_base);
+        require(record_births(rebound_birth), "rebound birth fixture did not match");
+        write_u64(shared_backend_bytes, 0xaa0, second_native);
+        require(rebound_birth.finish(read, &memory).empty(), "changed shared cache survived inventory sealing");
+        write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
+
+        ClimateQueueBirthCapture unbound_fence(name.image_base);
+        require(record_births(unbound_fence), "unbound primary fence fixture did not match");
+        write_u64(queue_bytes, 0x118, second_timeline);
+        require(unbound_fence.finish(read, &memory).empty(), "another queue's fence survived inventory sealing");
+        write_u64(queue_bytes, 0x118, native_timeline.address);
+
+        ClimateQueueBirthCapture lost_birth(name.image_base);
+        require(record_births(lost_birth), "lost birth fixture did not match");
+        lost_birth.mark_lost();
+        require(lost_birth.finish(read, &memory).empty(), "lost birth stream sealed");
+
+        ClimateQueueBirthCapture unknown_alias(name.image_base);
+        require(!birth(unknown_alias, 1, alias_bound), "unobserved native queue was admitted through an alias");
+        write_u64(queue_bytes, 0x3e8, 0);
+        write_u64(birth_stack_bytes, 0x20, 0);
+        ClimateQueueBirthCapture wrong_lane(name.image_base);
+        require(!birth(wrong_lane, 1, queue_call), "lane 2 accepted a direct descriptor");
+
+        write_u64(birth_stack_bytes, 0x20, 3);
+        ClimateQueueBirthCapture failed_queue(name.image_base);
+        ClimateQueueBirthCapture missing_birth_return(name.image_base);
+        require(birth(failed_queue, 1, queue_call) && birth(missing_birth_return, 1, queue_call),
+                "incomplete queue fixtures could not start");
+        write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
+        queue_return.rax = 0x80004005;
+        require(!birth(failed_queue, 2, queue_return) && !birth(missing_birth_return, 3, queue_bound),
+                "failed or lost native creation return was accepted");
+
+        memory.ranges[timeline_range] = native_timeline;
+        memory.ranges[birth_stack_range] = {};
+        memory.ranges[birth_backend_global_range] = {};
+    }
 
     ClimateObservationProducer late_alias(name.image_base);
     std::rotate(alias_work.begin() + 2, alias_work.begin() + 4, alias_work.end());
@@ -1717,7 +1825,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     ClimateObservationProducer unsupported_alias(name.image_base);
     second_queue_bytes[0x4e] = 1;
     require(!unsupported_alias.set_queue_inventory(two_queues, read, &memory),
-            "non-direct queue aliased a native pointer without the pinned relationship");
+            "a different lane aliased a native pointer without the pinned relationship");
     second_queue_bytes[0x4e] = 2;
     write_u64(second_queue_bytes, 0x3e8, second_native);
 

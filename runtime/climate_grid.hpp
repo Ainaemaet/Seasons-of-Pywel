@@ -695,6 +695,35 @@ struct NativeClimateRegisters {
     std::uint64_t r8 = 0, r9 = 0, r10 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
 };
 
+// A bounded startup stream of copied native queue and fence birth callbacks.
+class ClimateQueueBirthCapture {
+public:
+    explicit ClimateQueueBirthCapture(std::uint64_t image_base) noexcept : image_base_(image_base) {}
+
+    bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
+    void mark_lost() noexcept { failed_ = true; }
+
+    // The caller can pass this snapshot to the drain observer, which copies it.
+    // Birth observations establish identities. The source establishes completeness.
+    std::span<const std::uint64_t> finish(NativeRangeReader read, void* context);
+
+private:
+    bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+
+    struct Queue {
+        std::uint64_t engine = 0, backend = 0, native = 0, thread = 0, stack = 0;
+        bool bound = false;
+    };
+    struct Fence {
+        std::uint64_t timeline = 0, engine = 0, native = 0, thread = 0, stack = 0;
+    };
+    std::array<Queue, 16> queues_{};
+    std::array<Fence, 32> fences_{};
+    std::array<std::uint64_t, 16> inventory_{};
+    std::uint64_t image_base_ = 0, last_ordinal_ = 0;
+    bool failed_ = false, closed_ = false;
+};
+
 struct ClimateObservationCoverage {
     std::uint64_t first_ordinal = 0, through_ordinal = 0;
     bool callbacks_complete = false;
