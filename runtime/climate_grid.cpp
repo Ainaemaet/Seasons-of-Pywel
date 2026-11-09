@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -721,6 +722,128 @@ std::optional<OriginalClimateMap> OriginalClimateMap::replay_d3d12_capture(
          reserve->payload, advance->payload, allocated->payload, validated->payload},
         record.copy, invalidations
     });
+}
+
+bool ClimateD3D12Capture::retain(std::span<const std::uint8_t>& bytes)
+{
+    if (bytes.size() > snapshot_byte_limit - snapshot_bytes_) {
+        return false;
+    }
+    if (bytes.empty()) {
+        bytes = {};
+        return true;
+    }
+    if (!bytes_) {
+        bytes_ = std::make_unique_for_overwrite<std::uint8_t[]>(snapshot_byte_limit);
+    }
+    auto* const destination = bytes_.get() + arena_bytes_;
+    std::ranges::copy(bytes, destination);
+    arena_bytes_ += bytes.size();
+    snapshot_bytes_ += bytes.size();
+    bytes = {destination, bytes.size()};
+    return true;
+}
+
+bool ClimateD3D12Capture::retain(CopiedNativeBytes& copy)
+{
+    return retain(copy.bytes);
+}
+
+bool ClimateD3D12Capture::retain(std::span<const std::uint64_t>& lists)
+{
+    if (!executed_lists_.empty() || lists.size() > (snapshot_byte_limit - snapshot_bytes_) / sizeof(std::uint64_t)) {
+        return false;
+    }
+    if (lists.empty()) {
+        lists = {};
+        return true;
+    }
+    executed_lists_.assign(lists.begin(), lists.end());
+    snapshot_bytes_ += lists.size_bytes();
+    lists = executed_lists_;
+    return true;
+}
+
+bool ClimateD3D12Capture::append(ClimateD3D12Event event)
+{
+    if (closed_) {
+        return false;
+    }
+    if (event.valueless_by_exception() || events_.size() == max_capture_events) {
+        closed_ = true;
+        return false;
+    }
+
+    using Start = ClimateCaptured<NativeClimateD3D12UploadCall>;
+    const auto ordinal = std::visit([](const auto& value) { return value.ordinal; }, event);
+    const bool next = events_.empty() ? std::holds_alternative<Start>(event) && ordinal != 0
+        : last_ordinal_ != std::numeric_limits<std::uint64_t>::max() && ordinal == last_ordinal_ + 1;
+    if (!next) {
+        closed_ = true;
+        return false;
+    }
+
+    const auto snapshot = [this](auto& value) {
+        auto& payload = value.payload;
+        using Payload = std::decay_t<decltype(payload)>;
+        const auto keep = [this](auto&... ranges) { return (retain(ranges) && ...); };
+        if constexpr (std::is_same_v<Payload, NativeClimateD3D12UploadCall>) {
+            return keep(payload.owner, payload.graphics_texture, payload.source);
+        } else if constexpr (std::is_same_v<Payload, ClimateStagingAllocated>) {
+            return keep(payload.descriptor);
+        } else if constexpr (std::is_same_v<Payload, ClimateStagingValidated>) {
+            return keep(payload.pool, payload.selected_slot, payload.buffer_owner,
+                        payload.buffer, payload.footprint_group, payload.layout);
+        } else if constexpr (std::is_same_v<Payload, ClimateCopyRecorded>) {
+            return keep(payload.graphics, payload.context, payload.list,
+                        payload.copy.destination, payload.copy.source, payload.copy.staging_bytes);
+        } else if constexpr (std::is_same_v<Payload, NativeClimateD3D12TimelineCopy>) {
+            return keep(payload.context, payload.texture, payload.timeline, payload.slot_owner,
+                        payload.entry, payload.previous_entry);
+        } else if constexpr (std::is_same_v<Payload, ClimateListsExecuted>) {
+            return keep(payload.queue, payload.list, payload.lists);
+        } else if constexpr (std::is_same_v<Payload, NativeClimateTextureCopy>) {
+            return keep(payload.named_reference, payload.path_string, payload.path_text,
+                        payload.owner, payload.file_texture, payload.graphics_texture);
+        } else if constexpr (std::is_same_v<Payload, NativeClimateD3D12FencePoll>) {
+            return keep(payload.entry, payload.timeline);
+        } else {
+            static_assert(std::is_same_v<Payload, std::monostate>
+                || std::is_same_v<Payload, ClimateCaptureInvalidation>
+                || std::is_same_v<Payload, ClimateStagingReserve>
+                || std::is_same_v<Payload, ClimateStagingAdvance>
+                || std::is_same_v<Payload, ClimateListClosed>
+                || std::is_same_v<Payload, ClimateFenceSignalled>
+                || std::is_same_v<Payload, ClimateTextureLoadResult>
+                || std::is_same_v<Payload, ClimateFenceValueReturned>);
+            return true;
+        }
+    };
+    try {
+        if (std::visit(snapshot, event)) {
+            events_.push_back(std::move(event));
+            last_ordinal_ = ordinal;
+            return true;
+        }
+    } catch (const std::bad_alloc&) {
+        // A partial copy can never qualify the window.
+    }
+    closed_ = true;
+    return false;
+}
+
+std::optional<OriginalClimateMap> ClimateD3D12Capture::finish(
+    std::span<const std::uint8_t> baseline, std::uint64_t captured_through, bool lossless)
+{
+    if (closed_) {
+        return std::nullopt;
+    }
+    closed_ = true;
+    try {
+        return OriginalClimateMap::replay_d3d12_capture(baseline, events_, captured_through, lossless);
+    } catch (const std::bad_alloc&) {
+        return std::nullopt;
+    }
 }
 
 std::optional<ClimateTransfer> OriginalClimateMap::prepare_shift(ClimateTexelRect area, float shift_c) const

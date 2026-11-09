@@ -230,11 +230,15 @@ mismatch leaves the calendar request available. The status covers the
 selected on-disk windows. Live callbacks, loaded-image validation and
 resource mutation remain separate work.
 
-A future observation producer owns each byte copy. It copies data during
-the verified native phase while the source is still valid, then freezes the
-event storage and all byte and list storage before passing spans to the CPU
-collector. An event carries addresses for identity checks only. The CPU
-collector does not dereference a native address. The producer keeps the
-frozen storage alive through replay, reports every dropped observation and
-abandons the candidate if it cannot establish coverage for an invalidating
-event. The admitted climate map owns its pixel snapshot.
+An observation producer supplies readable views from the verified native
+phase while the source is still valid. The capture buffer copies every byte
+and list span as each event arrives. It accepts at most 4,096 ordered events
+and 2 MiB of snapshot payload for one candidate. A gap, failed copy or budget
+overflow discards the window. Finish seals it and passes the owned snapshots
+to the existing replay checks. Native addresses are identifiers in replay.
+The admitted map owns its pixel snapshot.
+
+The caller serializes access and reports dropped observations. A live
+producer still needs to establish coverage for every invalidating event.
+The CPU fixture overwrites and releases the original staging pixels, copy
+arguments, Execute array and name bytes before replay.

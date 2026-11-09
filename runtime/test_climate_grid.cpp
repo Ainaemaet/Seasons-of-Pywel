@@ -504,6 +504,97 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, full_window, 4097, true),
             "capture window overflow accepted");
 
+    ClimateD3D12Capture owned;
+    for (const auto& event : events) {
+        if (const auto* recorded = std::get_if<ClimateCaptured<ClimateCopyRecorded>>(&event)) {
+            auto transient = *recorded;
+            auto& bytes = transient.payload.copy.staging_bytes;
+            Bytes pixels(bytes.begin(), bytes.end());
+            auto& source_bytes = transient.payload.copy.source.bytes;
+            Bytes arguments(source_bytes.begin(), source_bytes.end());
+            bytes = pixels;
+            source_bytes = arguments;
+            require(owned.append(transient), "record snapshot refused");
+            std::ranges::fill(pixels, std::uint8_t{0});
+            std::ranges::fill(arguments, std::uint8_t{0});
+        } else if (const auto* executed = std::get_if<ClimateCaptured<ClimateListsExecuted>>(&event)) {
+            auto transient = *executed;
+            auto& lists = transient.payload.lists;
+            std::vector<std::uint64_t> array(lists.begin(), lists.end());
+            lists = array;
+            require(owned.append(transient), "Execute snapshot refused");
+            std::ranges::fill(array, std::uint64_t{0});
+        } else if (const auto* named_event = std::get_if<ClimateCaptured<NativeClimateTextureCopy>>(&event)) {
+            auto transient = *named_event;
+            auto& bytes = transient.payload.path_text.bytes;
+            Bytes path_bytes(bytes.begin(), bytes.end());
+            bytes = path_bytes;
+            require(owned.append(transient), "name snapshot refused");
+            std::ranges::fill(path_bytes, std::uint8_t{0});
+        } else {
+            require(owned.append(event), "candidate event refused");
+        }
+    }
+    const auto owned_map = owned.finish(baseline, replay.captured_through, true);
+    require(owned_map && owned_map->texture() == *named && std::ranges::equal(owned_map->cpu_words(), *decoded),
+            "owned capture borrowed its expired staging, copy, Execute or name input");
+    require(!owned.append(events.front()) && !owned.finish(baseline, replay.captured_through, true),
+            "sealed capture accepted more work");
+
+    ClimateD3D12Capture gap;
+    require(gap.append(events[0]) && !gap.append(events[2]) && !gap.append(events[1])
+            && !gap.finish(baseline, replay.captured_through, true),
+            "ordinal gap did not discard the whole owned window");
+
+    ClimateD3D12Capture incomplete_capture;
+    auto short_record = std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]);
+    auto& short_pixels = short_record.payload.copy.staging_bytes;
+    short_pixels = short_pixels.first(short_pixels.size() - 1);
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        const bool appended = i + 1 == short_record.ordinal ? incomplete_capture.append(short_record)
+            : incomplete_capture.append(events[i]);
+        require(appended, "incomplete fixture refused before replay");
+    }
+    require(!incomplete_capture.finish(baseline, replay.captured_through, true),
+            "short owned staging snapshot admitted");
+
+    ClimateD3D12Capture stage_budget;
+    const Bytes oversized_staging(ClimateD3D12Capture::snapshot_byte_limit + 1);
+    auto large_record = std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]);
+    large_record.payload.copy.staging_bytes = oversized_staging;
+    for (const auto& event : std::span(events).first(large_record.ordinal - 1)) {
+        require(stage_budget.append(event), "stage budget fixture refused too early");
+    }
+    require(!stage_budget.append(large_record) && !stage_budget.append(events[large_record.ordinal - 1])
+            && !stage_budget.finish(baseline, replay.captured_through, true),
+            "oversized staging snapshot did not discard the owned capture");
+
+    ClimateD3D12Capture list_budget;
+    const std::vector<std::uint64_t> oversized_lists(
+        ClimateD3D12Capture::snapshot_byte_limit / sizeof(std::uint64_t), base_list);
+    auto large_execute = std::get<ClimateCaptured<ClimateListsExecuted>>(events[submit.execute.ordinal - 1]);
+    large_execute.payload.lists = oversized_lists;
+    for (const auto& event : std::span(events).first(large_execute.ordinal - 1)) {
+        require(list_budget.append(event), "Execute budget fixture refused too early");
+    }
+    require(!list_budget.append(large_execute) && !list_budget.finish(baseline, replay.captured_through, true),
+            "Execute list exceeded the shared payload budget");
+
+    ClimateD3D12Capture event_budget;
+    for (const auto& event : std::span(full_window).first(4096)) {
+        require(event_budget.append(event), "exact owned event limit refused");
+    }
+    require(!event_budget.append(full_window.back()) && !event_budget.finish(baseline, 4096, true),
+            "owned capture continued after overflowing the event budget");
+
+    ClimateD3D12Capture dropped;
+    for (const auto& event : events) {
+        require(dropped.append(event), "drop fixture refused before seal");
+    }
+    require(!dropped.finish(baseline, replay.captured_through, false)
+            && !dropped.finish(baseline, replay.captured_through, true),
+            "producer-reported loss did not seal and discard the capture");
+
     auto wrong_replay = replay;
     wrong_replay.staging.validated.selected_slot.address += 0x20;
     require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unselected staging slot admitted");
@@ -783,7 +874,7 @@ try {
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
-                 "17 ordered capture refusals, "
+                 "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

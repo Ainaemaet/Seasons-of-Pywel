@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -358,6 +359,35 @@ private:
 
     ClimateTextureLifetime texture_;
     ClimateTransfer original_;
+};
+
+// Owns the snapshots for one candidate. The caller supplies readable views
+// through append() and serializes all access to the capture.
+class ClimateD3D12Capture {
+public:
+    static constexpr std::size_t snapshot_byte_limit = 2 * 1024 * 1024;
+
+    ClimateD3D12Capture() = default;
+    ClimateD3D12Capture(const ClimateD3D12Capture&) = delete;
+    ClimateD3D12Capture& operator=(const ClimateD3D12Capture&) = delete;
+
+    // A rejected event discards the window. finish() seals it for one replay.
+    bool append(ClimateD3D12Event event);
+    std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
+                                             std::uint64_t captured_through, bool lossless);
+
+private:
+    bool retain(CopiedNativeBytes& copy);
+    bool retain(std::span<const std::uint8_t>& bytes);
+    bool retain(std::span<const std::uint64_t>& lists);
+
+    std::unique_ptr<std::uint8_t[]> bytes_;
+    std::vector<std::uint64_t> executed_lists_;
+    std::vector<ClimateD3D12Event> events_;
+    std::size_t snapshot_bytes_ = 0;
+    std::size_t arena_bytes_ = 0;
+    std::uint64_t last_ordinal_ = 0;
+    bool closed_ = false;
 };
 
 // Generate both representations from the same admitted baseline. The caller
