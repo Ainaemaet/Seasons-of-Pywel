@@ -4,6 +4,8 @@ EXTERN gateway_after:BYTE
 EXTERN gateway_unwind_pcs:QWORD
 EXTERN gateway_dynamic_entry:QWORD
 EXTERN gateway_vectors:BYTE
+EXTERN gateway_wide_seed:BYTE
+EXTERN gateway_wide_after:BYTE
 EXTERN gateway_expected_rsp:QWORD
 EXTERN gateway_expected_site:QWORD
 EXTERN gateway_expected_return:QWORD
@@ -23,6 +25,8 @@ PUBLIC run_generated_call
 PUBLIC run_generated_inline
 PUBLIC generated_call_site
 PUBLIC generated_inline_site
+PUBLIC generated_wide_site
+PUBLIC run_generated_wide
 
 .code
 
@@ -383,6 +387,22 @@ generated_inline_continue::
     record_resume generated_inline_continue, 0
     restore_fixture_caller
 run_generated_inline ENDP
+
+run_generated_wide PROC FRAME
+    save_fixture_caller
+    seed_fixture generated_wide_site, generated_wide_continue, generated_wide_return
+    vmovdqu64 zmm0, zmmword ptr [gateway_wide_seed]
+generated_wide_site::
+    call generated_gateway_entry
+generated_wide_return::
+    nop
+    nop
+    nop
+generated_wide_continue::
+    vmovdqu64 zmmword ptr [gateway_wide_after], zmm0
+    vzeroupper
+    restore_fixture_caller
+run_generated_wide ENDP
 
 generated_gateway_entry PROC
     jmp qword ptr [gateway_dynamic_entry]

@@ -1,6 +1,7 @@
 #include "field_relay_windows.hpp"
 
 #ifdef PYWEL_TEST_WINDOWS_RELAY_SESSION
+#include "field_execution_gate.hpp"
 #include "field_relay_session_windows.hpp"
 #endif
 
@@ -210,6 +211,56 @@ void verify_retirement(DetachedRegistry& host, const WindowsFieldRelayPlan& plan
 
 
 #ifdef PYWEL_TEST_WINDOWS_RELAY_SESSION
+
+void verify_execution_gate()
+{
+    CooperativeFieldExecution execution;
+    std::binary_semaphore entered{0};
+    std::binary_semaphore finish_observer{0};
+    std::binary_semaphore observer_done{0};
+    std::binary_semaphore finish_path{0};
+    bool nested_entered = false;
+    std::jthread worker([&] {
+        const auto path = execution.try_enter();
+        {
+            const auto observer = execution.try_enter();
+            nested_entered = path && observer;
+            entered.release();
+            finish_observer.acquire();
+        }
+        observer_done.release();
+        finish_path.acquire();
+    });
+
+    const bool reached = entered.try_acquire_for(std::chrono::seconds(5));
+    const bool refused_during_observer = !execution.try_exclude();
+    finish_observer.release();
+    const bool returned = observer_done.try_acquire_for(std::chrono::seconds(5));
+    const bool refused_after_observer = !execution.try_exclude();
+    finish_path.release();
+    worker.join();
+    require(reached && nested_entered && returned && refused_during_observer && refused_after_observer,
+            "site exclusion used callback return as proof of full path completion");
+
+    {
+        auto exclusion = execution.try_exclude();
+        const auto retained = std::move(exclusion);
+        bool refused_other_thread = false;
+        std::jthread entrant([&] { refused_other_thread = !execution.try_enter(); });
+        entrant.join();
+        require(retained && !exclusion && !execution.try_exclude() && refused_other_thread,
+                "exclusive ownership did not block another path or publisher");
+    }
+
+    try {
+        const auto path = execution.try_enter();
+        require(static_cast<bool>(path), "the gate did not reopen after exclusion");
+        throw 1;
+    } catch (int) {
+        require(static_cast<bool>(execution.try_exclude()), "a C++ exception leaked a cooperative path permit");
+    }
+}
+
 class DetachedSites {
 public:
     DetachedSites(const WindowsFieldRelayPlan& plan, DetachedRegistry& registry,
@@ -235,9 +286,12 @@ public:
         return true;
     }
 
-    bool held = false;
+    bool held() const noexcept { return exclusion_.has_value(); }
+
+    CooperativeFieldExecution execution;
     bool invalid_order = false;
     bool fail_restore = false;
+    bool fail_finish = false;
     bool require_closed_for_restore = false;
     bool paths_drained = false;
     std::size_t fail_redirect = no_failure;
@@ -259,22 +313,31 @@ private:
     static bool acquire(void* context) noexcept
     {
         auto& host = *static_cast<DetachedSites*>(context);
-        if (host.held) {
+        if (host.held()) {
             host.invalid_order = true;
             return false;
         }
-        host.held = true;
+        auto permit = host.execution.try_exclude();
+        if (!permit) {
+            return false;
+        }
+        host.exclusion_.emplace(std::move(permit));
         return true;
     }
 
     static bool finish(void* context) noexcept
     {
         auto& host = *static_cast<DetachedSites*>(context);
-        if (!host.held) {
+        if (!host.held()) {
             host.invalid_order = true;
             return false;
         }
-        host.held = false;
+        if (host.fail_finish) {
+            return false;
+        }
+        host.published_ |= host.exact(true);
+        host.restored_under_exclusion_ = host.published_ && host.exact(false);
+        host.exclusion_.reset();
         return true;
     }
 
@@ -282,7 +345,7 @@ private:
     {
         auto& host = *static_cast<DetachedSites*>(context);
         const auto i = host.slot(address, dest.size());
-        if (!host.held || i == no_failure) {
+        if (!host.held() || i == no_failure) {
             host.invalid_order = true;
             return 0;
         }
@@ -294,7 +357,7 @@ private:
     {
         auto& host = *static_cast<DetachedSites*>(context);
         const auto i = host.slot(address, bytes.size());
-        if (!host.held || i == no_failure || host.registry_.registered != field_relay_count) {
+        if (!host.held() || i == no_failure || host.registry_.registered != field_relay_count) {
             host.invalid_order = true;
             return false;
         }
@@ -325,7 +388,8 @@ private:
             [](const WindowsFieldRelay& a, const WindowsFieldRelay& b) {
                 return a.code.site == b.code.site && a.gateway == b.gateway && a.image.used == b.image.used;
             });
-        if (!exact_plan || host.held || !host.exact(false) || !host.callbacks_.can_reclaim(true)) {
+        if (!exact_plan || host.held() || !host.restored_under_exclusion_
+            || !host.exact(false) || !host.callbacks_.can_reclaim(true)) {
             host.invalid_order = true;
             return false;
         }
@@ -336,6 +400,9 @@ private:
     DetachedRegistry& registry_;
     FieldObserverCallbacks& callbacks_;
     std::array<std::array<std::uint8_t, 9>, field_relay_count> bytes_{};
+    std::optional<CooperativeFieldExecution::Exclusion> exclusion_;
+    bool published_ = false;
+    bool restored_under_exclusion_ = false;
 };
 
 void verify_session(std::span<const FieldRelayPlacement> placements, NativeRangeReader read, void* context)
@@ -352,21 +419,33 @@ void verify_session(std::span<const FieldRelayPlacement> placements, NativeRange
 
         WindowsFieldRelaySession owner(plan, binding, registry.callbacks(), sites.backend(), sites.paths());
         require(owner.install() && owner.state() == WindowsFieldRelayState::active && sites.exact(true)
-                && registry.registered == field_relay_count && sites.writes == field_relay_count && !sites.held,
+                && registry.registered == field_relay_count && sites.writes == field_relay_count && !sites.held(),
                 "the complete session did not register unwind before redirecting sites");
         WindowsFieldRelaySession second(plan, binding, registry.callbacks(), sites.backend(), sites.paths());
         require(!second.install() && second.retire() && !callbacks.can_reclaim(true)
                 && registry.added == field_relay_count && owner.state() == WindowsFieldRelayState::active,
                 "a second session changed the active observer lifetime");
 
+        {
+            const auto path = sites.execution.try_enter();
+            require(path && !owner.retire() && sites.exact(true) && !sites.held()
+                    && sites.writes == field_relay_count && sites.path_checks == 0
+                    && registry.registered == field_relay_count,
+                    "a retained native-style path did not prevent site restoration");
+        }
         sites.require_closed_for_restore = true;
         sites.fail_restore = true;
         require(!owner.retire() && owner.state() == WindowsFieldRelayState::retiring
-                && callbacks.can_reclaim(true) && sites.held && sites.path_checks == 0
+                && callbacks.can_reclaim(true) && sites.held() && sites.path_checks == 0
                 && registry.registered == field_relay_count,
                 "failed restoration did not close callbacks and retain the barrier and registrations");
         sites.fail_restore = false;
-        require(!owner.retire() && sites.exact(false) && !sites.held && sites.path_checks == 1
+        sites.fail_finish = true;
+        require(!owner.retire() && sites.exact(false) && sites.held() && !sites.execution.try_enter()
+                && sites.path_checks == 0 && registry.registered == field_relay_count,
+                "failed synchronization released the execution permit or admitted old paths");
+        sites.fail_finish = false;
+        require(!owner.retire() && sites.exact(false) && !sites.held() && sites.path_checks == 1
                 && registry.registered == field_relay_count,
                 "restored sites incorrectly allowed reclamation before path drain");
         sites.paths_drained = true;
@@ -374,7 +453,8 @@ void verify_session(std::span<const FieldRelayPlacement> placements, NativeRange
         require(!owner.retire() && registry.registered == 9 && sites.path_checks == 2 && sites.exact(false),
                 "a failed unwind removal lost the registered prefix or changed restored sites");
         registry.fail_remove = no_failure;
-        require(owner.retire() && owner.retire() && owner.state() == WindowsFieldRelayState::retired
+        const auto restored_path = sites.execution.try_enter();
+        require(restored_path && owner.retire() && owner.retire() && owner.state() == WindowsFieldRelayState::retired
                 && registry.registered == 0 && sites.path_checks == 3 && !sites.invalid_order && !owner.install(),
                 "final retirement did not drain or could reopen the closed observer");
     }
@@ -388,12 +468,12 @@ void verify_session(std::span<const FieldRelayPlacement> placements, NativeRange
         sites.fail_redirect = 2;
         sites.fail_restore = true;
         require(!owner.install() && owner.state() == WindowsFieldRelayState::retiring
-                && callbacks.can_reclaim(true) && sites.held && !sites.exact(false) && !owner.retire()
+                && callbacks.can_reclaim(true) && sites.held() && !sites.exact(false) && !owner.retire()
                 && registry.registered == field_relay_count && sites.path_checks == 0,
                 "failed partial installation released exclusion or registrations before restoring sites");
         sites.fail_restore = false;
         require(owner.retire() && owner.state() == WindowsFieldRelayState::retired && sites.exact(false)
-                && !sites.held && sites.path_checks == 0 && registry.registered == 0 && !sites.invalid_order,
+                && !sites.held() && sites.path_checks == 0 && registry.registered == 0 && !sites.invalid_order,
                 "a failed installation that never published could not be retired after rollback");
     }
     {
@@ -463,6 +543,7 @@ void verify_windows_relay_registrations(std::span<const pywel::FieldRelayPlaceme
                 "registration failure did not roll back or retain its exact retry prefix");
     }
 #ifdef PYWEL_TEST_WINDOWS_RELAY_SESSION
+    verify_execution_gate();
     verify_session(placements, read, context);
 #endif
     std::cout << "Verified all twelve Windows gateway images, registration rollback and callback/path drain\n";

@@ -21,6 +21,7 @@ GatewaySnapshot gateway_after{};
 std::array<std::uint64_t, 6> gateway_unwind_pcs{};
 std::uintptr_t gateway_dynamic_entry{};
 std::array<std::array<std::uint8_t, 32>, 16> gateway_vectors{};
+std::array<std::uint8_t, 64> gateway_wide_seed{}, gateway_wide_after{};
 std::uint64_t gateway_expected_rsp{}, gateway_expected_site{}, gateway_expected_return{}, gateway_expected_resume{};
 std::uint64_t gateway_native_rsp{}, gateway_native_return{}, gateway_expected_flags{};
 std::uint32_t gateway_expected_mxcsr{}, gateway_replayed{};
@@ -30,8 +31,10 @@ void fixture_observer(const GatewaySnapshot*, void*) noexcept;
 void call_resume();
 void run_generated_call();
 void run_generated_inline();
+void run_generated_wide();
 extern const std::uint8_t generated_call_site[];
 extern const std::uint8_t generated_inline_site[];
+extern const std::uint8_t generated_wide_site[];
 }
 
 namespace {
@@ -259,6 +262,102 @@ void verify_generated_gateway(bool call_entry)
             "the removed dynamic gateway still has an unwind function");
 }
 
+long observe_exception(EXCEPTION_POINTERS* info, DWORD expected, std::uintptr_t& address) noexcept
+{
+    if (info->ExceptionRecord->ExceptionCode != expected) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    address = reinterpret_cast<std::uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+bool catch_gateway_exception(DWORD expected, std::uintptr_t& address) noexcept
+{
+    __try {
+        run_generated_inline();
+    } __except (observe_exception(GetExceptionInformation(), expected, address)) {
+        return true;
+    }
+    return false;
+}
+
+void verify_exception_delivery()
+{
+    constexpr DWORD observer_exception = 0xe1475750;
+    const auto site = reinterpret_cast<std::uintptr_t>(generated_inline_site);
+    const auto quiet = [](const GatewaySnapshot*, void*) noexcept {};
+    const auto raise = [](const GatewaySnapshot*, void*) noexcept {
+        RaiseException(observer_exception, 0, 0, nullptr);
+    };
+    constexpr std::array<std::uint8_t, 3> fault{0x0f, 0x0b, 0xc3};
+    constexpr std::array<std::uint8_t, 1> return_only{0xc3};
+
+    for (const bool in_replay : {true, false}) {
+        const pywel::FieldGatewayTarget observer{in_replay ? +quiet : +raise, nullptr};
+        const auto replay = in_replay ? std::span<const std::uint8_t>(fault)
+                                      : std::span<const std::uint8_t>(return_only);
+        const auto image = pywel::generate_windows_field_gateway(site, observer, replay);
+        require(image.has_value(), "could not generate the exception fixture");
+        SyntheticGateway memory;
+        const auto entry = memory.install(*image);
+        gateway_dynamic_entry = entry;
+        std::uintptr_t fault_address = 0;
+        const auto expected = in_replay ? EXCEPTION_ILLEGAL_INSTRUCTION : observer_exception;
+        const bool caught = catch_gateway_exception(expected, fault_address);
+        gateway_dynamic_entry = 0;
+        require(caught && fault_address != 0
+                && (!in_replay || fault_address == entry + image->ranges.back().begin)
+                && memory.unregister(), "the enclosing frame could not catch a generated gateway exception");
+    }
+    std::cout << "The enclosing Windows handler caught exceptions from the observer and generated replay.\n";
+}
+
+void verify_wide_vector_limit()
+{
+    constexpr auto wide_state = XSTATE_MASK_AVX512;
+    if ((GetEnabledXStateFeatures() & wide_state) != wide_state) {
+        std::cout << "The standalone OS has no enabled AVX-512 state to test.\n";
+        return;
+    }
+    for (std::size_t i = 0; i < gateway_wide_seed.size(); ++i) {
+        gateway_wide_seed[i] = static_cast<std::uint8_t>(i + 1);
+    }
+    const std::array<std::uint8_t, 1> replay{0xc3};
+    const auto quiet = [](const GatewaySnapshot*, void*) noexcept {};
+    const auto site = reinterpret_cast<std::uintptr_t>(generated_wide_site);
+    const auto image = pywel::generate_windows_field_gateway(site, {quiet, nullptr}, replay);
+    require(image.has_value(), "could not generate the standalone wide vector fixture");
+    SyntheticGateway memory;
+    gateway_dynamic_entry = memory.install(*image);
+    run_generated_wide();
+    gateway_dynamic_entry = 0;
+    require(std::ranges::equal(std::span(gateway_wide_after).first<32>(),
+                               std::span(gateway_wide_seed).first<32>())
+            && std::ranges::all_of(std::span(gateway_wide_after).last<32>(),
+                                   [](std::uint8_t byte) { return byte == 0; })
+            && memory.unregister(), "the expected AVX-512 preservation limitation changed");
+    std::cout << "The current gateway clears the upper 256 bits of ZMM0 when AVX-512 is enabled.\n";
+}
+
+bool standalone_avx_enabled() noexcept
+{
+    const auto enabled = GetEnabledXStateFeatures();
+    const bool avx = IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE) != FALSE
+        && (enabled & XSTATE_MASK_AVX) == XSTATE_MASK_AVX;
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamic{};
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY guard{};
+    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY shadow{};
+    const auto process = GetCurrentProcess();
+    const bool dynamic_known = GetProcessMitigationPolicy(process, ProcessDynamicCodePolicy, &dynamic, sizeof(dynamic));
+    const bool guard_known = GetProcessMitigationPolicy(process, ProcessControlFlowGuardPolicy, &guard, sizeof(guard));
+    const bool shadow_known = GetProcessMitigationPolicy(process, ProcessUserShadowStackPolicy, &shadow, sizeof(shadow));
+    std::cout << "Standalone policy. XState 0x" << std::hex << enabled << std::dec
+              << ", dynamic code prohibited " << (dynamic_known ? int(dynamic.ProhibitDynamicCode) : -1)
+              << ", CFG " << (guard_known ? int(guard.EnableControlFlowGuard) : -1)
+              << ", user shadow stack " << (shadow_known ? int(shadow.EnableUserShadowStack) : -1) << '\n';
+    return avx && dynamic_known && !dynamic.ProhibitDynamicCode;
+}
+
 void verify_bound_gateway()
 {
     constexpr std::uint64_t base = 0x140000000;
@@ -307,8 +406,8 @@ void verify_bound_gateway()
 
 int main()
 try {
-    if (!IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE)) {
-        std::cerr << "The synthetic gateway executable requires OS-enabled AVX.\n";
+    if (!standalone_avx_enabled()) {
+        std::cerr << "The synthetic gateway executable requires OS-enabled AVX and allowed dynamic code.\n";
         return 2;
     }
     for (std::size_t reg = 0; reg < gateway_vectors.size(); ++reg) {
@@ -328,8 +427,10 @@ try {
     verify_generated_gateway(true);
     verify_generated_gateway(false);
     verify_bound_gateway();
+    verify_exception_delivery();
+    verify_wide_vector_limit();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';
-    std::cout << "Static and generated gateways preserved machine state and unwound to their native returns.\n";
+    std::cout << "Static and generated gateways preserved the tested 256-bit vector state and unwound to their native returns.\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

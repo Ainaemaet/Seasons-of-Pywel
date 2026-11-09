@@ -561,3 +561,29 @@ behavior through relocated instructions still need qualification. The PE
 mitigation declarations describe the file on disk. The loaded process's
 mitigations, OS-enabled vector state, instruction visibility and thread
 exclusion require separate evidence before a native redirect is eligible.
+
+## Cooperative exclusion and standalone exception delivery
+
+The counted gate admits an outer execution path before it can reach any
+planned site. The path retains its permit through the gateway, original
+instructions and native return. A publisher receives exclusive access only
+when the count is zero. The site backend retains that permit through failed
+instruction synchronization. Successful restoration under exclusive access
+establishes that no old cooperative path survives. Later entries through
+restored source bytes do not extend that old lifetime.
+
+The standalone fixture exercised nested path permits across threads,
+C++ exception cleanup and a failed synchronization. The Windows
+gateway fixture reached its enclosing SEH handler both from a deliberately
+raised observer exception and from an illegal instruction in synthetic
+replay. This establishes those standalone stack paths. The game's native
+handlers and a cooperative admission point for its callers remain open.
+
+The standalone process reported enabled XState mask 0x8e7, dynamic code
+permitted, CFG enabled and user shadow stack disabled. The fixture
+confirmed a wider-vector preservation gap. With AVX-512 enabled it seeded
+all 512 bits of ZMM0 before the existing gateway. The low 256 bits survived
+and the high 256 bits were cleared. The existing AVX gateway is ineligible
+for live attachment on an unqualified extended-state profile. A replacement
+must preserve the required OS-enabled state and pass the wide-vector replay
+before native publication is considered.
