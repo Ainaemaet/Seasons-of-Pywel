@@ -536,12 +536,14 @@ primary fence through the qualified wrapper.
 The retained upload must signal a value strictly above the last completed
 sample and every previously observed Signal to its own primary fence.
 A completed alias can drain the native queue, but it does not supply the
-upload fence's starting value. Between worker entry and upload Signal,
-the producer counts an intervening request at call entry because the
-native call can already be in flight. This prevents an old value from
-certifying completion of the new copy. The regression fixture reproduces
-the previous false admission, then checks lower, equal and higher
-intervening values.
+upload fence's starting value. The producer pairs each
+primary Signal call with the same timeline, engine queue, thread, stack,
+value and native fence at return. It refuses overlap on that fence and
+raises the completion bound only on a successful HRESULT. The upload's
+own request must advance the bound. A fresh poll above the confirmed
+bound refuses the observation, while a later confirmed same-fence
+Signal can explain a higher sample. The fixture checks a successful
+later signal, an omitted or failed one, and a return from a wrong stack.
 
 This observes drain of work queued through the recorded Signal. Reset
 does not discharge previously submitted commands. The source still
@@ -593,3 +595,25 @@ about CPU Signal. A native method observation must cover the actual
 fence identity and any interface aliases. The handoff creates no
 coverage or exclusive-writer receipt. Only the offline fixture supplies
 those claims for its scripted events.
+
+### Alternate queue and CPU fence writers
+
+On the alternate queue table, slot +0x10 at 0x60bf1c8 resolves
+to 0x33bda40 and queues a timeline and value at wrapper +0x198.
+Slot +8 at 0x60bf1c0 reaches 0x3b8b130. That path consumes the
+buffered timeline's +0x38 handle and its value into the signal
+arrays. It calls the delay-import slot at 0x703e728 with the
+queue from wrapper +0x400 and a submission with a timeline-info
+extension. The delay descriptor at 0x6cc1c28 resolves this entry
+to vulkan-1.dll vkQueueSubmit. The D3D12 capture refuses this
+alternate wrapper. These observations establish its API and
+object layout without proving whether any interop exists.
+
+The D3D12 timeline's native +0x38 interface has two observed
+wrappers. 0x3b74dc0 calls slot +0x40 to get completion.
+0x3b81580 calls slot +0x48 to register an event. The SDK also
+assigns CPU Signal to +0x50 on both ID3D12Fence and ID3D12Fence1.
+Neither observed game wrapper calls that slot. Queue Signal
+uses +0x70 on a different receiver. Full startup observation
+still needs coverage of the actual native fence identity,
+including any aliases and writes outside the checked queue wrapper.

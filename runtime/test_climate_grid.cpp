@@ -1440,8 +1440,11 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             .r8 = upload_regs.payload.source_argument
         });
     };
+    auto later_signal_call = prior_observations[4];
+    auto later_signal_return = prior_observations[5];
+    later_signal_call.r8 = later_signal_return.rbx = poll.native_completed_value;
     const auto feed_registers = [&](ClimateObservationProducer& producer, const ClimateD3D12Event& event,
-                                    std::uint64_t offset = 0) {
+                                    std::uint64_t offset = 0, bool with_later_signal = true) {
         const auto ordinal = ordinal_of(event);
         const auto dispatch = ordinal + offset;
         const auto worker_event = [&](NativeClimateRegisters r) { return send_worker(producer, dispatch, r); };
@@ -1536,7 +1539,13 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         }
         if (ordinal == signal_return.ordinal) {
             return worker_event({.rva = submit.signal.return_rva, .rax = static_cast<std::uint32_t>(submit.signal_result),
-                .rdi = submit.queue.address, .rsp = signal_stack});
+                .rbx = submit.signal_value, .rsi = native_timeline.address, .rdi = submit.queue.address, .rsp = signal_stack});
+        }
+        if (with_later_signal && ordinal == return_regs.ordinal + 1) {
+            return send(producer, dispatch, later_signal_call);
+        }
+        if (with_later_signal && ordinal == return_regs.ordinal + 2) {
+            return send(producer, dispatch, later_signal_return);
         }
         if (ordinal == return_regs.ordinal) {
             return worker_event({.rva = return_regs.payload.return_rva, .rax = 1, .rsp = worker_stack + 8});
@@ -1586,6 +1595,36 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             "register producer did not seal an owned baseline with its assigned generation");
     require(!seal(producer, through) && !producer.unrelated(source_ordinal(through + 1)),
             "closed producer accepted a second seal or later event");
+
+    // The copied timeline retains a value higher than the upload's own Signal.
+    for (const auto later_result : {std::optional<std::uint32_t>{}, std::optional<std::uint32_t>{0x80004005u}}) {
+        ClimateObservationProducer unexplained_advance(name.image_base);
+        require(start_producer(unexplained_advance), "larger fence poll fixture could not start");
+        later_signal_return.rax = later_result.value_or(0);
+        for (const auto& event : shifted) {
+            const bool accepted = feed_registers(unexplained_advance, event, 0, later_result.has_value());
+            if (ordinal_of(event) == fence_return.ordinal) {
+                require(!accepted, "larger fence poll admitted without a successful same-fence Signal");
+                break;
+            }
+            require(accepted, "larger fence poll fixture failed before GetCompletedValue returned");
+        }
+        require(!seal(unexplained_advance, fence_return.ordinal), "unexplained fence completion certified an upload");
+    }
+    later_signal_return.rax = 0;
+
+    ClimateObservationProducer mismatched_later_signal(name.image_base);
+    require(start_producer(mismatched_later_signal), "mismatched later Signal fixture could not start");
+    later_signal_return.rsp += 8;
+    for (const auto& event : shifted) {
+        const bool accepted = feed_registers(mismatched_later_signal, event);
+        if (ordinal_of(event) == return_regs.ordinal + 2) {
+            require(!accepted, "later Signal accepted a return from another stack");
+            break;
+        }
+        require(accepted, "mismatched later Signal fixture failed before its return");
+    }
+    later_signal_return.rsp -= 8;
 
     auto previously_completed = prior_observations;
     previously_completed[4].r8 = previously_completed[5].rbx = previously_completed[7].rax = submit.signal_value;

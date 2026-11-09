@@ -2752,7 +2752,9 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         }
         const ClimateCaptured result{ordinal, NativeClimateFenceResult{poll_, r.rva, r.rsp, r.rax, timeline}};
         if (r.rva == native_fence_return) {
-            return capture_.observe_fence_result(result);
+            const auto queue = std::ranges::find(queues, timeline, &ObservedQueue::timeline);
+            return queue != queues.end() && queue->fence == fence_ && r.rax <= queue->signalled_value
+                && capture_.observe_fence_result(result);
         }
         poll_ = {};
         return capture_.observe_fence_snapshot(result, read, context);
@@ -2966,15 +2968,40 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
             fence_ = r.rdx;
         }
         if (primary) {
-            // An intervening request can already be in flight when the upload signals.
-            queue->signalled_value = std::max(queue->signalled_value, r.r8);
+            if (queue->operation != QueueOperation::idle || r.rsp == 0 || r.r8 > max_fence_value) {
+                return false;
+            }
+            queue->operation = QueueOperation::signal;
+            queue->thread = r.thread;
+            queue->stack = r.rsp;
+            queue->argument = r.r8;
         }
         return forward(NativeClimateSignalCall{worker_, r.rva, r.rsp, r.rdi, r.rsi, r.rcx, r.rdx, r.r9, r.r8},
                        &ClimateD3D12RequestCapture::observe_signal_call);
     }
+    case signal_return_rva: {
+        const auto queue = std::ranges::find(queues, r.rdi, &ObservedQueue::engine);
+        if (queue == queues.end()) {
+            return false;
+        }
+        if (r.rsi != queue->timeline) {
+            return !belongs && append_unrelated();
+        }
+        if (queue->operation != QueueOperation::signal || queue->thread != r.thread || queue->stack != r.rsp
+            || queue->argument != r.rbx
+            || !same_queue_identity(copy, image_base_, queue->engine, queue->native, queue->timeline, queue->fence)) {
+            return false;
+        }
+        queue->operation = QueueOperation::idle;
+        const auto result = static_cast<std::int32_t>(eax);
+        if (result >= 0) {
+            queue->signalled_value = std::max(queue->signalled_value, queue->argument);
+        }
+        return forward(NativeClimateSubmissionReturn{worker_, r.rva, r.rsp, r.rdi, result},
+                       &ClimateD3D12RequestCapture::observe_submission_return);
+    }
     case close_return_rva:
     case execute_return_rva:
-    case signal_return_rva:
         return forward(NativeClimateSubmissionReturn{worker_, r.rva, r.rsp,
                            r.rva == close_return_rva ? r.rbx : r.rdi, static_cast<std::int32_t>(eax)},
                        &ClimateD3D12RequestCapture::observe_submission_return);
