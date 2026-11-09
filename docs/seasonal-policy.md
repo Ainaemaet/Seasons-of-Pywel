@@ -272,15 +272,18 @@ bit 0. The fallback virtual call is a separate route.
 
 The ordinary queue path appends tokens to lane-specific lists.
 The normal owner update at 0x3cec2c0 calls the first drain at
-0x3cec4ce. It consumes the retained lists and can pass a token
-and lane to virtual +0x210 at 0x3cd9d7e. The later bounded pass at
-0x3cda140 uses separate containers at queue +0x140 and +0x190.
+0x3cec4ce. It filters body tokens into two batches at 0x3cd9c10.
+The proxy at 0x6e90190 receives lane 0 at 0x3cd9cb6 and lane 1 at
+0x3cd9ccf through slot +0x80. The slot resolves to removeBodies at
+0x34f25b0. The separate +0x210 dispatch at 0x3cd9d7e removes
+constraints. The later bounded pass at 0x3cda140 uses separate
+containers at queue +0x140 and +0x190.
 
-The offline matchers bind a token in the cleanup arguments to its
-attachment lifetime and the published owner/queue pair. They can
-recognize a dispatch for the same token and lane in the normal update.
-They do not identify the exact queued request when tokens coincide,
-confirm physical retirement, or admit the shutdown and fallback paths.
+The offline matchers bind a cleanup token to its attachment lifetime
+and the published owner/queue pair. The body drain match checks the
+lane-specific call, proxy target and exact indexed token copy.
+Completion, ambiguous duplicate requests and the shutdown and
+fallback routes require separate evidence.
 
 ### World token membership
 
@@ -417,11 +420,15 @@ skips that queue call. The four (1,0) keyed callers inspected use
 the scene bounds helper, while the (0,1) call at 0xb96e9a is wired
 through the phase termination path.
 
-The registration and keyed branch establish a native path from a
-physics token to a navigation reset request. The retirement drain's
-+0x210 dispatch has a separate target. Its delivery of this callback
-for a seasonal token has yet to be witnessed, as has physical
-player contact.
+Registration appends a 0x20-byte entry to the provider at +0x10688.
+The provider's +0x148 slot at 0x3cf1d20 dispatches that list via
+0x3d29450. The registered entry with mode zero follows the direct
+call branch, which forwards the token, event kind and bounds.
+
+The default-world removeBodies route reaches 0x453db40 through
+world +0x18. Its callback phase reads a separate list. A connection
+from that phase to the provider registry and delivery for a seasonal
+token still need evidence. Physical player contact is also open.
 
 ### Navigation shape contribution
 

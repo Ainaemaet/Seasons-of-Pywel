@@ -356,11 +356,16 @@ std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_requ
 struct NativeWaterDrainDispatchCopy {
     std::uint32_t drain_caller_return_rva;
     std::uint32_t dispatch_call_rva;
-    std::uint64_t token_argument;
+    std::uint64_t receiver;
+    std::uint64_t target;
+    std::uint64_t token_list;
+    std::uint32_t token_count;
+    std::uint32_t token_index;
     std::uint32_t lane;
+    CopiedNativeBytes token_entry;
 };
 
-// Identify the same token at a dispatch from the normal owner update.
+// Identify one copied token in the normal update's body-removal batch.
 // Dispatch does not establish completion or prove which request supplied it.
 bool matches_native_water_drain_dispatch(
     const ObservedWaterRetirementRequest& request, const NativeWaterDrainDispatchCopy& dispatch,

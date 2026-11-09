@@ -15,7 +15,9 @@ constexpr std::uint32_t summer_count_increment = 0x3a316f4;
 constexpr std::uint32_t cold_cleanup_queue_call = 0x10912944;
 constexpr std::uint32_t summer_cleanup_queue_call = 0x109992b9;
 constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
-constexpr std::uint32_t drain_token_dispatch = 0x3cd9d7e;
+constexpr std::array<std::uint32_t, 2> drain_body_dispatch{0x3cd9cb6, 0x3cd9ccf};
+constexpr std::uint64_t drain_physics_proxy = 0x6e90190;
+constexpr std::uint64_t drain_remove_bodies_target = 0x34f25b0;
 constexpr std::uint32_t factory_world_return = 0x3505a80;
 constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
@@ -714,12 +716,23 @@ bool matches_native_water_drain_dispatch(
     const ObservedWaterRetirementRequest& request, const NativeWaterDrainDispatchCopy& dispatch,
     const NativePhysicsQueueCopy& queue) noexcept
 {
-    return dispatch.drain_caller_return_rva == owner_update_drain_return
-        && dispatch.dispatch_call_rva == drain_token_dispatch
-        && dispatch.token_argument == request.token.token && dispatch.lane == request.lane
-        && queue.owner.address == request.owner && queue.queue_argument == request.queue
-        && queue.generation == request.queue_generation
-        && matches_physics_queue(request.token.attachment.image_base, queue);
+    const auto image = request.token.attachment.image_base;
+    if (dispatch.drain_caller_return_rva != owner_update_drain_return
+        || dispatch.lane != request.lane || dispatch.lane >= drain_body_dispatch.size()
+        || dispatch.dispatch_call_rva != drain_body_dispatch[dispatch.lane]
+        || queue.owner.address != request.owner || queue.queue_argument != request.queue
+        || queue.generation != request.queue_generation || !matches_physics_queue(image, queue)
+        || dispatch.receiver != image + drain_physics_proxy
+        || dispatch.target != image + drain_remove_bodies_target
+        || dispatch.token_list == 0 || dispatch.token_index >= dispatch.token_count
+        || !present(dispatch.token_entry, sizeof(std::uint64_t))) {
+        return false;
+    }
+
+    const auto offset = static_cast<std::uint64_t>(dispatch.token_index) * sizeof(std::uint64_t);
+    return dispatch.token_list <= max_address - offset - (sizeof(std::uint64_t) - 1)
+        && dispatch.token_entry.address == dispatch.token_list + offset
+        && value_at<std::uint64_t>(dispatch.token_entry.bytes, 0) == request.token.token;
 }
 
 bool matches_streamed_water_scene_removal(

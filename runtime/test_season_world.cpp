@@ -752,8 +752,19 @@ struct WaterSourceFixture {
         };
         const auto pending = match_native_water_retirement_request(cold, cleanup, receiver);
         require(pending.has_value(), "Cold retirement request was refused");
-        const NativeWaterDrainDispatchCopy dispatch{0x3cec4d3, 0x3cd9d7e, cold.token, 1};
-        require(matches_native_water_drain_dispatch(*pending, dispatch, receiver), "normal owner drain was refused");
+        constexpr std::uint64_t batch = 0x260000;
+        std::array<std::uint8_t, 8> body_entry{};
+        put(body_entry, 0, cold.token);
+        const NativeWaterDrainDispatchCopy dispatch{
+            0x3cec4d3, 0x3cd9ccf, image_base + 0x6e90190, image_base + 0x34f25b0,
+            batch, 3, 2, 1, {batch + 16, body_entry}
+        };
+        require(matches_native_water_drain_dispatch(*pending, dispatch, receiver), "normal body batch was refused");
+        auto lane_zero = dispatch;
+        auto lane_zero_request = *pending;
+        lane_zero.lane = lane_zero_request.lane = 0;
+        lane_zero.dispatch_call_rva = 0x3cd9cb6;
+        require(matches_native_water_drain_dispatch(lane_zero_request, lane_zero, receiver), "lane zero was refused");
 
         auto wrong_request = cleanup;
         wrong_request.cleanup_call_rva = 0x10912959;
@@ -783,8 +794,24 @@ struct WaterSourceFixture {
         wrong_dispatch.lane = 0;
         require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "wrong lane admitted");
         wrong_dispatch = dispatch;
-        wrong_dispatch.token_argument++;
-        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "other token admitted");
+        wrong_dispatch.dispatch_call_rva = 0x3cd9d7e;
+        wrong_dispatch.target = image_base + 0x34ff5b0;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "constraint removal admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.receiver = owner;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "physics provider admitted as proxy");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.target++;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "other proxy target admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.token_count = 2;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "entry outside batch admitted");
+        wrong_dispatch = dispatch;
+        wrong_dispatch.token_entry.address -= 8;
+        require(!matches_native_water_drain_dispatch(*pending, wrong_dispatch, receiver), "other batch slot admitted");
+        put(body_entry, 0, cold.token + 1);
+        require(!matches_native_water_drain_dispatch(*pending, dispatch, receiver), "other token admitted");
+        put(body_entry, 0, cold.token);
 
         put(argument, 0, summer.token);
         const NativeWaterRetirementRequestCopy summer_cleanup{
