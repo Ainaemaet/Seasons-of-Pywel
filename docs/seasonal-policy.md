@@ -339,6 +339,30 @@ separate swimability anchor. The records' relationship to Cold and
 Summer tokens, player movement and native lifetime synchronization
 still need qualification.
 
+### Actor water queries and physical contact
+
+The current CheckHeadInWater evaluator at 0x24ca850 reads a selected
+actor position and calls 0x209f5c0. The helper forwards to 0x20b41d0,
+which calls the navigation sampler at 0x217ca50 for its default and
+candidate voxel levels. When the sample returns class 4, the actor
+evaluator compares the returned surface Y with the head position.
+This qualifies the navigation height route. The marker
+ApplyUnderWaterPhysics in the graphics instance path selects a
+shader permutation from a shared byte.
+
+The older movement-query notes provided candidate locations for
+the generic physics path. Current executable bytes confirm that
+0x3cfc5e0 calls 0x3cf8fc0 and converts its last 0xa0-byte hit through
+0x3cfa980. The normal dispatcher at 0x3512f50 selects a world by
+the TLS lane and calls through world +0x20. Its current default
+target at 0x45b4ec0 reads +0xb70 and +0xbc0 relative to that subobject.
+The fields are +0xb90 and +0xbe0 relative to the whole world.
+
+The current player-owned caller and the consumer of its final
+contact state still need qualification. An earlier game build's
+movement caller and the navigation head test each provide separate
+evidence.
+
 ### Navigation tile selection
 
 The position query at 0x20b3a80 visits copied candidate records with
