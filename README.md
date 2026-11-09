@@ -87,14 +87,18 @@ the exact native control and one seasonal DDS for the chosen rectangle.
 Supply the confirmed day for a calendar profile. A fixed-season profile
 resolves without a day.
 
+```powershell
+python -B pywel_climate.py 'H:/SteamLibrary/steamapps/common/Crimson Desert' './Nas River comparison.zip' --startup-comparison --world-xz -10141 -4437 --calendar-profile './profile' --calendar-tool './pywel-calendar.exe' --game-day 61
+```
 
-
-Extract  and  from the comparison. Each is a
+Extract `control.zip` and `seasonal.zip` from the comparison. Each is a
 separate single-DDS DMM import. Keep the outer bundle for verification.
 When the selected phase is mounted, pass that bundle and its phase to the
 read-only check.
 
-
+```powershell
+python -B check_dmm_probe.py 'H:/SteamLibrary/steamapps/common/Crimson Desert' './Nas River comparison.zip' --comparison-phase seasonal
+```
 
 The check recomputes the candidate against the admitted native texture
 and requires both nested packages to match the recorded rectangle, shift,
