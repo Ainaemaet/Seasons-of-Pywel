@@ -416,6 +416,45 @@ struct NativeClimateInitialData {
     std::uint64_t generation, upload_id;
 };
 
+struct NativeClimateStagingReserve {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva, caller_return_rva;
+    // RBP, RBX, EDI and R12D at the reservation output store.
+    std::uint64_t stack_frame, buffer_owner;
+    std::uint32_t first_byte, byte_count;
+};
+
+struct NativeClimateStagingAdvance {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RCX, RBX and EAX at the cursor store.
+    std::uint64_t cursor_owner, buffer_owner;
+    std::uint32_t next_byte;
+};
+
+struct NativeClimateStagingAllocationReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    std::uint8_t result;
+    // R15 and RBP at the allocator return.
+    std::uint64_t command_context, stack_frame;
+};
+
+struct NativeClimateStagingMapReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RAX, RBX and RSI at the validator's Map return.
+    std::uint64_t mapped_base, descriptor, slot;
+};
+
+struct NativeClimateStagingValidationReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    std::uint8_t result;
+    // RDI and RSP at the validator return.
+    std::uint64_t command_context, stack_pointer;
+};
+
 struct NativeClimateWorkerReturn {
     ClimateWorkerFrame frame;
     std::uint32_t return_rva;
@@ -437,6 +476,15 @@ public:
                void* context) noexcept;
     bool observe_upload(const ClimateCaptured<NativeClimateInitialData>& observation,
                         NativeRangeReader read, void* context);
+    bool observe_staging_reserve(const ClimateCaptured<NativeClimateStagingReserve>& observation,
+                                 NativeRangeReader read, void* context);
+    bool observe_staging_advance(const ClimateCaptured<NativeClimateStagingAdvance>& observation,
+                                 NativeRangeReader read, void* context);
+    bool observe_staging_allocation(const ClimateCaptured<NativeClimateStagingAllocationReturn>& observation,
+                                    NativeRangeReader read, void* context);
+    bool observe_staging_map(const ClimateCaptured<NativeClimateStagingMapReturn>& observation);
+    bool observe_staging_validation(const ClimateCaptured<NativeClimateStagingValidationReturn>& observation,
+                                    NativeRangeReader read, void* context);
     bool observe_worker_return(const ClimateCaptured<NativeClimateWorkerReturn>& observation,
                                NativeRangeReader read, void* context);
     bool observe_name(const ClimateCaptured<NativeClimateNameStore>& observation,
@@ -449,8 +497,10 @@ public:
 
 private:
     enum class Phase { idle, requested, capturing, returned, named, closed };
+    enum class StagingPhase { pending, reserved, advanced, allocated, mapped, validated, recorded };
 
     bool refuse() noexcept;
+    bool expects_staging(StagingPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
 
     ClimateD3D12Capture capture_;
     Phase phase_ = Phase::idle;
@@ -458,6 +508,16 @@ private:
     std::uint64_t requested_at_ = 0;
     std::uint64_t image_base_ = 0;
     ClimateTextureLifetime texture_{};
+
+    StagingPhase staging_phase_ = StagingPhase::pending;
+    ClimateStagingReserve reserve_{};
+    std::uint64_t staging_context_ = 0;
+    std::uint64_t staging_pool_ = 0;
+    std::uint64_t staging_descriptor_ = 0;
+    std::uint64_t staging_pointer_ = 0;
+    std::uint64_t staging_slot_ = 0;
+    std::uint64_t staging_mapped_base_ = 0;
+    std::uint32_t staging_slot_index_ = 0;
 };
 
 // Generate both representations from the same admitted baseline. The caller

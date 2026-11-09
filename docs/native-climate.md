@@ -287,3 +287,22 @@ overlapping worker entries. It provides readable copies for each admitted
 phase and classifies unrelated observations before passing them to the
 replay. The offline fixture uses register values and copied memory ranges.
 Native capture callbacks and coverage are pending.
+
+### Staging register observations
+
+The capture derives the reservation and cursor records at `0x2f02769`
+and `0x2f027ac`. It reads the saved cursor and verifies the typed upload
+buffer, native resource and available range. The cursor's retained buffer
+and the observed next offset must match the reservation.
+
+The allocator's positive return at `0x3c07910` links the command context,
+pool and descriptor. The validator's Map return at `0x3ba47b9` must match
+the same descriptor and slot and reproduce the reserved pointer. The
+positive return at `0x3ba4856` must return that slot and leave the descriptor
+consumed. The adapter then copies the bounded pool, buffer and layout
+records for the existing replay checks. Before copy recording, an observed
+overlap, buffer retirement or selected pool disposal ends the candidate
+before further reads. Replay also checks for reuse after recording.
+
+The CPU fixture uses register values and local byte ranges for these five
+observations. The runtime subscription and coverage remain pending.

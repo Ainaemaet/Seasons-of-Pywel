@@ -105,7 +105,9 @@ void check_day_high()
 
 void check_request_bridge(std::span<const std::uint8_t> baseline,
                           std::span<const pywel::ClimateD3D12Event> events,
-                          const pywel::NativeClimateTextureCopy& name)
+                          const pywel::NativeClimateTextureCopy& name,
+                          const pywel::NativeClimateD3D12StagingAllocation& staging,
+                          pywel::CopiedNativeBytes command_context)
 {
     using namespace pywel;
     using Request = ClimateCaptured<NativeClimateLoadRequest>;
@@ -118,22 +120,48 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     std::array<std::uint8_t, 0x10> descriptor{};
     std::memcpy(descriptor.data(), &name.path_string.address, sizeof(name.path_string.address));
     const Request request{1, {name.image_base, frame, 0x3a4fa27, descriptor_address, name.owner.address}};
-    enum Range { request_range, string_range, text_range, owner_range, file_range, graphics_range, reference_bytes, source_range };
+    enum Range {
+        request_range, string_range, text_range, owner_range, file_range, graphics_range, reference_bytes, source_range,
+        reserve_frame_range, cursor_range, context_range, descriptor_range, pool_range, slot_range, buffer_owner_range,
+        buffer_range, footprint_range, layout_range, validation_stack_range, range_count
+    };
     struct RequestMemory {
-        std::array<CopiedNativeBytes, 8> ranges;
+        std::array<CopiedNativeBytes, range_count> ranges;
         std::size_t reads = 0;
     };
-    RequestMemory memory{{CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text,
-                          name.owner, name.file_texture, name.graphics_texture, name.named_reference, {}}};
+    constexpr std::uint64_t reserve_frame = 0x280000;
+    constexpr std::uint64_t validation_stack = 0x290000;
+    std::array<std::uint8_t, 0x50> reserve_frame_bytes{};
+    std::array<std::uint8_t, 0x18> cursor_bytes{};
+    std::array<std::uint8_t, 0x88> validation_stack_bytes{};
+    std::memcpy(reserve_frame_bytes.data() + 0x48, &staging.reserve.cursor_owner, sizeof(std::uint64_t));
+    std::memcpy(cursor_bytes.data() + 0x10, &staging.reserve.buffer_owner, sizeof(std::uint64_t));
+    std::memcpy(validation_stack_bytes.data() + 0x80, &staging.validated.selected_slot.address, sizeof(std::uint64_t));
+    Bytes cleared(staging.allocated.descriptor.bytes.begin(), staging.allocated.descriptor.bytes.end());
+    std::ranges::fill(std::span(cleared).first(8), std::uint8_t{0});
+    std::ranges::fill(std::span(cleared).subspan(0x18, 8), std::uint8_t{0});
+
+    RequestMemory memory{{
+        CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text,
+        name.owner, name.file_texture, name.graphics_texture, name.named_reference, {},
+        {reserve_frame, reserve_frame_bytes}, {staging.reserve.cursor_owner, cursor_bytes}, command_context,
+        staging.allocated.descriptor, staging.validated.pool, staging.validated.selected_slot,
+        staging.validated.buffer_owner, staging.validated.buffer, staging.validated.footprint_group,
+        staging.validated.layout, {validation_stack, validation_stack_bytes}
+    }};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
         auto& fixture = *static_cast<RequestMemory*>(context);
         ++fixture.reads;
-        const auto range = std::ranges::find(fixture.ranges, address, &CopiedNativeBytes::address);
+        const auto range = std::ranges::find_if(fixture.ranges, [=](const auto& candidate) {
+            return candidate.address != 0 && address >= candidate.address
+                && address - candidate.address < candidate.bytes.size();
+        });
         if (range == fixture.ranges.end()) {
             return std::size_t{0};
         }
-        const auto count = std::min(range->bytes.size(), destination.size());
-        std::copy_n(range->bytes.begin(), count, destination.begin());
+        const auto available = range->bytes.subspan(static_cast<std::size_t>(address - range->address));
+        const auto count = std::min(available.size(), destination.size());
+        std::copy_n(available.begin(), count, destination.begin());
         return count;
     };
     const auto open = [&](ClimateD3D12RequestCapture& bridge, const Request& entry) {
@@ -180,9 +208,52 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     const auto before_result = std::span(shifted.begin() + 1, worker_return);
     const auto before_name = std::span(worker_return + 1, named_event);
     const auto after_name = std::span(named_event + 1, shifted.end());
-    const auto feed = [](ClimateD3D12RequestCapture& bridge, std::span<const ClimateD3D12Event> tail) {
+    const ClimateCaptured reserve_regs{staging.reserve_ordinal + 1, NativeClimateStagingReserve{
+        frame, staging.reserve.instruction_rva, staging.reserve.caller_return_rva, reserve_frame,
+        staging.reserve.buffer_owner, staging.reserve.first_byte, staging.reserve.byte_count
+    }};
+    const ClimateCaptured advance_regs{staging.advance_ordinal + 1, NativeClimateStagingAdvance{
+        frame, staging.advance.instruction_rva, staging.advance.cursor_owner,
+        staging.advance.buffer_owner, staging.advance.next_byte
+    }};
+    const ClimateCaptured allocation_regs{staging.allocation_ordinal + 1, NativeClimateStagingAllocationReturn{
+        frame, staging.allocated.return_rva, 1, command_context.address, staging.allocated.descriptor.address + 0x70
+    }};
+    const ClimateCaptured map_regs{staging.validation_ordinal, NativeClimateStagingMapReturn{
+        frame, staging.validated.map_return_rva, staging.validated.mapped_base,
+        staging.validated.descriptor, staging.validated.selected_slot.address
+    }};
+    const ClimateCaptured validation_regs{staging.validation_ordinal + 1, NativeClimateStagingValidationReturn{
+        frame, staging.validated.return_rva, 1, command_context.address, validation_stack
+    }};
+    const auto ordinal_of = [](const ClimateD3D12Event& event) {
+        return std::visit([](const auto& captured) { return captured.ordinal; }, event);
+    };
+    const auto feed_one = [&](ClimateD3D12RequestCapture& bridge, const ClimateD3D12Event& event) {
+        const auto ordinal = ordinal_of(event);
+        if (ordinal == reserve_regs.ordinal) {
+            return bridge.observe_staging_reserve(reserve_regs, read, &memory);
+        }
+        if (ordinal == advance_regs.ordinal) {
+            return bridge.observe_staging_advance(advance_regs, read, &memory);
+        }
+        if (ordinal == allocation_regs.ordinal) {
+            return bridge.observe_staging_allocation(allocation_regs, read, &memory);
+        }
+        if (ordinal == map_regs.ordinal) {
+            return bridge.observe_staging_map(map_regs);
+        }
+        if (ordinal == validation_regs.ordinal) {
+            memory.ranges[descriptor_range].bytes = cleared;
+            const bool accepted = bridge.observe_staging_validation(validation_regs, read, &memory);
+            memory.ranges[descriptor_range] = staging.allocated.descriptor;
+            return accepted;
+        }
+        return bridge.append(event);
+    };
+    const auto feed = [&](ClimateD3D12RequestCapture& bridge, std::span<const ClimateD3D12Event> tail) {
         for (const auto& event : tail) {
-            require(bridge.append(event), "candidate observation refused");
+            require(feed_one(bridge, event), "candidate observation refused");
         }
     };
 
@@ -255,6 +326,107 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     ClimateD3D12RequestCapture no_upload;
     require(open(no_upload, request) && !no_upload.observe_worker_return(return_regs, read, &memory)
             && !no_upload.finish(baseline, through, true), "worker success without initial data admitted");
+
+    const auto reach_staging = [&](ClimateD3D12RequestCapture& candidate, std::uint64_t stop) {
+        require(open(candidate, request) && candidate.observe_upload(upload_regs, read, &memory),
+                "staging fixture did not start");
+        for (const auto& event : before_result) {
+            if (ordinal_of(event) >= stop) {
+                break;
+            }
+            require(feed_one(candidate, event), "staging fixture refused an earlier observation");
+        }
+        memory.reads = 0;
+    };
+
+    ClimateD3D12RequestCapture foreign_reserve;
+    reach_staging(foreign_reserve, reserve_regs.ordinal);
+    auto wrong_reserve = reserve_regs;
+    wrong_reserve.payload.caller_return_rva = 0x3ba4527;
+    require(!foreign_reserve.observe_staging_reserve(wrong_reserve, read, &memory) && memory.reads == 0,
+            "alternate reserve route read or admitted a buffer");
+
+    ClimateD3D12RequestCapture short_buffer;
+    reach_staging(short_buffer, reserve_regs.ordinal);
+    memory.ranges[buffer_range].bytes = staging.validated.buffer.bytes.first(0xd8);
+    require(!short_buffer.observe_staging_reserve(reserve_regs, read, &memory), "short staging buffer admitted");
+    memory.ranges[buffer_range] = staging.validated.buffer;
+
+    ClimateD3D12RequestCapture bad_cursor;
+    reach_staging(bad_cursor, advance_regs.ordinal);
+    auto wrong_advance = advance_regs;
+    ++wrong_advance.payload.next_byte;
+    require(!bad_cursor.observe_staging_advance(wrong_advance, read, &memory) && memory.reads == 0,
+            "incorrect cursor advance read or admitted");
+
+    ClimateD3D12RequestCapture failed_allocator;
+    reach_staging(failed_allocator, allocation_regs.ordinal);
+    auto bad_result = allocation_regs;
+    bad_result.payload.result = 0;
+    require(!failed_allocator.observe_staging_allocation(bad_result, read, &memory) && memory.reads == 0,
+            "failed allocator read or admitted a descriptor");
+
+    ClimateD3D12RequestCapture unrelated_pool;
+    reach_staging(unrelated_pool, allocation_regs.ordinal);
+    Bytes alternate_pool(staging.validated.pool.bytes.begin(), staging.validated.pool.bytes.end());
+    alternate_pool[0] ^= std::uint8_t{1};
+    memory.ranges[pool_range].bytes = alternate_pool;
+    require(!unrelated_pool.observe_staging_allocation(allocation_regs, read, &memory) && memory.reads == 2,
+            "foreign pool reached descriptor reading");
+    memory.ranges[pool_range] = staging.validated.pool;
+
+    ClimateD3D12RequestCapture wrong_map;
+    reach_staging(wrong_map, map_regs.ordinal);
+    auto foreign_map = map_regs;
+    ++foreign_map.payload.slot;
+    require(!wrong_map.observe_staging_map(foreign_map), "unrelated Map slot admitted");
+
+    ClimateD3D12RequestCapture unconsumed_descriptor;
+    reach_staging(unconsumed_descriptor, validation_regs.ordinal);
+    require(!unconsumed_descriptor.observe_staging_validation(validation_regs, read, &memory) && memory.reads == 2,
+            "unconsumed descriptor was followed to the pool");
+
+    ClimateD3D12RequestCapture wrong_slot_output;
+    reach_staging(wrong_slot_output, validation_regs.ordinal);
+    validation_stack_bytes[0x80] ^= std::uint8_t{1};
+    require(!wrong_slot_output.observe_staging_validation(validation_regs, read, &memory) && memory.reads == 1,
+            "foreign output slot was followed to the pool");
+    validation_stack_bytes[0x80] ^= std::uint8_t{1};
+
+    ClimateD3D12RequestCapture incomplete_layout;
+    reach_staging(incomplete_layout, validation_regs.ordinal);
+    memory.ranges[descriptor_range].bytes = cleared;
+    memory.ranges[layout_range].bytes = staging.validated.layout.bytes.first(0x20);
+    require(!incomplete_layout.observe_staging_validation(validation_regs, read, &memory),
+            "truncated footprint row admitted");
+    memory.ranges[layout_range] = staging.validated.layout;
+    memory.ranges[descriptor_range] = staging.allocated.descriptor;
+
+    ClimateD3D12RequestCapture stage_bypass;
+    reach_staging(stage_bypass, reserve_regs.ordinal);
+    require(!stage_bypass.append(ClimateCaptured{reserve_regs.ordinal, staging.reserve}),
+            "prebuilt reservation bypassed the scoped reader");
+
+    ClimateD3D12RequestCapture overlap;
+    reach_staging(overlap, reserve_regs.ordinal);
+    require(overlap.observe_staging_reserve(reserve_regs, read, &memory), "overlap fixture refused reservation");
+    const ClimateCaptureInvalidation overlapping_range{
+        reserve_regs.ordinal + 1, ClimateCaptureChange::staging_range_changed,
+        staging.reserve.resource, staging.reserve.first_byte, 1
+    };
+    require(!overlap.append(ClimateCaptured{overlapping_range.ordinal, overlapping_range}),
+            "overlapping reuse survived to the next staging read");
+    memory.reads = 0;
+    require(!overlap.observe_staging_advance(advance_regs, read, &memory) && memory.reads == 0
+            && !overlap.finish(baseline, through, true), "overlapping reuse left an active staging candidate");
+
+    ClimateD3D12RequestCapture disposed_layout;
+    reach_staging(disposed_layout, map_regs.ordinal);
+    const ClimateCaptureInvalidation disposition{
+        map_regs.ordinal, ClimateCaptureChange::staging_pool_layout_disposed, staging.allocated.pool
+    };
+    require(!disposed_layout.append(ClimateCaptured{disposition.ordinal, disposition})
+            && !disposed_layout.observe_staging_map(map_regs), "disposed pool layout left an active staging candidate");
 
     const auto start = [&](ClimateD3D12RequestCapture& candidate) {
         require(open(candidate, request) && candidate.observe_upload(upload_regs, read, &memory),
@@ -655,7 +827,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     require(collected && collected->texture() == *named && decoded
             && std::ranges::equal(collected->cpu_words(), *decoded),
             "contiguous capture with post-record layout disposal and post-fence retirement refused");
-    check_request_bridge(baseline, events, copy);
+    check_request_bridge(baseline, events, copy, replay.staging, linked.context);
     require(!collect(false), "producer-reported loss accepted");
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
                                                      replay.captured_through, true), "truncated window accepted");
@@ -1104,7 +1276,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, "
+                 "24 request and register bridge refusal cases, 12 staging observation refusal cases, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
