@@ -317,10 +317,52 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
         ClimateCaptureInvalidation{54, ClimateCaptureChange::staging_range_changed, staging_resource, staging_first_byte, 512},
         ClimateCaptureInvalidation{55, ClimateCaptureChange::texture_retired, 0x1f1000}
     };
+    std::array<std::uint8_t, 0x20> staging_descriptor{}, staging_slot{};
+    std::array<std::uint8_t, 0x40> staging_pool{}, staging_owner{};
+    std::array<std::uint8_t, 0xe0> staging_buffer{};
+    std::array<std::uint8_t, 0x10> footprint_group{};
+    std::array<std::uint8_t, 0x28> staging_layout{};
+    constexpr std::uint64_t pool_address = 0x1d0000;
+    constexpr std::uint64_t slots_address = 0x200000;
+    constexpr std::uint64_t buffer_owner_address = 0x210000;
+    constexpr std::uint64_t buffer_address = 0x220000;
+    constexpr std::uint64_t footprints_address = 0x230000;
+    constexpr std::uint64_t layout_address = 0x240000;
+    constexpr std::uint64_t descriptor_address = 0x250000;
+    constexpr std::uint64_t mapped_base = 0x300000;
+    constexpr auto staging_pointer = mapped_base + staging_first_byte;
+    put(staging_descriptor, 0, staging_pointer);
+    put(staging_descriptor, 8, 1);
+    put(staging_descriptor, 0x18, buffer_owner_address);
+    put(staging_pool, 0, image_base + 0x60be960);
+    put(staging_pool, 0x10, context_address);
+    put(staging_pool, 0x18, slots_address);
+    put(staging_pool, 0x20, 2);
+    put(staging_pool, 0x30, footprints_address);
+    put(staging_pool, 0x38, 3);
+    put(staging_slot, 0, named->owner);
+    put(staging_slot, 8, buffer_owner_address);
+    put(staging_slot, 0x10, staging.size());
+    put(staging_slot, 0x14, staging_first_byte);
+    staging_slot[0x1c] = 2;
+    put(staging_owner, 0x30, buffer_address);
+    put(staging_buffer, 0, image_base + 0x6131aa8);
+    put(staging_buffer, 0xb4, 2 * 1024 * 1024);
+    put(staging_buffer, 0xc8, mapped_base);
+    put(staging_buffer, 0xd8, staging_resource);
+    put(footprint_group, 0, layout_address);
+    put(footprint_group, 8, 1);
+    put(staging_layout, 8, upload_offset);
+    std::ranges::copy(std::span(source_location).subspan(0x18, 0x14), staging_layout.begin() + 0x10);
     const pywel::NativeClimateD3D12Replay replay{
         1, 15, 44, 47, 56, load, copy, upload, linked, submit, poll,
+        {3, 7, 0x3c07910, 0x3ba4856, 0x3ba47b9, true, true, descriptor_address, staging_pointer, mapped_base,
+         {descriptor_address, staging_descriptor}, {pool_address, staging_pool},
+         {slots_address + 0x20, staging_slot}, {buffer_owner_address, staging_owner},
+         {buffer_address, staging_buffer}, {footprints_address + 0x20, footprint_group},
+         {layout_address, staging_layout}},
         {submit.record.ordinal, {0x1f2000, destination_location}, {0x1f3000, source_location}, 0, 0, 0, 0,
-         staging_resource, staging_first_byte, staging}, changes
+         staging_resource, staging_first_byte, staging_pointer, staging}, changes
     };
     const auto decoded = pywel::decode_climate_grid(baseline);
     using pywel::OriginalClimateMap;
@@ -330,6 +372,34 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
             "qualified direct copy did not admit the original climate map");
 
     auto wrong_replay = replay;
+    wrong_replay.staging.selected_slot.address += 0x20;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unselected staging slot admitted");
+    wrong_replay = replay;
+    wrong_replay.staging.validation_succeeded = false;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "failed staging validation admitted");
+    wrong_replay = replay;
+    wrong_replay.copy.staging_capture_address++;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "staging bytes from an unrelated pointer admitted");
+    wrong_replay = replay;
+    wrong_replay.staging.validation_ordinal = submit.record.ordinal;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "staging validation after record admitted");
+    wrong_replay = replay;
+    wrong_replay.staging.footprint_group.address -= 0x10;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unselected native layout admitted");
+    put(staging_layout, 8, upload_offset + 512);
+    require(!OriginalClimateMap::replay_d3d12(baseline, replay), "source offset different from allocator layout admitted");
+    put(staging_layout, 8, upload_offset);
+    put(staging_buffer, 0xb4, staging.size());
+    require(!OriginalClimateMap::replay_d3d12(baseline, replay), "allocation extending past buffer admitted");
+    put(staging_buffer, 0xb4, 2 * 1024 * 1024);
+    const std::array overwritten_before_record{
+        ClimateCaptureInvalidation{6, ClimateCaptureChange::staging_range_changed,
+                                   staging_resource, staging_first_byte, 512}
+    };
+    wrong_replay = replay;
+    wrong_replay.invalidations = overwritten_before_record;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "overlapping reservation after allocation admitted");
+    wrong_replay = replay;
     const std::array reset_before_execute{
         ClimateCaptureInvalidation{25, ClimateCaptureChange::command_list_reset, command_list_address}
     };
@@ -579,7 +649,7 @@ try {
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
-                 "9 fence-poll refusals, 11 direct submission refusals, 17 replay refusals, "
+                 "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

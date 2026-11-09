@@ -201,6 +201,17 @@ struct OwnedClimateUpload {
     ClimateUploadObservation observation;
 };
 
+struct NativeClimateD3D12StagingAllocation {
+    std::uint64_t allocation_ordinal, validation_ordinal;
+    std::uint32_t allocation_return_rva, validation_return_rva, map_return_rva;
+    bool allocation_succeeded, validation_succeeded;
+    std::uint64_t validated_descriptor, validated_pointer, mapped_base;
+    // Descriptor at allocation return. The validator clears its first word.
+    CopiedNativeBytes descriptor;
+    // Pool and related snapshots from validation, before they can be recycled.
+    CopiedNativeBytes pool, selected_slot, buffer_owner, buffer, footprint_group, layout;
+};
+
 struct NativeClimateD3D12CopyBytes {
     // CopyTextureRegion arguments and staging bytes captured at record time.
     std::uint64_t record_ordinal;
@@ -210,6 +221,7 @@ struct NativeClimateD3D12CopyBytes {
     std::uint64_t source_box;
     std::uint64_t staging_resource;
     std::uint64_t staging_first_byte;
+    std::uint64_t staging_capture_address;
     std::span<const std::uint8_t> staging_bytes;
 };
 
@@ -237,6 +249,7 @@ struct NativeClimateD3D12Replay {
     NativeClimateD3D12TimelineCopy retained;
     NativeClimateD3D12DirectSubmission submission;
     NativeClimateD3D12FencePoll poll;
+    NativeClimateD3D12StagingAllocation staging;
     NativeClimateD3D12CopyBytes copy;
     std::span<const ClimateCaptureInvalidation> invalidations;
 };

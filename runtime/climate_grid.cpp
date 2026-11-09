@@ -130,6 +130,75 @@ std::optional<ClimateUploadObservation> climate_upload_from_copy(
     };
 }
 
+bool matches_staging_allocation(const NativeClimateD3D12Replay& replay)
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint64_t pool_table = 0x60be960;
+    constexpr std::uint64_t buffer_table = 0x6131aa8;
+    constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
+    const auto& capture = replay.staging;
+    const auto& copy = replay.copy;
+    const auto& context = replay.retained.context;
+
+    if (capture.allocation_return_rva != 0x3c07910 || capture.validation_return_rva != 0x3ba4856
+        || capture.map_return_rva != 0x3ba47b9 || !capture.allocation_succeeded || !capture.validation_succeeded
+        || replay.began >= capture.allocation_ordinal || capture.allocation_ordinal >= capture.validation_ordinal
+        || capture.validation_ordinal >= copy.record_ordinal || capture.mapped_base == 0
+        || !present(capture.descriptor, 0x20) || capture.validated_descriptor != capture.descriptor.address
+        || !present(context, 0x540) || !present(capture.pool, 0x3c)
+        || !present(capture.selected_slot, 0x20) || !present(capture.buffer_owner, 0x38)
+        || !present(capture.buffer, 0xe0) || !present(capture.footprint_group, 0x10)
+        || !present(capture.layout, 0x28) || replay.upload.image_base > max_address - buffer_table) {
+        return false;
+    }
+
+    const auto descriptor = capture.descriptor.bytes;
+    const auto pool = capture.pool.bytes;
+    const auto slot = capture.selected_slot.bytes;
+    const auto buffer = capture.buffer.bytes;
+    const auto footprint = capture.footprint_group.bytes;
+    const auto layout = capture.layout.bytes;
+    const auto slot_index = value_at<std::uint32_t>(descriptor, 8);
+    const auto slots = value_at<std::uint64_t>(pool, 0x18);
+    const auto slot_offset = std::uint64_t{slot_index} * 0x20;
+    const auto footprint_index = value_at<std::uint32_t>(slot, 0x1c);
+    const auto footprints = value_at<std::uint64_t>(pool, 0x30);
+    const auto footprint_offset = std::uint64_t{footprint_index} * 0x10;
+    if (value_at<std::uint64_t>(context.bytes, 0x538) != capture.pool.address
+        || value_at<std::uint64_t>(pool, 0) != replay.upload.image_base + pool_table
+        || value_at<std::uint64_t>(pool, 0x10) != context.address
+        || slots == 0 || slots > max_address - slot_offset - 0x1f
+        || slot_index >= value_at<std::uint32_t>(pool, 0x20) || capture.selected_slot.address != slots + slot_offset
+        || value_at<std::uint64_t>(slot, 0) != replay.load.lifetime.owner || slot[0x18] != 0
+        || value_at<std::uint64_t>(slot, 8) != capture.buffer_owner.address
+        || value_at<std::uint64_t>(descriptor, 0x18) != capture.buffer_owner.address
+        || value_at<std::uint64_t>(capture.buffer_owner.bytes, 0x30) != capture.buffer.address
+        || value_at<std::uint64_t>(buffer, 0) != replay.upload.image_base + buffer_table
+        || value_at<std::uint64_t>(buffer, 0xc8) != capture.mapped_base
+        || value_at<std::uint64_t>(buffer, 0xd8) != copy.staging_resource
+        || footprints == 0 || footprints > max_address - footprint_offset - 0xf
+        || footprint_index >= value_at<std::uint32_t>(pool, 0x38)
+        || capture.footprint_group.address != footprints + footprint_offset
+        || value_at<std::uint64_t>(footprint, 0) != capture.layout.address
+        || value_at<std::uint32_t>(footprint, 8) != 1 || value_at<std::uint32_t>(layout, 0) != 0) {
+        return false;
+    }
+
+    const auto base_offset = value_at<std::uint32_t>(slot, 0x14);
+    const auto reserved = value_at<std::uint32_t>(slot, 0x10);
+    const auto capacity = value_at<std::uint32_t>(buffer, 0xb4);
+    const auto layout_offset = value_at<std::uint64_t>(layout, 8);
+    return base_offset <= capacity && reserved <= capacity - base_offset && copy.staging_bytes.size() <= reserved
+        && capture.mapped_base <= max_address - base_offset
+        && capture.validated_pointer == capture.mapped_base + base_offset
+        && value_at<std::uint64_t>(descriptor, 0) == capture.validated_pointer
+        && copy.staging_capture_address == capture.validated_pointer && copy.staging_first_byte == base_offset
+        && layout_offset <= max_address - base_offset
+        && value_at<std::uint64_t>(copy.source.bytes, 0x10) == layout_offset + base_offset
+        && std::ranges::equal(layout.subspan(0x10, 0x14), copy.source.bytes.subspan(0x18, 0x14));
+}
+
 bool replay_lifetimes_intact(const NativeClimateD3D12Replay& replay)
 {
     constexpr std::uint64_t max_capture_span = 4096;
@@ -180,7 +249,7 @@ bool replay_lifetimes_intact(const NativeClimateD3D12Replay& replay)
                 return false;
             }
             if (event.object == replay.copy.staging_resource
-                && event.ordinal >= submit.record.ordinal && event.ordinal <= replay.poll.native_return_ordinal
+                && event.ordinal >= replay.staging.allocation_ordinal && event.ordinal <= replay.poll.native_return_ordinal
                 && event.first_byte < staging_end
                 && replay.copy.staging_first_byte < event.first_byte + event.byte_count) {
                 return false;
@@ -529,7 +598,7 @@ std::optional<OriginalClimateMap> OriginalClimateMap::replay_d3d12(
         return std::nullopt;
     }
     const auto upload = climate_upload_from_copy(replay.copy, replay.submission.destination_resource);
-    if (!upload || !replay_lifetimes_intact(replay)) {
+    if (!upload || !matches_staging_allocation(replay) || !replay_lifetimes_intact(replay)) {
         return std::nullopt;
     }
     const auto named = qualify_climate_texture_owner(replay.load, replay.name);
