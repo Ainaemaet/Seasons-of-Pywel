@@ -11,6 +11,12 @@
 namespace pywel {
 
 inline constexpr std::size_t native_field_time_bytes = 32;
+inline constexpr std::uint32_t native_field_selection_store = 0xaaae2f;
+inline constexpr std::uint32_t native_field_clear_store = 0x98308df;
+inline constexpr std::uint32_t native_field_completion_store = 0x8565ed;
+inline constexpr std::uint32_t native_field_alternate_store = 0x859754;
+inline constexpr std::uint32_t native_field_owner_update_call = 0xbdffea;
+inline constexpr std::uint32_t native_field_owner_update_return = 0xbdffef;
 
 struct NativeClockReading {
     std::uint32_t day;

@@ -302,6 +302,140 @@ bool SeasonSession::revalidate_climate(const PreparedSeasonalClimate& prepared,
         && prepared.transfer().rgba_rows.size() == climate_texels * 4;
 }
 
+SeasonFieldStream::SeasonFieldStream(SeasonSession& session, std::uint64_t image_base,
+                                     std::uint64_t frame_thread) noexcept
+    : session_(session), image_base_(image_base), frame_thread_(frame_thread)
+{
+}
+
+void SeasonFieldStream::retire() noexcept
+{
+    update_.reset();
+    session_.observe_current_field(std::nullopt);
+}
+
+bool SeasonFieldStream::accept(FieldEventOrder order) noexcept
+{
+    if (frame_thread_ == 0 || order.thread != frame_thread_ || order.ordinal <= last_event_) {
+        return false;
+    }
+    const bool consecutive = order.ordinal - last_event_ == 1;
+    last_event_ = order.ordinal;
+    if (!consecutive) {
+        retire();
+    }
+    return consecutive;
+}
+
+void SeasonFieldStream::gap(FieldEventOrder order) noexcept
+{
+    if (accept(order)) {
+        retire();
+    }
+}
+
+std::optional<RoutedClientFieldSelection> SeasonFieldStream::write(
+    FieldEventOrder order, const NativeFieldSite& site, const std::optional<ClientFieldFrame>& before,
+    const std::optional<ClientFieldFrame>& after) noexcept
+{
+    if (!accept(order)) {
+        return std::nullopt;
+    }
+    if (update_ || !after) {
+        retire();
+        return std::nullopt;
+    }
+
+    const auto selected = session_.selected_;
+    switch (site.write_rva) {
+    case native_field_selection_store:
+        if (const auto next = session_.select_field(*after, site)) {
+            return next;
+        }
+        break;
+    case native_field_clear_store:
+        if (selected) {
+            session_.clear_field(*after, site, *selected);
+        }
+        break;
+    case native_field_completion_store:
+        if (selected && before) {
+            const auto previous = before->phase(*selected);
+            if (previous && session_.complete_field(*after, site, *selected, previous->phase)) {
+                return selected;
+            }
+        }
+        break;
+    case native_field_alternate_store:
+        if (selected) {
+            session_.complete_field(*after, site, *selected, 0);
+        }
+        break;
+    }
+    // Clear and alternate completion both retire the selection. For malformed
+    // write observations, the stream can no longer certify that it is current.
+    retire();
+    return std::nullopt;
+}
+
+bool SeasonFieldStream::begin_update(FieldEventOrder order, const NativeClientFrameCall& call,
+                                     std::uint64_t stack, NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order)) {
+        return false;
+    }
+    if (update_ || call.call_rva != native_field_owner_update_call || stack == 0) {
+        retire();
+        return false;
+    }
+    const auto before = ClientFieldFrame::copy_from_call(image_base_, call, read, context);
+    session_.observe_current_field(before);
+    const auto selected = session_.selected_;
+    if (!before || !selected || !session_.fields_.is_current(selected->selection.identity)) {
+        return false;
+    }
+    update_ = Update{call, stack, *before, *selected, std::nullopt};
+    return true;
+}
+
+bool SeasonFieldStream::registered_clock(FieldEventOrder order, const NativeRegisteredClockStore& store,
+                                         NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order) || !update_ || store.producer_frame > update_->stack
+        || update_->stack - store.producer_frame != 0x100) {
+        return false;
+    }
+    auto clock = update_->before.copy_registered_clock(image_base_, store, update_->selection, read, context);
+    if (!clock) {
+        return false;
+    }
+    if (update_->clock) {
+        retire();
+        return false;
+    }
+    update_->clock = std::move(clock);
+    return true;
+}
+
+std::optional<CopiedSeasonFrame> SeasonFieldStream::finish_update(
+    FieldEventOrder order, std::uint32_t return_rva, std::uint64_t stack, NativeRangeReader read, void* context) noexcept
+{
+    if (!accept(order) || !update_) {
+        return std::nullopt;
+    }
+    if (return_rva != native_field_owner_update_return || stack != update_->stack) {
+        retire();
+        return std::nullopt;
+    }
+    const auto update = std::exchange(update_, std::nullopt);
+    const auto after = ClientFieldFrame::copy_from_call(image_base_, update->call, read, context);
+    session_.observe_current_field(after);
+    if (!after || session_.selected_ != update->selection) {
+        return std::nullopt;
+    }
+    return CopiedSeasonFrame{update->before, *after, update->selection, order.ordinal, update->clock, {}, {}, {}};
+}
+
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept
 {

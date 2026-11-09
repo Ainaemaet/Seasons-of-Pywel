@@ -10,20 +10,14 @@ namespace {
 
 constexpr std::uint8_t terminal_phase = 0x18;
 constexpr std::uint16_t unselected_index = 0xffff;
-constexpr std::uint32_t selection_write = 0xaaae2f;
-constexpr std::uint32_t clear_write = 0x98308df;
-constexpr std::uint32_t ordinary_completion_write = 0x8565ed;
-constexpr std::uint32_t alternate_completion_write = 0x859754;
 constexpr std::uint32_t registered_time_write = 0x22a9bf2;
 constexpr std::uint32_t selection_return = 0x85724e;
 constexpr std::uint32_t clear_return = 0x85711c;
 constexpr std::uint32_t frame_transition_return = 0xbdffc2;
 constexpr std::uint32_t producer_time_return = 0xb4091d;
 constexpr std::uint32_t owner_producer_return = 0xa2f4ad;
-constexpr std::uint32_t frame_owner_update_return = 0xbdffef;
 constexpr std::uint64_t client_field_vtable = 0x594db40;
 constexpr std::uint32_t frame_transition_call = 0xbdffbd;
-constexpr std::uint32_t frame_owner_update_call = 0xbdffea;
 
 struct FieldRouteSample {
     ClientFieldOwnerRoute route{};
@@ -66,7 +60,7 @@ std::optional<FieldRouteSample> copy_field_route(
     FieldRouteSample sample;
     auto& route = sample.route;
     if (!reader.copy(call.frame_context, 0x28, route.frame_owner)
-        || (call.call_rva == frame_owner_update_call && route.frame_owner != call.receiver)
+        || (call.call_rva == native_field_owner_update_call && route.frame_owner != call.receiver)
         || !reader.copy(route.frame_owner, 0x11c0, route.controller)
         || (call.call_rva == frame_transition_call && route.controller != call.receiver)
         || !reader.copy(route.frame_owner, 0x11a0, route.producer)
@@ -99,7 +93,7 @@ bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept
 std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
     std::uint32_t write_rva, std::uint64_t owner, std::uint16_t index) noexcept
 {
-    if (write_rva != selection_write) {
+    if (write_rva != native_field_selection_store) {
         return std::nullopt;
     }
     selection_.reset();
@@ -113,7 +107,7 @@ std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
 
 void ClientFieldCollector::observe_clear(std::uint32_t write_rva, const ClientFieldSelection& selection) noexcept
 {
-    if (write_rva == clear_write) {
+    if (write_rva == native_field_clear_store) {
         retire(selection);
     }
 }
@@ -125,12 +119,12 @@ bool ClientFieldCollector::observe_completion(
     if (!tracks(selection)) {
         return false;
     }
-    if (write_rva == alternate_completion_write
-        || (write_rva == ordinary_completion_write && (complete_ || before != 0x17 || after != terminal_phase))) {
+    if (write_rva == native_field_alternate_store
+        || (write_rva == native_field_completion_store && (complete_ || before != 0x17 || after != terminal_phase))) {
         retire(selection);
         return false;
     }
-    if (write_rva != ordinary_completion_write) {
+    if (write_rva != native_field_completion_store) {
         return false;
     }
     complete_ = true;
@@ -218,7 +212,7 @@ std::optional<ClientFieldFrame> ClientFieldFrame::copy_from_call(
     std::uint64_t image_base, const NativeClientFrameCall& call, NativeRangeReader read, void* context) noexcept
 {
     if (image_base != 0x140000000 || call.receiver == 0
-        || (call.call_rva != frame_transition_call && call.call_rva != frame_owner_update_call)) {
+        || (call.call_rva != frame_transition_call && call.call_rva != native_field_owner_update_call)) {
         return std::nullopt;
     }
     const FieldRangeReader reader{read, context};
@@ -253,7 +247,7 @@ bool ClientFieldFrame::complete(ClientFieldCollector& collector, const NativeFie
                                 const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) const noexcept
 {
     if (site.receiver != route_.controller || !phase(selected)
-        || (site.write_rva == ordinary_completion_write && site.return_rva != frame_transition_return)) {
+        || (site.write_rva == native_field_completion_store && site.return_rva != frame_transition_return)) {
         return false;
     }
     return collector.observe_completion(site.write_rva, selected.selection, previous_phase, phase_);
@@ -290,7 +284,7 @@ std::optional<CopiedSeasonClock> ClientFieldFrame::copy_registered_clock(
         || !reader.copy(store.producer_frame, 8, return_address) || return_address != image_base + owner_producer_return
         || !reader.copy(store.producer_frame, 0x20, owner) || owner != route_.frame_owner
         || !reader.copy(store.producer_frame, 0xf8, return_address)
-        || return_address != image_base + frame_owner_update_return
+        || return_address != image_base + native_field_owner_update_return
         || !reader.copy(store.entry, 0x6a, registered) || registered == 0
         || !reader.copy(store.entry, 0x48, record) || record != store.record) {
         return std::nullopt;

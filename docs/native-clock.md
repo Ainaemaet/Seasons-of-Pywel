@@ -187,3 +187,30 @@ The adapter checks that the entry is registered at +0x6a, that its
 The resulting clock record owns its bytes so queued frames can outlive
 the native buffer. The source of ordered register snapshots and safe
 read lifetimes must still be established before enabling observation.
+
+## Ordered session input
+
+A stream binds the planning session to the provider's qualified frame
+thread. The provider assigns consecutive ordinals before handing off
+events. Duplicate or older deliveries cannot change the current field.
+A forward gap or explicit loss retires the selection and its prepared
+work. Recovery requires a fresh select and the ordinary terminal store
+with matching snapshots of the selected route immediately before and
+after that store. Clear and alternate completion retire the field.
+
+The stream copies the sparse field route at the owner-update call
+0xbdffea and again at its return 0xbdffef. Both boundaries must use the
+same stack and the same current selection. At the clock store, the
+producer's RBP is the owner-update caller's pre-call RSP minus 0x100.
+That relation ties the registered clock to the open update. A missing
+or invalid clock leaves the frame without a day. Two qualified clock
+stores in one update retire the ambiguous selection. The finished frame
+carries its closing ordinal and owned field and clock copies.
+
+The provider must still establish the frame thread, copy the real
+transition-store registers and detect any relevant write on another
+thread. Foreign thread calls cannot mutate the session directly. If a
+relevant event is lost or occurs outside the bound stream, the provider
+must report a gap on the frame thread before admitting further work.
+The offline replay supplies these observations. The ASI has no live
+subscription or publication path for this stream.

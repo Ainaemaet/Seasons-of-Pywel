@@ -179,6 +179,8 @@ public:
                             const std::optional<ClimateTextureLifetime>& current_texture) noexcept;
 
 private:
+    friend class SeasonFieldStream;
+
     void discard_retired_field() noexcept;
 
     const std::optional<CalendarSettings> settings_;
@@ -186,6 +188,54 @@ private:
     std::optional<RoutedClientFieldSelection> selected_;
     std::uint64_t last_frame_ = 0;
     std::optional<SeasonalClimateRequest> requested_climate_;
+};
+
+struct FieldEventOrder {
+    std::uint64_t thread;
+    std::uint64_t ordinal;
+};
+
+// Feed one stream per session, synchronously from the qualified frame thread.
+// Assign consecutive ordinals at capture, starting at one. Dispatch a gap on
+// known loss, including a lost write from outside the frame thread.
+class SeasonFieldStream {
+public:
+    SeasonFieldStream(SeasonSession& session, std::uint64_t image_base, std::uint64_t frame_thread) noexcept;
+    SeasonFieldStream(const SeasonFieldStream&) = delete;
+    SeasonFieldStream& operator=(const SeasonFieldStream&) = delete;
+
+    // The provider supplies copies scoped to the current frame route. Ordinary
+    // completion requires the snapshot before the store as well as after it.
+    std::optional<RoutedClientFieldSelection> write(
+        FieldEventOrder order, const NativeFieldSite& site, const std::optional<ClientFieldFrame>& before,
+        const std::optional<ClientFieldFrame>& after) noexcept;
+    void gap(FieldEventOrder order) noexcept;
+    bool begin_update(FieldEventOrder order, const NativeClientFrameCall& call, std::uint64_t stack,
+                      NativeRangeReader read, void* context) noexcept;
+    bool registered_clock(FieldEventOrder order, const NativeRegisteredClockStore& store,
+                          NativeRangeReader read, void* context) noexcept;
+    // The field and clock copies are owned. The caller can supply water
+    // observations for this same selection before handing the frame to plan().
+    std::optional<CopiedSeasonFrame> finish_update(FieldEventOrder order, std::uint32_t return_rva,
+                                                   std::uint64_t stack, NativeRangeReader read, void* context) noexcept;
+
+private:
+    struct Update {
+        NativeClientFrameCall call;
+        std::uint64_t stack;
+        ClientFieldFrame before;
+        RoutedClientFieldSelection selection;
+        std::optional<CopiedSeasonClock> clock;
+    };
+
+    bool accept(FieldEventOrder order) noexcept;
+    void retire() noexcept;
+
+    SeasonSession& session_;
+    const std::uint64_t image_base_;
+    const std::uint64_t frame_thread_;
+    std::uint64_t last_event_ = 0;
+    std::optional<Update> update_;
 };
 
 struct WaterChangeRequest {
