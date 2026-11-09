@@ -710,7 +710,7 @@ class ClimateObservationProducer {
 public:
     explicit ClimateObservationProducer(std::uint64_t image_base) noexcept : image_base_(image_base) {}
 
-    bool set_queue_inventory(std::span<const std::uint64_t> queues, NativeRangeReader read, void* context);
+    bool set_queue_inventory(std::span<const std::uint64_t> engine_queues, NativeRangeReader read, void* context);
     bool observe(const ClimateCaptured<NativeClimateRegisters>& observation, NativeRangeReader read, void* context);
     bool unrelated(std::uint64_t ordinal);
     bool invalidate(const ClimateCaptureInvalidation& event);
@@ -757,6 +757,7 @@ private:
     enum class QueueOperation { idle, execute, signal, poll };
     struct ObservedQueue {
         std::uint64_t engine = 0, native = 0, timeline = 0, fence = 0;
+        std::uint64_t shared_owner = 0;
         std::uint64_t thread = 0, stack = 0, argument = 0;
         std::uint64_t last_execute = 0, last_signal = 0;
         std::uint64_t signalled_value = 0, completed_value = 0;

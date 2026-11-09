@@ -495,13 +495,22 @@ The producer accepts an inventory of typed engine queues before the
 first stream event. Each queue at table 0x60be910 retains its native
 queue at +0x3e8 and its primary timeline at +0x118. The timeline at
 table 0x60be980 points back to that engine queue at +8 and retains the
-native fence at +0x38. Queue, receiver, timeline, and fence identities
-must each be unique and must match again at the worker boundary.
+native fence at +0x38. Engine queues, timelines and fences must have
+distinct identities and must match again at the worker boundary.
 
-For every queue, the producer observes a fresh completed fence value,
-a later successful Signal at a strictly larger value, and a fresh
-same-fence poll reaching that value. The Signal must follow the last
-observed Execute. The paired callback sites are 0x3b80ef4 and 0x3b80ef7
+The pinned native initializer can give multiple direct-lane wrappers
+the same receiver. The queue factory sets +0x3f0 from +0x3d0.
+The initializer at 0x11018f1b creates a native queue or takes the
+direct lane from backend +0xaa0. It copies that shared pointer into
+the wrapper's native slot and adds a reference. A duplicate native
+pointer is admitted only when both wrappers have lane 2, the same
+backend in both fields, and that backend's +0xaa0 matches the pointer.
+
+For every native queue, the producer observes a fresh completed fence
+value, a later successful Signal at a strictly larger value, and a fresh
+same-fence poll reaching that value. Either wrapper's primary fence can
+qualify an aliased native queue. The Signal must follow the last
+observed Execute across all its wrappers. The paired callback sites are 0x3b80ef4 and 0x3b80ef7
 for Execute, 0x3b80844 and 0x3b80847 for Signal, and 0x3b74dd0 and
 0x3b74dd3 for GetCompletedValue. Each pair matches the thread and stack,
 and the queue operations cannot overlap within this preamble. The
@@ -510,15 +519,17 @@ pinned Wait at 0x3b808cb does not signal or submit a list.
 The fresh value must equal the last observed Signal. A value already
 complete before Signal, a failed or missing return, an unexplained
 advance, or later Execute leaves the queue unproven. Observed queue
-clear, destruction, initialization, or tracked fence retirement
-invalidates the inventory. A different queue cannot signal a tracked
+clear, destruction, initialization, swap at 0x3b80bc0, or tracked
+fence retirement invalidates the inventory. A different queue cannot signal a tracked
 primary fence through the qualified wrapper.
 
 This observes drain of work queued through the recorded Signal. Reset
 does not discharge previously submitted commands. The source still
 needs complete inventory and callback coverage and proof that each
 primary fence has a single writer, including work queued before the
-stream began. The queue constructor and fence creation references in
-the pinned file are leads for that proof. The offline fixture supplies
-the coverage receipt. List creation and retirement, additional writer
+stream began. The constructor at 0x11b0d09d increments backend +0x5a
+to allocate an identifier. It provides no active inventory by itself.
+The pinned primary-fence creation route writes the native result at
+timeline +0x38. The inventory enumeration and other CPU fence writers
+remain unqualified. The offline fixture supplies the coverage receipt. List creation and retirement, additional writer
 routes and live observation remain pending.

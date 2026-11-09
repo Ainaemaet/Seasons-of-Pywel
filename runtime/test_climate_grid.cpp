@@ -152,7 +152,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         foreign_receiver_range, foreign_copy_stack_range, foreign_array_range,
         auxiliary_context_range, auxiliary_holder_range, auxiliary_receiver_range,
         resource_stack_range, resource_backend_range, resource_device_range, resource_methods_range,
-        second_queue_range, second_native_queue_range, second_timeline_range, second_fence_range, range_count
+        second_queue_range, second_native_queue_range, second_timeline_range, second_fence_range,
+        shared_queue_owner_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -208,7 +209,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     std::array<std::uint8_t, 0xc0> execute_stack_bytes{};
     std::array<std::uint8_t, 0x30> signal_stack_bytes{};
     std::array<std::uint8_t, 0x8d4> context_bytes{};
-    std::array<std::uint8_t, 0x3f0> queue_bytes{};
+    std::array<std::uint8_t, 0x3f8> queue_bytes{};
     std::array<std::uint8_t, 8> native_queue_bytes{};
     std::array<std::uint8_t, 0x78> queue_table_bytes{};
     const auto count = static_cast<std::uint32_t>(submit.executed_lists.size());
@@ -1673,6 +1674,53 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     bad_prior_work[4].rcx = second_native;
     require(!feed_prior_work(shared_fence, bad_prior_work), "another queue could signal a primary fence");
 
+    constexpr std::uint64_t shared_backend = 0xa50000;
+    std::array<std::uint8_t, 0xaa8> shared_backend_bytes{};
+    write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
+    memory.ranges[shared_queue_owner_range] = {shared_backend, shared_backend_bytes};
+    for (const auto queue : {std::span(queue_bytes), std::span(second_queue_bytes)}) {
+        write_u64(queue, 0x3d0, shared_backend);
+        write_u64(queue, 0x3f0, shared_backend);
+    }
+    write_u64(second_queue_bytes, 0x3e8, submit.execute.receiver);
+
+    auto alias_work = prior_observations;
+    alias_work[2].r13 = second_engine;
+    alias_work[3].r13 = second_engine;
+    ClimateObservationProducer shared_direct_queue(name.image_base);
+    require(begin_prior_queue_window(shared_direct_queue, true, two_queues)
+            && feed_prior_work(shared_direct_queue, alias_work)
+            && send(shared_direct_queue, request.ordinal, request_registers),
+            "one owning fence did not drain submissions from both direct wrappers");
+
+    ClimateObservationProducer late_alias(name.image_base);
+    std::rotate(alias_work.begin() + 2, alias_work.begin() + 4, alias_work.end());
+    require(begin_prior_queue_window(late_alias, true, two_queues) && feed_prior_work(late_alias, alias_work)
+            && !send(late_alias, request.ordinal, request_registers),
+            "later execution through an alias left the native queue drain valid");
+
+    ClimateObservationProducer overlap_alias(name.image_base);
+    alias_work = prior_observations;
+    alias_work[2].r13 = second_engine;
+    alias_work[3] = alias_work[4];
+    require(begin_prior_queue_window(overlap_alias, true, two_queues) && !feed_prior_work(overlap_alias, alias_work),
+            "overlapping Execute and Signal were ordered across separate wrappers");
+
+    ClimateObservationProducer rebound_alias(name.image_base);
+    alias_work = prior_observations;
+    require(begin_prior_queue_window(rebound_alias, true, two_queues) && feed_prior_work(rebound_alias, alias_work),
+            "shared queue rebound fixture could not start");
+    write_u64(shared_backend_bytes, 0xaa0, second_native);
+    require(!send(rebound_alias, request.ordinal, request_registers), "changed backend queue preserved alias evidence");
+    write_u64(shared_backend_bytes, 0xaa0, submit.execute.receiver);
+
+    ClimateObservationProducer unsupported_alias(name.image_base);
+    second_queue_bytes[0x4e] = 1;
+    require(!unsupported_alias.set_queue_inventory(two_queues, read, &memory),
+            "non-direct queue aliased a native pointer without the pinned relationship");
+    second_queue_bytes[0x4e] = 2;
+    write_u64(second_queue_bytes, 0x3e8, second_native);
+
     ClimateObservationProducer rebound_queue(name.image_base);
     require(begin_prior_queue_window(rebound_queue, true, inventory) && feed_prior_work(rebound_queue, prior_observations),
             "queue rebind fixture could not drain its original identity");
@@ -1751,9 +1799,9 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         return !send(candidate, last + 1, registers) && !candidate.unrelated(source_ordinal(last + 2))
             && !seal(candidate, last + 1);
     };
-    for (auto rva : {0x3b80910u, 0x3b80c20u, 0x3b809c0u}) {
+    for (auto rva : {0x3b80910u, 0x3b80bc0u, 0x3b80c20u, 0x3b809c0u}) {
         require(refuses_native_change(upload_regs.ordinal, {.rva = rva, .rcx = submit.queue.address}),
-                "queue destruction, clear or initialization retained the old inventory");
+                "queue swap, destruction, clear or initialization retained the old inventory");
     }
     require(refuses_native_change(upload_regs.ordinal, {.rva = 0x416b6a0, .rcx = name.graphics_texture.address}),
             "texture clear retained the old graphics lifetime");
