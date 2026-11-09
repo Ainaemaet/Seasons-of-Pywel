@@ -616,3 +616,36 @@ The basic AVX-only profile passed compile-time qualification cases.
 Executable replay ran on the local AVX-512 profile. Actual game admission,
 loaded process mitigations and native exception scopes still need
 qualification before publication.
+
+## Pinned loader and startup ordering
+
+The verified 9.7.4 loader has several deferred API wrappers. The
+GetStartupInfoW wrapper forwards the invoking return address and its API
+name to a shared dispatcher before calling the original import. The
+dispatcher uses a one-time atomic claim to run the plugin loader. The
+plugin path resolves the optional InitializeASI export and calls it.
+This establishes a deferred initializer route and the scope of its
+one-time guard.
+
+The pinned game declares twelve TLS callbacks. The ordinary executable
+entry RVA and several callbacks are outside the normal field functions
+audited above. The installed DMM Runtime ASI has a process-attach path
+that conditionally calls CreateThread. The exact winning loader wrapper,
+thread order and ability of other callers to reach the field sites were
+outside the static audit.
+
+InitializeASI therefore supplies a place for bounded read-only startup
+checks. It supplies no owned interval that excludes all native site
+entries. The existing independent ASI keeps native observation detached.
+A future native adapter needs three distinct proofs before publication.
+
+- Match the loaded image profile and recheck the exact source spans under
+  the same execution barrier that will protect the writes.
+- Qualify the loaded process's dynamic-code and control-flow policies and
+  its enabled state layout for the selected gateway.
+- Hold a verified no-entry interval through synchronization. Keep the old
+  gateways and unwind metadata until the real relay paths have drained.
+
+The user-run control boot confirmed that the detached startup entry
+works with the pinned loader and DMM control texture. Attachment
+window evidence remains separate.
