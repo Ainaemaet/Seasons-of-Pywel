@@ -231,3 +231,25 @@ and count at +0x1c0. Both dispatch through the owner at global
 0x70ddac8 +0x10750 when available, with a fallback virtual dispatch.
 Selection does not prove token registration, and dispatch does not
 prove completion.
+
+### Attachment token stores
+
+Cold calls its builder from 0x3a03ba4 and 0x3a0413e, then writes the
+returned token at +0x1b0. Summer calls the shared factory from
+0x3a316aa and appends its return to the array at +0x1b8. The append
+increments +0x1c0. Summer later mirrors its first entry into +0x1b0.
+Cold's builder uses the same factory. Both use all ones as the invalid
+token sentinel.
+
+The copied write matcher checks the selected attachment's address,
+concrete type and lifetime generation, then compares the captured
+factory result with bytes copied after the witnessed instruction.
+Cold's common continuation can also be reached without the store.
+For Summer the witness is the count increment. The matcher needs
+only the newly appended entry and the array metadata.
+
+Factory dispatch reaches virtual +0x60 on the selected interface.
+The default interface can route to different owner subobjects. A
+token stored in an attachment establishes its identity for subsequent
+checks. Physical owner membership and collision or swimming activation
+need their own evidence.

@@ -43,16 +43,40 @@ struct NativeWaterAttachmentCopy {
     std::uint32_t selector_return_rva;
     std::uint64_t scene_generation;
     std::uint64_t resource_generation;
+    // One collector-issued generation for the concrete attachment lifetime.
+    std::uint64_t attachment_generation;
     CopiedNativeBytes mesh;
     CopiedNativeBytes mesh_scene_link;
     CopiedNativeBytes attachment;
     CopiedNativeBytes attachment_mesh_link;
 };
 
+struct ObservedWaterAttachment {
+    NativeWaterAttachmentRole role;
+    std::uint64_t image_base;
+    std::uint64_t address;
+    std::uint64_t generation;
+};
+
 // Identify a selected attachment from the named PAMI Mesh. The caller owns
 // all copies and generations. A selected object does not establish physics readiness.
-std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
+std::optional<ObservedWaterAttachment> match_native_water_attachment(
     const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept;
+
+struct NativeWaterTokenWriteCopy {
+    // The collector witnesses this instruction executing before copying.
+    std::uint32_t executed_store_rva;
+    std::uint64_t attachment_generation;
+    std::uint64_t factory_result;
+    CopiedNativeBytes attachment;
+    // Summer only. Copy the single entry just appended, at its native address.
+    CopiedNativeBytes appended_token;
+};
+
+// Match one token store from the same attachment lifetime. A matching token
+// is an opaque identity for a later owner check.
+std::optional<std::uint64_t> match_native_water_token_write(
+    const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept;
 
 struct NativeWaterRemovalCopy {
     std::uint32_t outer_return_rva;

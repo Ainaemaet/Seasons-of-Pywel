@@ -95,16 +95,17 @@ struct WaterSourceFixture {
     void verify_attachment_selection()
     {
         std::array<std::uint8_t, 0x250> selected_mesh{};
-        std::array<std::uint8_t, 0x30> cold{};
-        std::array<std::uint8_t, 0x30> summer{};
+        std::array<std::uint8_t, 0x1b8> cold{};
+        std::array<std::uint8_t, 0x1c8> summer{};
         std::array<std::uint8_t, 0x10> owner_link{};
         auto selected = NativeWaterAttachmentCopy{
-            0x36e37f9, copy.scene_generation, copy.resource_generation,
+            0x36e37f9, copy.scene_generation, copy.resource_generation, 32,
             {copy.mesh.address, selected_mesh}, copy.mesh_scene_link,
             {0x1b0000, cold}, {0x1d0000, owner_link}
         };
         auto companion = selected;
         companion.selector_return_rva = 0x36e3d31;
+        companion.attachment_generation = 33;
         companion.attachment = {0x1c0000, summer};
         std::ranges::copy(mesh, selected_mesh.begin());
         put(selected_mesh, 0x240, selected.attachment.address);
@@ -117,10 +118,13 @@ struct WaterSourceFixture {
         cold[0x16] = summer[0x16] = 1;
         const auto source = decode_native_water_source(copy);
         require(source.has_value(), "attachment fixture source did not decode");
-        require(match_native_water_attachment(*source, selected) == NativeWaterAttachmentRole::cold,
+        const auto cold_identity = match_native_water_attachment(*source, selected);
+        const auto summer_identity = match_native_water_attachment(*source, companion);
+        require(cold_identity && cold_identity->role == NativeWaterAttachmentRole::cold,
                 "typed primary slot was refused");
-        require(match_native_water_attachment(*source, companion) == NativeWaterAttachmentRole::summer,
+        require(summer_identity && summer_identity->role == NativeWaterAttachmentRole::summer,
                 "typed companion slot was refused");
+        verify_token_writes(*cold_identity, *summer_identity, cold, summer);
 
         auto invalid = selected;
         invalid.selector_return_rva = 0x36e4548;
@@ -131,6 +135,9 @@ struct WaterSourceFixture {
         invalid = selected;
         invalid.resource_generation--;
         require(!match_native_water_attachment(*source, invalid), "stale attachment PAMI lifetime admitted");
+        invalid = selected;
+        invalid.attachment_generation = 0;
+        require(!match_native_water_attachment(*source, invalid), "untracked attachment lifetime admitted");
         invalid = selected;
         invalid.mesh.address++;
         require(!match_native_water_attachment(*source, invalid), "other attachment Mesh admitted");
@@ -156,6 +163,79 @@ struct WaterSourceFixture {
         put(selected_mesh, 0x248, companion.attachment.address);
         cold[0x16] = 0;
         require(!match_native_water_attachment(*source, selected), "attachment without selector retain flag admitted");
+    }
+
+    static void verify_token_writes(const ObservedWaterAttachment& cold_identity,
+                                    const ObservedWaterAttachment& summer_identity,
+                                    std::array<std::uint8_t, 0x1b8>& cold,
+                                    std::array<std::uint8_t, 0x1c8>& summer)
+    {
+        constexpr std::uint64_t cold_token = 0x340a921;
+        constexpr std::uint64_t summer_token = 0x440a922;
+        constexpr std::uint64_t invalid_token = std::numeric_limits<std::uint64_t>::max();
+        constexpr std::uint64_t native_entries = 0x230000;
+        std::array<std::uint8_t, 8> appended{};
+        put(cold, 0x1b0, cold_token);
+        put(summer, 0x1b8, native_entries);
+        put(summer, 0x1c0, std::uint32_t{2});
+        put(summer, 0x1c4, std::uint32_t{4});
+        put(appended, 0, summer_token);
+        auto scalar = NativeWaterTokenWriteCopy{
+            0x3a03ba9, cold_identity.generation, cold_token, {cold_identity.address, cold}, {}
+        };
+        const auto entry = NativeWaterTokenWriteCopy{
+            0x3a316f4, summer_identity.generation, summer_token,
+            {summer_identity.address, summer}, {native_entries + 8, appended}
+        };
+        require(match_native_water_token_write(cold_identity, scalar) == cold_token,
+                "primary Cold token write was refused");
+        scalar.executed_store_rva = 0x3a04143;
+        require(match_native_water_token_write(cold_identity, scalar) == cold_token,
+                "alternate Cold token write was refused");
+        require(match_native_water_token_write(summer_identity, entry) == summer_token,
+                "Summer append with an earlier token was refused");
+
+        auto invalid = scalar;
+        invalid.executed_store_rva = 0x3a0414a;
+        require(!match_native_water_token_write(cold_identity, invalid), "bypassable continuation admitted");
+        invalid = scalar;
+        invalid.factory_result++;
+        require(!match_native_water_token_write(cold_identity, invalid), "wrong factory result admitted");
+        invalid = scalar;
+        invalid.attachment.address++;
+        require(!match_native_water_token_write(cold_identity, invalid), "unrelated token attachment admitted");
+        invalid = scalar;
+        invalid.attachment_generation--;
+        require(!match_native_water_token_write(cold_identity, invalid), "reused attachment address admitted");
+        put(cold, 0x1b0, invalid_token);
+        invalid = scalar;
+        invalid.factory_result = invalid_token;
+        require(!match_native_water_token_write(cold_identity, invalid), "Cold invalid sentinel admitted");
+
+        invalid = entry;
+        invalid.appended_token.address = native_entries;
+        require(!match_native_water_token_write(summer_identity, invalid), "earlier Summer entry admitted");
+        invalid = entry;
+        invalid.attachment.bytes = invalid.attachment.bytes.first(0x1c4);
+        require(!match_native_water_token_write(summer_identity, invalid), "truncated Summer container admitted");
+        invalid = entry;
+        invalid.appended_token.bytes = invalid.appended_token.bytes.first(7);
+        require(!match_native_water_token_write(summer_identity, invalid), "truncated Summer entry admitted");
+        put(summer, 0x1c0, std::uint32_t{0});
+        require(!match_native_water_token_write(summer_identity, entry), "empty Summer container admitted");
+        put(summer, 0x1c0, std::uint32_t{5});
+        require(!match_native_water_token_write(summer_identity, entry), "count beyond capacity admitted");
+        put(summer, 0x1c0, std::uint32_t{2});
+        put(summer, 0x1b8, invalid_token - 7);
+        require(!match_native_water_token_write(summer_identity, entry), "overflowing Summer address admitted");
+        put(summer, 0x1b8, native_entries);
+        put(summer, 0, summer_identity.image_base + 0x6094e38);
+        require(!match_native_water_token_write(summer_identity, entry), "changed concrete attachment type admitted");
+        put(summer, 0, summer_identity.image_base + 0x6093528);
+        put(appended, 0, invalid_token);
+        invalid = entry;
+        invalid.factory_result = invalid_token;
+        require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
     void verify_stream_removal()

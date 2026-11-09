@@ -9,6 +9,9 @@ namespace {
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
 constexpr std::uint32_t mesh_init_selector_return = 0x36e37f9;
 constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
+constexpr std::uint32_t cold_token_store = 0x3a03ba9;
+constexpr std::uint32_t cold_alternate_token_store = 0x3a04143;
+constexpr std::uint32_t summer_count_increment = 0x3a316f4;
 constexpr std::uint32_t stream_outer_return = 0x3e34f50;
 constexpr std::uint32_t stream_consumer_return = 0x3defd8b;
 constexpr std::uint32_t scene_removal_return = 0x3df750c;
@@ -133,7 +136,7 @@ std::optional<ObservedWaterSource> decode_native_water_source(
                                *path, uuid, copy.scene.address, copy.scene_generation, copy.mesh.address};
 }
 
-std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
+std::optional<ObservedWaterAttachment> match_native_water_attachment(
     const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept
 {
     if ((copy.selector_return_rva != mesh_init_selector_return
@@ -142,7 +145,7 @@ std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
         || source.image_base > std::numeric_limits<std::uint64_t>::max() - cold_attachment_vtable
         || source.scene_generation == 0 || copy.scene_generation != source.scene_generation
         || source.resource.header <= 0x28 || source.resource.generation == 0
-        || copy.resource_generation != source.resource.generation
+        || copy.resource_generation != source.resource.generation || copy.attachment_generation == 0
         || !present(copy.mesh, 0x250) || copy.mesh.address != source.mesh_address
         || !present(copy.attachment, 0x30)) {
         return std::nullopt;
@@ -164,10 +167,55 @@ std::optional<NativeWaterAttachmentRole> match_native_water_attachment(
     const bool primary = value_at<std::uint64_t>(mesh, 0x240) == copy.attachment.address;
     const bool companion = value_at<std::uint64_t>(mesh, 0x248) == copy.attachment.address;
     if (primary && !companion && table == source.image_base + cold_attachment_vtable) {
-        return NativeWaterAttachmentRole::cold;
+        return ObservedWaterAttachment{NativeWaterAttachmentRole::cold, source.image_base,
+                                       copy.attachment.address, copy.attachment_generation};
     }
     if (companion && !primary && table == source.image_base + summer_attachment_vtable) {
-        return NativeWaterAttachmentRole::summer;
+        return ObservedWaterAttachment{NativeWaterAttachmentRole::summer, source.image_base,
+                                       copy.attachment.address, copy.attachment_generation};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::uint64_t> match_native_water_token_write(
+    const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept
+{
+    constexpr auto invalid_token = std::numeric_limits<std::uint64_t>::max();
+    if (selected.image_base == 0 || selected.image_base > invalid_token - cold_attachment_vtable
+        || selected.generation == 0 || copy.attachment_generation != selected.generation
+        || copy.attachment.address != selected.address || !present(copy.attachment, 0x1b8)
+        || copy.factory_result == invalid_token) {
+        return std::nullopt;
+    }
+
+    const auto bytes = copy.attachment.bytes;
+    const auto table = value_at<std::uint64_t>(bytes, 0);
+    if (selected.role == NativeWaterAttachmentRole::cold) {
+        if ((copy.executed_store_rva == cold_token_store || copy.executed_store_rva == cold_alternate_token_store)
+            && table == selected.image_base + cold_attachment_vtable
+            && value_at<std::uint64_t>(bytes, 0x1b0) == copy.factory_result) {
+            return copy.factory_result;
+        }
+        return std::nullopt;
+    }
+
+    if (selected.role != NativeWaterAttachmentRole::summer
+        || copy.executed_store_rva != summer_count_increment
+        || table != selected.image_base + summer_attachment_vtable
+        || !present(copy.attachment, 0x1c8) || !present(copy.appended_token, sizeof(std::uint64_t))) {
+        return std::nullopt;
+    }
+    const auto entries = value_at<std::uint64_t>(bytes, 0x1b8);
+    const auto count = value_at<std::uint32_t>(bytes, 0x1c0);
+    const auto capacity = value_at<std::uint32_t>(bytes, 0x1c4);
+    if (entries == 0 || count == 0 || count > capacity) {
+        return std::nullopt;
+    }
+    const auto offset = static_cast<std::uint64_t>(count - 1) * sizeof(std::uint64_t);
+    if (entries <= invalid_token - offset - (sizeof(std::uint64_t) - 1)
+        && copy.appended_token.address == entries + offset
+        && value_at<std::uint64_t>(copy.appended_token.bytes, 0) == copy.factory_result) {
+        return copy.factory_result;
     }
     return std::nullopt;
 }
