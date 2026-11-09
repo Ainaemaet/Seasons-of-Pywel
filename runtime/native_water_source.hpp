@@ -245,6 +245,28 @@ struct NativeNavigationCacheRefreshCopy {
 bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
                                              const NativeNavigationCacheRefreshCopy& copy) noexcept;
 
+struct NativeNavigationBoundsKeyCopy {
+    std::uint32_t query_return_rva;
+    std::uint32_t key_store_rva;
+    std::uint32_t hit_index;
+    std::uint64_t query_receiver;
+    std::uint64_t query_target;
+    std::uint64_t queried_body;
+    std::uint64_t output_argument;
+    CopiedNativeBytes owner_slot;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes owner_context;
+    // The emitted slot and output header are copied immediately after append.
+    CopiedNativeBytes output;
+    CopiedNativeBytes emitted_entry;
+};
+
+// Match one key emitted by the direct SIMD bounds query for an active body.
+bool matches_native_navigation_bounds_key(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world, const NativeNavigationBoundsKeyCopy& copy,
+    std::uint64_t candidate_key) noexcept;
+
 struct NativeNavigationShapeSampleCopy {
     std::uint32_t sample_return_rva;
     std::uint32_t shape_return_rva;

@@ -36,6 +36,10 @@ constexpr std::uint32_t navigation_generation_return = 0x217e599;
 constexpr std::uint32_t navigation_voxel_provider_return = 0x2179d8d;
 constexpr std::uint64_t navigation_provider_slot = 0x70dbfe0;
 constexpr std::uint64_t navigation_voxel_provider_target = 0x3ce2390;
+constexpr std::uint32_t navigation_bounds_query_return = 0x45b51ae;
+constexpr std::uint32_t navigation_bounds_key_store = 0x46a6e87;
+constexpr std::uint64_t navigation_simd_owner_vtable = 0x56c4b40;
+constexpr std::uint64_t navigation_simd_query = 0x46a7200;
 constexpr std::uint32_t navigation_candidate_sample_return = 0x3ce2c91;
 constexpr std::uint32_t navigation_shape_return = 0x3ce7910;
 constexpr std::uint32_t navigation_body_return = 0x3513d27;
@@ -538,6 +542,43 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
     return (generated_flags & 0x7f) != 0 && (flags & generated_flags) == generated_flags
         && std::ranges::equal(copy.cell.bytes.first(sample_count), copy.generated.bytes.first(sample_count))
         && std::ranges::equal(copy.cell.bytes.first(sample_size), copy.returned);
+}
+
+bool matches_native_navigation_bounds_key(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world, const NativeNavigationBoundsKeyCopy& copy,
+    std::uint64_t candidate_key) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    if (copy.query_return_rva != navigation_bounds_query_return || copy.key_store_rva != navigation_bounds_key_store
+        || match_native_water_membership(token, active, world) != NativeWaterMembership::active
+        || token.world > max_address - 0xb97 || !present(copy.owner_slot, 8)
+        || copy.owner_slot.address != token.world + 0xb90 || !present(copy.owner, 0x10)
+        || copy.query_receiver != copy.owner.address || copy.query_target != image + navigation_simd_query
+        || value_at<std::uint64_t>(copy.owner_slot.bytes, 0) != copy.owner.address
+        || value_at<std::uint64_t>(copy.owner.bytes, 0) != image + navigation_simd_owner_vtable
+        || !present(copy.owner_context, 0x18)
+        || value_at<std::uint64_t>(copy.owner.bytes, 8) != copy.owner_context.address
+        || value_at<std::uint64_t>(copy.owner_context.bytes, 8) != copy.owner.address
+        || value_at<std::uint64_t>(copy.owner_context.bytes, 0x10) != token.world + 0x28
+        || !present(active.body, 0xb8) || copy.queried_body != active.body.address
+        || copy.hit_index != (value_at<std::uint32_t>(active.body.bytes, 0x50) & 0xffffff)
+        || candidate_key == max_address || candidate_key != value_at<std::uint64_t>(active.body.bytes, 0xb0)
+        || !present(copy.output, 0x10) || copy.output_argument != copy.output.address
+        || !present(copy.emitted_entry, 8)) {
+        return false;
+    }
+
+    const auto count = value_at<std::uint32_t>(copy.output.bytes, 8);
+    const auto capacity = value_at<std::uint32_t>(copy.output.bytes, 0xc) & 0x7fffffff;
+    if (count == 0 || count > capacity) {
+        return false;
+    }
+    const auto entries = value_at<std::uint64_t>(copy.output.bytes, 0);
+    const auto offset = static_cast<std::uint64_t>(count - 1) * sizeof(std::uint64_t);
+    return entries != 0 && entries <= max_address - offset - 7
+        && copy.emitted_entry.address == entries + offset
+        && value_at<std::uint64_t>(copy.emitted_entry.bytes, 0) == candidate_key;
 }
 
 bool matches_native_navigation_shape_sample(

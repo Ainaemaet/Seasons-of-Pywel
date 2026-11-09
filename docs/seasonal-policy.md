@@ -399,3 +399,10 @@ full packed handle. Indirect keys need the original seasonal key
 and its separate body resolution. Other contributors can update
 the sample again. Compound children, the alternate world and
 physical player contact still need separate qualification.
+
+The concrete SIMD bounds query at 0x46a7200 reaches the key
+append at 0x46a6e87. It finds a body row using the tree hit index
+and reads the emitted key from body +0xb0. The matcher checks
+the published query owner, its world body manager and the appended
+key against the active membership row. A query may instead pass
+through a checking wrapper, which has a separate receiver path.

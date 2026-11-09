@@ -410,7 +410,7 @@ struct WaterSourceFixture {
         std::array<std::uint8_t, 0x68> context{};
         std::array<std::uint8_t, 0x128> world{};
         std::array<std::uint8_t, 8> page_pointer{};
-        std::array<std::uint8_t, 0x8d> body{};
+        std::array<std::uint8_t, 0xb8> body{};
         const auto image = token.attachment.image_base;
         put(context_slot, 0, context_address);
         put(fallback_slot, 0, world_address);
@@ -506,6 +506,48 @@ struct WaterSourceFixture {
         put(candidates, 0xc, std::uint32_t{4});
         put(candidate, 0, token.token);
         put(candidate, 8, static_cast<std::uint32_t>(token.token));
+        put(body, 0xb0, token.token);
+        constexpr std::uint64_t bounds_owner_address = 0x3d0000;
+        constexpr std::uint64_t bounds_context_address = 0x3e0000;
+        constexpr std::uint64_t output_address = 0x3f0000;
+        constexpr std::uint64_t keys_address = 0x400000;
+        std::array<std::uint8_t, 8> bounds_owner_slot{}, key{};
+        std::array<std::uint8_t, 0x10> bounds_owner{}, key_output{};
+        std::array<std::uint8_t, 0x18> bounds_context{};
+        put(bounds_owner_slot, 0, bounds_owner_address);
+        put(bounds_owner, 0, image + 0x56c4b40);
+        put(bounds_owner, 8, bounds_context_address);
+        put(bounds_context, 8, bounds_owner_address);
+        put(bounds_context, 0x10, world_address + 0x28);
+        put(key_output, 0, keys_address);
+        put(key_output, 8, std::uint32_t{2});
+        put(key_output, 0xc, std::uint32_t{0x80000003});
+        put(key, 0, token.token);
+        const NativeNavigationBoundsKeyCopy bounds_key{
+            0x45b51ae, 0x46a6e87, handle & 0xffffff, bounds_owner_address, image + 0x46a7200,
+            active.body.address, output_address, {world_address + 0xb90, bounds_owner_slot},
+            {bounds_owner_address, bounds_owner}, {bounds_context_address, bounds_context},
+            {output_address, key_output}, {keys_address + 8, key}
+        };
+        const auto matches_bounds_key = [&](const NativeNavigationBoundsKeyCopy& copy) {
+            return matches_native_navigation_bounds_key(*bound, active, copied_world, copy, token.token);
+        };
+        require(matches_bounds_key(bounds_key), "matching SIMD body key refused");
+        auto wrong_key = bounds_key;
+        wrong_key.hit_index++;
+        require(!matches_bounds_key(wrong_key), "unrelated broad-phase hit index admitted");
+        wrong_key = bounds_key;
+        wrong_key.emitted_entry.address -= 8;
+        require(!matches_bounds_key(wrong_key), "earlier broad-phase output entry admitted");
+        put(key_output, 0xc, std::uint32_t{0x80000001});
+        require(!matches_bounds_key(bounds_key), "broad-phase count beyond capacity admitted");
+        put(key_output, 0xc, std::uint32_t{0x80000003});
+        put(body, 0xb0, token.token + 1);
+        require(!matches_bounds_key(bounds_key), "key from another body admitted");
+        put(body, 0xb0, token.token);
+        put(bounds_context, 0x10, world_address + 0x38);
+        require(!matches_bounds_key(bounds_key), "foreign body manager admitted");
+        put(bounds_context, 0x10, world_address + 0x28);
         const std::array<std::uint8_t, 11> before{1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 0};
         auto after = before;
         after.back() = 0x21;
