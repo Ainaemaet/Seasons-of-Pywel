@@ -302,7 +302,7 @@ std::optional<ClimateD3D12TimelineLink> match_d3d12_climate_timeline_link(
     }
 
     return ClimateD3D12TimelineLink{named, copy.upload_id, copy.timeline.address, copy.timeline_generation,
-                                    retained, upload.image_base, copy.entry.address};
+                                    retained, upload.image_base, copy.entry.address, copy.context.address, required};
 }
 
 bool matches_d3d12_climate_fence_poll(
@@ -337,6 +337,63 @@ bool matches_d3d12_climate_fence_poll(
         && value_at<std::uint64_t>(timeline, 0x30) == poll.native_completed_value
         && poll.native_completed_value >= link.required_value
         && cache >= poll.native_completed_value && cache <= max_value;
+}
+
+bool matches_d3d12_climate_direct_completion(
+    const ClimateD3D12TimelineLink& link, const NativeClimateD3D12DirectSubmission& submit,
+    const NativeClimateD3D12FencePoll& poll) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint64_t context_table = 0x60be188;
+    constexpr std::uint64_t queue_table = 0x60be910;
+    constexpr std::uint64_t graphics_table = 0x6132b90;
+
+    if (submit.upload_id != link.upload_id || submit.record_generation == 0
+        || submit.record_generation != submit.execute_generation
+        || submit.record_dispatch_return_rva != 0x3ba490d
+        || submit.execute_dispatch_return_rva != 0x33bd953
+        || submit.signal_dispatch_return_rva != 0x33bd98d
+        || submit.record.return_rva != 0x3b7f722 || submit.close.return_rva != 0x3b76d28
+        || submit.execute.return_rva != 0x3b80ef7 || submit.signal.return_rva != 0x3b80847
+        || submit.record.ordinal == 0 || submit.record.ordinal >= submit.close.ordinal
+        || submit.close.ordinal >= submit.execute.ordinal || submit.execute.ordinal >= submit.signal.ordinal
+        || submit.signal.ordinal >= poll.native_return_ordinal || submit.close_result < 0 || submit.signal_result < 0
+        || !present(submit.graphics, 0x108) || !present(submit.context, 0x8c8) || !present(submit.queue, 0x120)
+        || !present(submit.record_list, 0x10) || !present(submit.execute_list, 0x10)
+        || submit.executed_lists.empty() || link.image_base > std::numeric_limits<std::uint64_t>::max() - graphics_table
+        || !matches_d3d12_climate_fence_poll(link, poll)) {
+        return false;
+    }
+
+    const auto graphics = submit.graphics.bytes;
+    const auto context = submit.context.bytes;
+    const auto queue = submit.queue.bytes;
+    const auto record_list = submit.record_list.bytes;
+    const auto execute_list = submit.execute_list.bytes;
+    const auto graphics_list = value_at<std::uint64_t>(record_list, 8);
+    const auto base_list = value_at<std::uint64_t>(record_list, 0);
+    return submit.graphics.address == link.texture.graphics_texture
+        && value_at<std::uint64_t>(graphics, 0) == link.image_base + graphics_table
+        && value_at<std::uint64_t>(graphics, 0x10) == link.texture.owner
+        && submit.destination_resource != 0 && value_at<std::uint64_t>(graphics, 0x100) == submit.destination_resource
+        && submit.context.address == link.context && value_at<std::uint64_t>(context, 0) == link.image_base + context_table
+        && value_at<std::uint64_t>(context, 0x20) == submit.queue.address
+        && value_at<std::uint64_t>(context, 0x5b0) == link.timeline
+        && value_at<std::uint64_t>(context, 0x5b8) == link.context_value
+        && value_at<std::uint64_t>(context, 0x7f0) == 0
+        && value_at<std::uint64_t>(queue, 0) == link.image_base + queue_table && queue[0x4e] == 2
+        && value_at<std::uint64_t>(queue, 0x118) == link.timeline
+        && value_at<std::uint64_t>(poll.timeline.bytes, 8) == submit.queue.address
+        && submit.execute.receiver != 0 && submit.execute.receiver == submit.signal.receiver
+        && submit.signal_fence == poll.native_receiver && submit.signal_value == link.context_value
+        && link.context_value != 0 && link.context_value <= link.required_value
+        && submit.record_list.address == submit.execute_list.address
+        && value_at<std::uint64_t>(context, 0x8c0) == submit.execute_list.address
+        && graphics_list != 0 && graphics_list == submit.record.receiver && graphics_list == submit.close.receiver
+        && graphics_list == value_at<std::uint64_t>(execute_list, 8)
+        && base_list != 0 && base_list == value_at<std::uint64_t>(execute_list, 0)
+        && base_list == submit.executed_lists.back();
 }
 
 OriginalClimateMap::OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original)

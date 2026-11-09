@@ -102,6 +102,8 @@ struct ClimateD3D12TimelineLink {
     std::uint64_t required_value;
     std::uint64_t image_base;
     std::uint64_t entry_address;
+    std::uint64_t context;
+    std::uint64_t context_value;
 };
 
 // Match the engine's retained timeline demand for this named texture and
@@ -124,12 +126,52 @@ struct NativeClimateD3D12FencePoll {
     CopiedNativeBytes entry;
     // Copy at the consumer comparison, before the texture slot is cleared.
     CopiedNativeBytes timeline;
+    std::uint64_t native_return_ordinal;
 };
 
 // Match a fresh native completed-value read and the engine's subsequent
 // comparison for this retained demand. This only qualifies the fence poll.
 bool matches_d3d12_climate_fence_poll(
     const ClimateD3D12TimelineLink& link, const NativeClimateD3D12FencePoll& poll) noexcept;
+
+struct NativeClimateD3D12Observation {
+    std::uint32_t return_rva;
+    std::uint64_t ordinal;
+    std::uint64_t receiver;
+};
+
+struct NativeClimateD3D12DirectSubmission {
+    std::uint64_t upload_id;
+    // The collector correlates the same list recording, including Reset.
+    std::uint64_t record_generation;
+    std::uint64_t execute_generation;
+    // Dispatch return sites on the respective captured call stacks.
+    std::uint32_t record_dispatch_return_rva;
+    std::uint32_t execute_dispatch_return_rva;
+    std::uint32_t signal_dispatch_return_rva;
+    NativeClimateD3D12Observation record;
+    NativeClimateD3D12Observation close;
+    NativeClimateD3D12Observation execute;
+    NativeClimateD3D12Observation signal;
+    std::int32_t close_result;
+    std::int32_t signal_result;
+    std::uint64_t destination_resource;
+    std::uint64_t signal_fence;
+    std::uint64_t signal_value;
+    CopiedNativeBytes graphics;
+    CopiedNativeBytes context;
+    CopiedNativeBytes queue;
+    CopiedNativeBytes record_list;
+    CopiedNativeBytes execute_list;
+    // Copied from the actual ExecuteCommandLists array, with its passed count.
+    std::span<const std::uint64_t> executed_lists;
+};
+
+// Check observed recording, closure, Execute, Signal and a later poll on
+// the direct owned-context lane 2 path. Ordinals come from one collector.
+bool matches_d3d12_climate_direct_completion(
+    const ClimateD3D12TimelineLink& link, const NativeClimateD3D12DirectSubmission& submit,
+    const NativeClimateD3D12FencePoll& poll) noexcept;
 
 enum class ClimateUploadFormat { unknown, rgba8 };
 

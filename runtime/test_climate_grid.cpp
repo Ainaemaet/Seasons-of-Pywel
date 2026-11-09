@@ -111,7 +111,7 @@ void check_native_owner()
     std::array<std::uint8_t, 0x38> reference{};
     std::array<std::uint8_t, 0x80> owner{};
     std::array<std::uint8_t, 0x30> file{};
-    std::array<std::uint8_t, 0xaf> graphics{};
+    std::array<std::uint8_t, 0x108> graphics{};
     const auto put = [](auto& data, std::size_t offset, std::uint64_t word) {
         for (std::size_t i = 0; i < sizeof(word); ++i) {
             data[offset + i] = static_cast<std::uint8_t>(word >> (8 * i));
@@ -151,7 +151,7 @@ void check_native_owner()
     require(matches_d3d12_climate_upload_call(*named, upload), "matching D3D12 initial-data call refused");
     graphics[0xae] = 1;
 
-    std::array<std::uint8_t, 0x7f8> context{};
+    std::array<std::uint8_t, 0x8c8> context{};
     std::array<std::uint8_t, 0x10> timeline{};
     std::array<std::uint8_t, 0x50> slot_owner{};
     std::array<std::uint8_t, 0x10> entry{};
@@ -184,12 +184,13 @@ void check_native_owner()
     std::array<std::uint8_t, 0x40> polled_timeline{};
     constexpr std::uint64_t native_fence = 0x1ac000;
     put(polled_timeline, 0, upload.image_base + 0x60be980);
+    put(polled_timeline, 8, slot_owner_address);
     put(polled_timeline, 0x28, 24);
     put(polled_timeline, 0x30, 21);
     put(polled_timeline, 0x38, native_fence);
     const pywel::NativeClimateD3D12FencePoll poll{
         *named, upload.upload_id, 32, 0x3c07a66, 0x33ba094, 0x3b74dd3, timeline_address,
-        native_fence, 21, linked.entry, {timeline_address, polled_timeline}
+        native_fence, 21, linked.entry, {timeline_address, polled_timeline}, 50
     };
     using pywel::matches_d3d12_climate_fence_poll;
     require(matches_d3d12_climate_fence_poll(*demand, poll), "fresh native fence completion was refused");
@@ -219,6 +220,70 @@ void check_native_owner()
     put(polled_timeline, 0x28, wrong_poll.native_completed_value);
     put(polled_timeline, 0x30, wrong_poll.native_completed_value);
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "device removal sentinel accepted");
+
+    put(polled_timeline, 0x28, 24);
+    put(polled_timeline, 0x30, 21);
+    std::array<std::uint8_t, 0x120> queue{};
+    std::array<std::uint8_t, 0x10> command_list{};
+    constexpr std::uint64_t command_list_address = 0x1e0000;
+    constexpr std::uint64_t base_list = 0x1e1000;
+    constexpr std::uint64_t graphics_list = 0x1e2000;
+    constexpr std::uint64_t native_queue = 0x1e3000;
+    constexpr std::uint64_t destination = 0x1e4000;
+    const std::array<std::uint64_t, 2> submitted_lists{0x1e5000, base_list};
+    put(graphics, 0x100, destination);
+    put(context, 0, image_base + 0x60be188);
+    put(context, 0x20, slot_owner_address);
+    put(context, 0x8c0, command_list_address);
+    put(queue, 0, image_base + 0x60be910);
+    queue[0x4e] = 2;
+    put(queue, 0x118, timeline_address);
+    put(command_list, 0, base_list);
+    put(command_list, 8, graphics_list);
+    const pywel::NativeClimateD3D12DirectSubmission submit{
+        upload.upload_id, 15, 15, 0x3ba490d, 0x33bd953, 0x33bd98d,
+        {0x3b7f722, 10, graphics_list}, {0x3b76d28, 20, graphics_list},
+        {0x3b80ef7, 30, native_queue}, {0x3b80847, 40, native_queue},
+        0, 0, destination, native_fence, 17, copy.graphics_texture, {context_address, context},
+        {slot_owner_address, queue}, {command_list_address, command_list},
+        {command_list_address, command_list}, submitted_lists
+    };
+    using pywel::matches_d3d12_climate_direct_completion;
+    require(matches_d3d12_climate_direct_completion(*demand, submit, poll),
+            "direct submission refused with a later matching fence poll");
+    auto wrong_submit = submit;
+    wrong_submit.execute_generation++;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "reset command list accepted");
+    wrong_submit = submit;
+    wrong_submit.destination_resource++;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "another destination accepted");
+    wrong_submit = submit;
+    wrong_submit.close_result = -1;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "failed command list close accepted");
+    wrong_submit = submit;
+    wrong_submit.executed_lists = wrong_submit.executed_lists.first(1);
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "missing command list accepted");
+    wrong_submit = submit;
+    wrong_submit.signal.receiver++;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "signal from another queue accepted");
+    wrong_submit = submit;
+    wrong_submit.signal.ordinal = wrong_submit.execute.ordinal;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "unordered signal accepted");
+    wrong_submit = submit;
+    wrong_submit.signal_result = -1;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "failed signal accepted");
+    wrong_submit = submit;
+    wrong_submit.signal_value = demand->required_value;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "merged demand used as signal value");
+    wrong_submit = submit;
+    wrong_submit.signal_fence++;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "unrelated signal fence accepted");
+    wrong_poll = poll;
+    wrong_poll.native_return_ordinal = submit.signal.ordinal - 1;
+    require(!matches_d3d12_climate_direct_completion(*demand, submit, wrong_poll), "poll before signal accepted");
+    wrong_submit = submit;
+    wrong_submit.signal_dispatch_return_rva = 0x33bd7dd;
+    require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "signal before Execute accepted");
 
     auto wrong_link = linked;
     wrong_link.previous_entry = {};
@@ -401,7 +466,7 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, 8 fence-poll refusals, "
+                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, 8 fence-poll refusals, 11 direct submission refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
