@@ -137,7 +137,9 @@ climate loader, texture and field windows for game build 2.04.08. The field
 windows include the ordinary and alternate completion stores. On a matching
 base profile, the bootstrap separately checks 3,268 bytes from the D3D12
 climate capture route. The calendar remains available if those additional
-windows differ.
+windows differ. If both disk profiles match, the ASI logs a separate result
+from the copied PE header and mapped climate windows in its own main image.
+The pinned profile requires the executable at its preferred base.
 
 On a matching host, the bootstrap reads the optional local
 `PywelClimate.calendar` profile using the same parser as the offline checker.
@@ -164,7 +166,9 @@ The standalone fixture reads the game executable as a file. Its other inputs
 are scratch paths named `CrimsonDesert.exe` in separate directories for
 the short, same-size wrong-content, and missing-image cases. With calendar
 fixtures and an image altered only in a D3D12 capture window, the test also
-checks that capture is refused while calendar startup succeeds.
+checks that capture is refused while calendar startup succeeds. The
+fixture's `--mapped` mode checks copied header and RVA windows using the
+local PE-derived test data, without loading the game.
 
 - [Ultimate ASI Loader entry point and loading configuration](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/master/readme.md?plain=1)
 - [Microsoft DLL entry point guidance](https://learn.microsoft.com/en-us/windows/win32/Dlls/dynamic-link-library-best-practices)

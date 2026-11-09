@@ -59,7 +59,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) noexcept
 }
 
 // Ultimate ASI Loader invokes this after loading the DLL with its normal
-// deferred loading setting. Bootstrap uses bounded on-disk reads.
+// deferred loading setting. Bootstrap checks bounded disk and main-image ranges.
 extern "C" __declspec(dllexport) void InitializeASI() noexcept
 {
     if (!self || initialized.test_and_set(std::memory_order_relaxed)) {
@@ -70,7 +70,10 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
         const auto plugin = module_path(self);
         if (plugin.has_parent_path()) {
             const auto directory = plugin.parent_path();
-            const auto status = pywel::inspect_startup(host, directory);
+            auto status = pywel::inspect_startup(host, directory);
+            if (status.climate_capture == pywel::HostStatus::matching_disk_profile) {
+                status.climate_image = pywel::inspect_current_climate_image();
+            }
             if (status.host != pywel::HostStatus::other_process) {
                 record_boot(directory, status);
             }

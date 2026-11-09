@@ -1,7 +1,12 @@
 #include "bootstrap_windows.hpp"
 
+#include <algorithm>
+#include <array>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -76,13 +81,103 @@ void verify_climate_refusal(const std::filesystem::path& changed_image, const st
     std::cout << "Altered climate window refused while the base host and calendar passed\n";
 }
 
+constexpr std::uint64_t pinned_base = 0x140000000;
+
+struct MappedRange {
+    std::uint32_t rva = 0;
+    std::vector<std::uint8_t> bytes;
+};
+
+struct MappedClimateFixture {
+    std::array<MappedRange, 69> ranges;
+    std::size_t reads = 0;
+};
+
+std::size_t read_mapped_fixture(void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept
+{
+    auto& fixture = *static_cast<MappedClimateFixture*>(context);
+    ++fixture.reads;
+    if (address < pinned_base) {
+        return 0;
+    }
+    const auto match = std::ranges::find(fixture.ranges, address - pinned_base, &MappedRange::rva);
+    if (match == fixture.ranges.end()) {
+        return 0;
+    }
+    const auto count = std::min(match->bytes.size(), destination.size());
+    std::copy_n(match->bytes.begin(), count, destination.begin());
+    return count;
+}
+
+void verify_mapped_climate(const std::filesystem::path& file)
+{
+    using pywel::ClimateImageStatus;
+    MappedClimateFixture fixture{};
+    std::ifstream input(file, std::ios::binary);
+    require(static_cast<bool>(input), "could not open mapped climate fixture");
+    for (auto& range : fixture.ranges) {
+        std::uint32_t length = 0;
+        require(input.read(reinterpret_cast<char*>(&range.rva), sizeof(range.rva))
+                && input.read(reinterpret_cast<char*>(&length), sizeof(length))
+                && length > 0 && length <= 1024, "invalid mapped climate fixture range");
+        range.bytes.resize(length);
+        require(static_cast<bool>(input.read(reinterpret_cast<char*>(range.bytes.data()), length)),
+                "mapped climate fixture range truncated");
+    }
+    require(input.peek() == std::char_traits<char>::eof(), "mapped climate fixture has extra data");
+    const auto verify = [&] {
+        fixture.reads = 0;
+        return pywel::inspect_climate_image(pinned_base, read_mapped_fixture, &fixture);
+    };
+    require(verify() == ClimateImageStatus::matching_profile && fixture.reads == fixture.ranges.size(),
+            "matching fixed-base image refused");
+    fixture.reads = 0;
+    require(pywel::inspect_climate_image(pinned_base + 0x1000, read_mapped_fixture, &fixture)
+            == ClimateImageStatus::different_base && fixture.reads == 0, "different base was read or admitted");
+    require(pywel::inspect_climate_image(pinned_base, nullptr, nullptr)
+            == ClimateImageStatus::unavailable_range, "missing reader admitted");
+
+    auto& header = fixture.ranges.front().bytes;
+    header.front() ^= std::uint8_t{1};
+    require(verify() == ClimateImageStatus::different_profile && fixture.reads == 1,
+            "changed headers admitted or extra ranges read");
+    header.front() ^= std::uint8_t{1};
+
+    auto& last = fixture.ranges.back();
+    last.bytes.back() ^= std::uint8_t{1};
+    require(verify() == ClimateImageStatus::different_profile, "changed mapped climate code admitted");
+    last.bytes.back() ^= std::uint8_t{1};
+
+    const auto rva = last.rva;
+    last.rva = 0x11613074;
+    require(verify() == ClimateImageStatus::unavailable_range, "disk offset accepted in place of the mapped RVA");
+    last.rva = rva;
+    last.bytes.pop_back();
+    require(verify() == ClimateImageStatus::unavailable_range, "partial mapped range admitted");
+
+    pywel::StartupStatus status{pywel::HostStatus::matching_disk_profile};
+    status.climate_capture = pywel::HostStatus::matching_disk_profile;
+    status.climate_image = ClimateImageStatus::different_profile;
+    const auto message = pywel::describe_startup(status);
+    require(message.find("climate capture disk profile matched, loaded profile differs") != std::string::npos,
+            "loaded mismatch was not distinguished from the disk match");
+    require(pywel::inspect_current_climate_image() != ClimateImageStatus::matching_profile,
+            "test executable admitted as a loaded game image");
+    std::cout << "Mapped climate profile verified with 69 copied ranges and 7 refusal cases\n";
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
 try {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--mapped") {
+        verify_mapped_climate(argv[2]);
+        return 0;
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
-                     "<missing image> [profile fixtures [climate-only changed image]]\n";
+                     "<missing image> [profile fixtures [climate-only changed image]]\n"
+                     "   or: test_bootstrap --mapped <copied image fixture>\n";
         return 2;
     }
     using pywel::HostStatus;

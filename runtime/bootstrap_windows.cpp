@@ -18,6 +18,7 @@ namespace {
 struct DiskWindow {
     std::streamoff offset;
     unsigned long bytes;
+    std::uint32_t rva = 0;
 };
 
 constexpr std::streamoff image_size = 326872984;
@@ -72,77 +73,89 @@ constexpr DiskDigest disk_profile{
     0xd6, 0x73, 0xad, 0x1c, 0x87, 0xd9, 0xde, 0x0a, 0x62, 0x0e, 0x57, 0x7b, 0xf0, 0x17, 0x83, 0x27,
 };
 
-// Additional raw PE windows for the owned-context D3D12 climate route.
-// The build evidence records each window and its source anchors.
-constexpr std::array climate_capture_windows{
-    DiskWindow{0x2f01b31, 58},
-    DiskWindow{0x2f01ba4, 11},
-    DiskWindow{0x31712e0, 134},
-    DiskWindow{0x33b9488, 32},
-    DiskWindow{0x33b9564, 32},
-    DiskWindow{0x33bcae5, 32},
-    DiskWindow{0x33bcc2d, 46},
-    DiskWindow{0x33bcd47, 70},
-    DiskWindow{0x33bce01, 33},
-    DiskWindow{0x3b741c0, 29},
-    DiskWindow{0x3b75be6, 40},
-    DiskWindow{0x3b76117, 26},
-    DiskWindow{0x3b7ea11, 35},
-    DiskWindow{0x3b7ea73, 40},
-    DiskWindow{0x3b7eae6, 60},
-    DiskWindow{0x3b7f866, 51},
-    DiskWindow{0x3b7f9d8, 30},
-    DiskWindow{0x3b7fa58, 107},
-    DiskWindow{0x3b7faee, 53},
-    DiskWindow{0x3b7fb80, 95},
-    DiskWindow{0x3b7fc12, 71},
-    DiskWindow{0x3b80084, 20},
-    DiskWindow{0x3b8021c, 15},
-    DiskWindow{0x3b802cf, 40},
-    DiskWindow{0x3ba38dc, 7},
-    DiskWindow{0x3ba3964, 34},
-    DiskWindow{0x3ba39e8, 55},
-    DiskWindow{0x3ba3ad0, 7},
-    DiskWindow{0x3ba3b5a, 155},
-    DiskWindow{0x3ba3c20, 275},
-    DiskWindow{0x3ba5812, 35},
-    DiskWindow{0x3bab534, 70},
-    DiskWindow{0x3bb68f8, 49},
-    DiskWindow{0x3bb7a80, 263},
-    DiskWindow{0x3bc79b4, 4},
-    DiskWindow{0x3c04de2, 84},
-    DiskWindow{0x3c0694e, 17},
-    DiskWindow{0x3c06ab0, 67},
-    DiskWindow{0x3c06ce5, 47},
-    DiskWindow{0x3c06d2d, 94},
-    DiskWindow{0x3c06e30, 76},
-    DiskWindow{0x3c06eb0, 40},
-    DiskWindow{0x3c06ee4, 41},
-    DiskWindow{0x3c072ef, 12},
-    DiskWindow{0x3c07317, 4},
-    DiskWindow{0x4100723, 10},
-    DiskWindow{0x4144751, 56},
-    DiskWindow{0x41447eb, 12},
-    DiskWindow{0x416b77c, 22},
-    DiskWindow{0x416b9fd, 56},
-    DiskWindow{0x416ba4b, 26},
-    DiskWindow{0x60bd5e8, 24},
-    DiskWindow{0x60bdc48, 8},
-    DiskWindow{0x60bdd10, 32},
-    DiskWindow{0x60bdd60, 56},
-    DiskWindow{0x6122378, 16},
-    DiskWindow{0x6122400, 24},
-    DiskWindow{0x6130ee0, 8},
-    DiskWindow{0x61320a8, 8},
-    DiskWindow{0x61320b8, 8},
-    DiskWindow{0x6132138, 8},
-    DiskWindow{0xf3dade5, 71},
-    DiskWindow{0x10b0bcfb, 42},
-    DiskWindow{0x115ffeb4, 10},
-    DiskWindow{0x11600987, 123},
-    DiskWindow{0x116073ad, 10},
-    DiskWindow{0x11607ef8, 24},
-    DiskWindow{0x11613074, 18},
+// The pinned PE strips relocations. Each capture window records its raw
+// offset and its mapped RVA. The first entry is the shared PE header.
+constexpr std::uint64_t climate_image_base = 0x140000000;
+constexpr std::uint32_t climate_image_size = 0x13cc4000;
+constexpr std::array climate_image_windows{
+    DiskWindow{0x0, 1024, 0x0},
+    DiskWindow{0x2f01b31, 58, 0x2f02731},
+    DiskWindow{0x2f01ba4, 11, 0x2f027a4},
+    DiskWindow{0x31712e0, 134, 0x3171ee0},
+    DiskWindow{0x33b9488, 32, 0x33ba088},
+    DiskWindow{0x33b9564, 32, 0x33ba164},
+    DiskWindow{0x33bcae5, 32, 0x33bd6e5},
+    DiskWindow{0x33bcc2d, 46, 0x33bd82d},
+    DiskWindow{0x33bcd47, 70, 0x33bd947},
+    DiskWindow{0x33bce01, 33, 0x33bda01},
+    DiskWindow{0x3b741c0, 29, 0x3b74dc0},
+    DiskWindow{0x3b75be6, 40, 0x3b767e6},
+    DiskWindow{0x3b76117, 26, 0x3b76d17},
+    DiskWindow{0x3b7ea11, 35, 0x3b7f611},
+    DiskWindow{0x3b7ea73, 40, 0x3b7f673},
+    DiskWindow{0x3b7eae6, 60, 0x3b7f6e6},
+    DiskWindow{0x3b7f866, 51, 0x3b80466},
+    DiskWindow{0x3b7f9d8, 30, 0x3b805d8},
+    DiskWindow{0x3b7fa58, 107, 0x3b80658},
+    DiskWindow{0x3b7faee, 53, 0x3b806ee},
+    DiskWindow{0x3b7fb80, 95, 0x3b80780},
+    DiskWindow{0x3b7fc12, 71, 0x3b80812},
+    DiskWindow{0x3b80084, 20, 0x3b80c84},
+    DiskWindow{0x3b8021c, 15, 0x3b80e1c},
+    DiskWindow{0x3b802cf, 40, 0x3b80ecf},
+    DiskWindow{0x3ba38dc, 7, 0x3ba44dc},
+    DiskWindow{0x3ba3964, 34, 0x3ba4564},
+    DiskWindow{0x3ba39e8, 55, 0x3ba45e8},
+    DiskWindow{0x3ba3ad0, 7, 0x3ba46d0},
+    DiskWindow{0x3ba3b5a, 155, 0x3ba475a},
+    DiskWindow{0x3ba3c20, 275, 0x3ba4820},
+    DiskWindow{0x3ba5812, 35, 0x3ba6412},
+    DiskWindow{0x3bab534, 70, 0x3bac134},
+    DiskWindow{0x3bb68f8, 49, 0x3bb74f8},
+    DiskWindow{0x3bb7a80, 263, 0x3bb8680},
+    DiskWindow{0x3bc79b4, 4, 0x3bc85b4},
+    DiskWindow{0x3c04de2, 84, 0x3c059e2},
+    DiskWindow{0x3c0694e, 17, 0x3c0754e},
+    DiskWindow{0x3c06ab0, 67, 0x3c076b0},
+    DiskWindow{0x3c06ce5, 47, 0x3c078e5},
+    DiskWindow{0x3c06d2d, 94, 0x3c0792d},
+    DiskWindow{0x3c06e30, 76, 0x3c07a30},
+    DiskWindow{0x3c06eb0, 40, 0x3c07ab0},
+    DiskWindow{0x3c06ee4, 41, 0x3c07ae4},
+    DiskWindow{0x3c072ef, 12, 0x3c07eef},
+    DiskWindow{0x3c07317, 4, 0x3c07f17},
+    DiskWindow{0x4100723, 10, 0x4101323},
+    DiskWindow{0x4144751, 56, 0x4145351},
+    DiskWindow{0x41447eb, 12, 0x41453eb},
+    DiskWindow{0x416b77c, 22, 0x416c37c},
+    DiskWindow{0x416b9fd, 56, 0x416c5fd},
+    DiskWindow{0x416ba4b, 26, 0x416c64b},
+    DiskWindow{0x60bd5e8, 24, 0x60be1e8},
+    DiskWindow{0x60bdc48, 8, 0x60be848},
+    DiskWindow{0x60bdd10, 32, 0x60be910},
+    DiskWindow{0x60bdd60, 56, 0x60be960},
+    DiskWindow{0x6122378, 16, 0x6122f78},
+    DiskWindow{0x6122400, 24, 0x6123000},
+    DiskWindow{0x6130ee0, 8, 0x6131ae0},
+    DiskWindow{0x61320a8, 8, 0x6132ca8},
+    DiskWindow{0x61320b8, 8, 0x6132cb8},
+    DiskWindow{0x6132138, 8, 0x6132d38},
+    DiskWindow{0xf3dade5, 71, 0xf8e7fe5},
+    DiskWindow{0x10b0bcfb, 42, 0x11018efb},
+    DiskWindow{0x115ffeb4, 10, 0x11b0d0b4},
+    DiskWindow{0x11600987, 123, 0x11b0db87},
+    DiskWindow{0x116073ad, 10, 0x11b145ad},
+    DiskWindow{0x11607ef8, 24, 0x11b150f8},
+    DiskWindow{0x11613074, 18, 0x11b20274},
+};
+static_assert(std::ranges::all_of(climate_image_windows, [](const DiskWindow& window) {
+    return window.rva < climate_image_size && window.bytes <= climate_image_size - window.rva;
+}));
+constexpr auto climate_capture_windows = std::span(climate_image_windows).subspan<1>();
+constexpr auto climate_header_window = std::span(climate_image_windows).first<1>();
+constexpr DiskDigest climate_header_profile{
+    0x92, 0x05, 0xae, 0xb4, 0xcc, 0x85, 0x33, 0x0b, 0x7a, 0xa7, 0xf9, 0x26, 0x8c, 0xeb, 0xcb, 0x6d,
+    0x23, 0x8d, 0x74, 0xb2, 0x98, 0x02, 0x61, 0x9d, 0x33, 0x40, 0xdd, 0x55, 0xcb, 0xc5, 0x8e, 0xc3,
 };
 constexpr DiskDigest climate_capture_profile{
     0x72, 0x07, 0xbc, 0x1e, 0xde, 0x00, 0xe5, 0x1a, 0x81, 0x47, 0x33, 0x26, 0xd7, 0xf1, 0xb1, 0x6a,
@@ -175,7 +188,8 @@ struct Hasher {
     }
 };
 
-HostStatus check_disk_windows(std::ifstream& file, std::span<const DiskWindow> windows, const DiskDigest& expected)
+template<class ReadWindow>
+HostStatus check_windows(std::span<const DiskWindow> windows, const DiskDigest& expected, ReadWindow read)
 {
     Hasher hasher;
     if (BCryptOpenAlgorithmProvider(&hasher.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0
@@ -185,9 +199,7 @@ HostStatus check_disk_windows(std::ifstream& file, std::span<const DiskWindow> w
 
     std::array<std::uint8_t, 1686> bytes{};
     for (const auto& window : windows) {
-        if (window.bytes > bytes.size()
-                || !file.seekg(window.offset)
-                || !file.read(reinterpret_cast<char*>(bytes.data()), window.bytes)) {
+        if (window.bytes > bytes.size() || !read(window, std::span(bytes).first(window.bytes))) {
             return HostStatus::unreadable;
         }
         if (BCryptHashData(hasher.hash, bytes.data(), window.bytes, 0) < 0) {
@@ -199,6 +211,43 @@ HostStatus check_disk_windows(std::ifstream& file, std::span<const DiskWindow> w
         return HostStatus::crypto_error;
     }
     return observed == expected ? HostStatus::matching_disk_profile : HostStatus::different_profile;
+}
+
+std::size_t read_current_image(void* module, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
+{
+    auto remaining = bytes;
+    while (!remaining.empty()) {
+        const auto* source = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(address));
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(source, &info, sizeof(info)) != sizeof(info) || info.AllocationBase != module
+            || info.Type != MEM_IMAGE || info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+            return 0;
+        }
+        const auto region_base = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+        if (address < region_base || address - region_base >= info.RegionSize) {
+            return 0;
+        }
+        const auto chunk = std::min<std::size_t>(remaining.size(), info.RegionSize - (address - region_base));
+        SIZE_T copied = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), source, remaining.data(), chunk, &copied) || copied != chunk) {
+            return 0;
+        }
+        address += chunk;
+        remaining = remaining.subspan(chunk);
+    }
+    return bytes.size();
+}
+
+const char* describe_climate_image(ClimateImageStatus status) noexcept
+{
+    switch (status) {
+    case ClimateImageStatus::matching_profile: return "loaded profile matched";
+    case ClimateImageStatus::different_base: return "loaded image base differs";
+    case ClimateImageStatus::unavailable_range: return "loaded image range unavailable";
+    case ClimateImageStatus::different_profile: return "loaded profile differs";
+    case ClimateImageStatus::crypto_error: return "loaded image SHA-256 unavailable";
+    }
+    return "unrecognized loaded image state";
 }
 
 struct GameProfiles {
@@ -219,11 +268,15 @@ GameProfiles inspect_game_profiles(const std::filesystem::path& image, bool chec
         return {HostStatus::wrong_size};
     }
 
-    const auto host = check_disk_windows(file, disk_windows, disk_profile);
+    const auto read = [&file](const DiskWindow& window, std::span<std::uint8_t> destination) {
+        return file.seekg(window.offset)
+            && file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(destination.size()));
+    };
+    const auto host = check_windows(disk_windows, disk_profile, read);
     if (host != HostStatus::matching_disk_profile || !check_climate) {
         return {host};
     }
-    return {host, check_disk_windows(file, climate_capture_windows, climate_capture_profile)};
+    return {host, check_windows(climate_capture_windows, climate_capture_profile, read)};
 }
 
 }  // namespace
@@ -231,6 +284,37 @@ GameProfiles inspect_game_profiles(const std::filesystem::path& image, bool chec
 HostStatus inspect_game_file(const std::filesystem::path& image)
 {
     return inspect_game_profiles(image, false).host;
+}
+
+ClimateImageStatus inspect_climate_image(std::uint64_t image_base, ClimateImageReader read, void* context)
+{
+    if (image_base != climate_image_base) {
+        return ClimateImageStatus::different_base;
+    }
+    if (!read) {
+        return ClimateImageStatus::unavailable_range;
+    }
+    const auto read_window = [=](const DiskWindow& window, std::span<std::uint8_t> destination) {
+        return read(context, image_base + window.rva, destination) == destination.size();
+    };
+    const auto header = check_windows(climate_header_window, climate_header_profile, read_window);
+    const auto result = header == HostStatus::matching_disk_profile
+        ? check_windows(climate_capture_windows, climate_capture_profile, read_window) : header;
+    switch (result) {
+    case HostStatus::matching_disk_profile: return ClimateImageStatus::matching_profile;
+    case HostStatus::different_profile: return ClimateImageStatus::different_profile;
+    case HostStatus::crypto_error: return ClimateImageStatus::crypto_error;
+    default: return ClimateImageStatus::unavailable_range;
+    }
+}
+
+ClimateImageStatus inspect_current_climate_image()
+{
+    const auto module = GetModuleHandleW(nullptr);
+    if (!module) {
+        return ClimateImageStatus::unavailable_range;
+    }
+    return inspect_climate_image(reinterpret_cast<std::uintptr_t>(module), read_current_image, module);
 }
 
 const char* describe_host(HostStatus status) noexcept
@@ -334,6 +418,10 @@ std::string describe_startup(const StartupStatus& status)
     if (status.climate_capture) {
         message += ", climate capture ";
         message += describe_host(*status.climate_capture);
+        if (status.climate_image) {
+            message += ", ";
+            message += describe_climate_image(*status.climate_image);
+        }
     }
     return message;
 }
