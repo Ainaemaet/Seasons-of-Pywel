@@ -311,13 +311,13 @@ still requires live observation.
 ### Startup capture profile
 
 For 2.04.08 the existing Windows bootstrap checks the base profile first.
-A separate SHA-256 covers 3,246 additional bytes in 68 raw PE windows for
-the verified D3D12 route. These windows cover the initial-data call, staging
-reservation and validation, command recording and submission, and the fence
-getter. The earlier generic Map lead is excluded. A capture-window
-mismatch leaves the calendar request available. The status covers the
-selected on-disk windows. The ASI checks the mapped image separately after
-both disk checks pass.
+A separate SHA-256 covers 5,113 bytes in 93 raw PE windows for the D3D12
+route. These include the initial-data and staging calls, recording and
+submission, queue and fence construction, primary assignment, native queue
+binding and the known retirement sites. The profile also covers the
+alternate queue type and its adoption site, which the D3D12 observer refuses.
+A capture-window mismatch leaves the calendar request available. The ASI
+checks the mapped image separately after both disk checks pass.
 
 An observation producer supplies readable views from the verified native
 phase while the source is still valid. The capture buffer copies every byte
@@ -336,16 +336,17 @@ arguments, Execute array and name bytes before replay.
 
 The pinned PE strips base relocations and has an empty relocation data
 directory. The loaded check requires base `0x140000000`. It checks the
-1,024-byte header first and then the 68 windows at their mapped RVAs in the
+1,024-byte header first and then the 93 windows at their mapped RVAs in the
 same digest order as the disk profile. The ASI copies only committed image
 ranges of its own main module, refuses guard and inaccessible pages, and
 requires a complete copy. A range that spans page regions is checked in
 chunks. The bootstrap reports disk and loaded results separately.
 
 The offline fixture reconstructs only the approved ranges from the pinned
-file. It checks wrong base, changed header and code bytes, unavailable
-ranges and short reads. The ASI build contains the passive startup check.
-Live startup and callback coverage remain pending.
+file. It checks wrong base, changed header, changed queue binding and fence
+lifetime code, unavailable ranges and short reads. The checked windows do
+not cover mutable game state or establish native callback coverage. The ASI
+build contains the passive startup check. Live startup remains pending.
 
 ### Named worker capture
 

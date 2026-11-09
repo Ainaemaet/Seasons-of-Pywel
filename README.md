@@ -135,9 +135,9 @@ export. Use the loader's normal deferred setting for this candidate.
 executable filename and length, then hashes 6,576 on-disk bytes from the pinned PE,
 climate loader, texture and field windows for game build 2.04.08. The field
 windows include the ordinary and alternate completion stores. On a matching
-base profile, the bootstrap separately checks 3,268 bytes from the D3D12
-climate capture route. The calendar remains available if those additional
-windows differ. If both disk profiles match, the ASI logs a separate result
+base profile, the bootstrap separately checks 5,113 bytes across 93
+D3D12 climate capture windows, including queue and fence startup and
+retirement. The calendar remains available if those windows differ. If both disk profiles match, the ASI logs a separate result
 from the copied PE header and mapped climate windows in its own main image.
 The pinned profile requires the executable at its preferred base.
 

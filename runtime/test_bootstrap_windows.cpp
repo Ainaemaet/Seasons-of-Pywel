@@ -89,7 +89,7 @@ struct MappedRange {
 };
 
 struct MappedClimateFixture {
-    std::array<MappedRange, 69> ranges;
+    std::vector<MappedRange> ranges;
     std::size_t reads = 0;
 };
 
@@ -115,7 +115,9 @@ void verify_mapped_climate(const std::filesystem::path& file)
     MappedClimateFixture fixture{};
     std::ifstream input(file, std::ios::binary);
     require(static_cast<bool>(input), "could not open mapped climate fixture");
-    for (auto& range : fixture.ranges) {
+    while (input.peek() != std::char_traits<char>::eof()) {
+        require(fixture.ranges.size() < 128, "too many mapped climate fixture ranges");
+        auto& range = fixture.ranges.emplace_back();
         std::uint32_t length = 0;
         require(input.read(reinterpret_cast<char*>(&range.rva), sizeof(range.rva))
                 && input.read(reinterpret_cast<char*>(&length), sizeof(length))
@@ -124,7 +126,6 @@ void verify_mapped_climate(const std::filesystem::path& file)
         require(static_cast<bool>(input.read(reinterpret_cast<char*>(range.bytes.data()), length)),
                 "mapped climate fixture range truncated");
     }
-    require(input.peek() == std::char_traits<char>::eof(), "mapped climate fixture has extra data");
     const auto verify = [&] {
         fixture.reads = 0;
         return pywel::inspect_climate_image(pinned_base, read_mapped_fixture, &fixture);
@@ -143,16 +144,29 @@ void verify_mapped_climate(const std::filesystem::path& file)
             "changed headers admitted or extra ranges read");
     header.front() ^= std::uint8_t{1};
 
-    auto& last = fixture.ranges.back();
-    last.bytes.back() ^= std::uint8_t{1};
-    require(verify() == ClimateImageStatus::different_profile, "changed mapped climate code admitted");
-    last.bytes.back() ^= std::uint8_t{1};
+    struct ChangedInstruction {
+        std::uint32_t window_rva, instruction_rva;
+    };
+    for (const auto change : std::array{
+             ChangedInstruction{0x11018da0, 0x11018fa0}, // Native queue binding return.
+             ChangedInstruction{0x3b814f0, 0x3b8151a},  // Fence release call.
+             ChangedInstruction{0xf8e7fe5, 0xf8e802c}   // Primary fence assignment boundary.
+         }) {
+        const auto range = std::ranges::find(fixture.ranges, change.window_rva, &MappedRange::rva);
+        const auto index = change.instruction_rva - change.window_rva;
+        require(range != fixture.ranges.end() && index < range->bytes.size(), "missing startup or lifetime fixture range");
+        range->bytes[index] ^= std::uint8_t{1};
+        require(verify() == ClimateImageStatus::different_profile, "changed mapped startup or retirement code admitted");
+        range->bytes[index] ^= std::uint8_t{1};
+    }
 
-    const auto rva = last.rva;
-    last.rva = 0x11613074;
+    constexpr std::uint32_t queue_rva = 0x11018da0;
+    const auto queue = std::ranges::find(fixture.ranges, queue_rva, &MappedRange::rva);
+    require(queue != fixture.ranges.end(), "missing native queue initialization range");
+    queue->rva = 0x10b0bba0;
     require(verify() == ClimateImageStatus::unavailable_range, "disk offset accepted in place of the mapped RVA");
-    last.rva = rva;
-    last.bytes.pop_back();
+    queue->rva = queue_rva;
+    queue->bytes.pop_back();
     require(verify() == ClimateImageStatus::unavailable_range, "partial mapped range admitted");
 
     pywel::StartupStatus status{pywel::HostStatus::matching_disk_profile};
@@ -163,7 +177,8 @@ void verify_mapped_climate(const std::filesystem::path& file)
             "loaded mismatch was not distinguished from the disk match");
     require(pywel::inspect_current_climate_image() != ClimateImageStatus::matching_profile,
             "test executable admitted as a loaded game image");
-    std::cout << "Mapped climate profile verified with 69 copied ranges and 7 refusal cases\n";
+    std::cout << "Mapped climate profile verified with " << fixture.ranges.size()
+              << " copied ranges and 9 refusal cases\n";
 }
 
 }  // namespace
