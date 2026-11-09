@@ -364,3 +364,27 @@ mutates each source byte independently and covers short reads, overlap,
 arithmetic overflow and reach failures. It does not execute a gateway.
 The state-saving body, unwind metadata and callback teardown still
 require a synthetic execution fixture before native attachment.
+
+## Standalone Windows gateway execution
+
+The independently authored MASM fixture runs a call entry and an inline
+jump entry in a standalone executable. It invokes the Windows context
+producer from a deliberately clobbering observer and then resumes the
+synthetic instruction path. The fixture verifies all general registers,
+RSP, RFLAGS, MXCSR and both lanes of all sixteen YMM registers. It also
+checks the copied original RIP and pre-call RSP, the native return
+address on the call path and the continuation on the inline path.
+
+This verifies normal execution for the AVX state exercised. The fixture
+uses static executable code and supplies no in-game observer. It does
+not establish preservation of other extended processor state or a safe
+unwind through the gateway.
+
+The inline jump enters with an already-established native stack and no
+gateway return address. A balanced inline call and return is the next
+transport to test. The audited displaced inline instructions do not
+use RSP. A call gateway could replay them with its temporary return on
+the stack, then return through padding to the untouched instruction.
+The two sites that are native calls still need their original return
+address and a tail jump to the native callee. The Windows unwind and
+callback lifetime must be verified before attachment.
