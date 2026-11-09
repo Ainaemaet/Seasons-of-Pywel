@@ -356,9 +356,9 @@ std::optional<NativeWaterMembership> match_native_water_membership(
     return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
 }
 
-std::optional<ObservedWaterShapeDispatch> match_native_water_shape_dispatch(
+std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_dispatch(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
-    const NativeWaterShapeDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+    const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept
 {
     const auto image = token.token.attachment.image_base;
     if (copy.active_return_rva != shape_active_return || copy.body_return_rva != shape_body_return
@@ -393,7 +393,7 @@ std::optional<ObservedWaterShapeDispatch> match_native_water_shape_dispatch(
         || value_at<std::uint64_t>(copy.dispatch_entry.bytes, 0) != copy.dispatch_target) {
         return std::nullopt;
     }
-    return ObservedWaterShapeDispatch{token, handle, copy.returned_body, copy.shape.address,
+    return ObservedWaterShapeMassDispatch{token, handle, copy.returned_body, copy.shape.address,
                                       shape_type, copy.dispatch_target};
 }
 

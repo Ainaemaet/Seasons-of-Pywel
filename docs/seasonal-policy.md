@@ -306,7 +306,7 @@ That active bit describes the native predicate. It does not certify
 complete collision, fluid or visual publication, or establish why
 a token is absent.
 
-### Active body shape dispatch
+### Active body mass-property dispatch
 
 In the pinned executable, the caller checks the active predicate at
 return 0x3cbcd71, then looks up the same token through world +0x20
@@ -319,6 +319,18 @@ The matcher checks the active predicate, returned body and shape, and
 the exact dispatch entry from one owned invocation. Indirect tokens
 require the body accessor's separate resolution at 0x3ccfe92 to match
 the full packed handle, including its generation. A recycled index can
-otherwise select the same body address. The evidence identifies this
-dispatch input. Its output, coverage of player contact and swimming,
-and native lifetime synchronization still need qualification.
+otherwise select the same body address. The caller uses the signed output to select a fallback, then
+stores a scalar in its per-token property array. The same dispatch and
+fallback fill the source record for a converter that writes the typed
+hknpShapeMassProperties property. This is a shape-property consumer.
+Player contact and swimming require separate evidence.
+
+The executable's AICondition_CheckSwimable virtual at 0x24ca7a0 reads
+an actor's +0x2d0 virtual result. The checked ClientActor-family tables
+resolve it to 0x5bb180. Its position-query branch calls 0x209f0a0,
+which compares object IDs from its selected query record and a list of
+candidates before calling 0x20b33a0. That helper calls 0x20b4410 and
+compares its scalar output against two thresholds. This route gives a
+separate swimability anchor. The records' relationship to Cold and
+Summer tokens, player movement and native lifetime synchronization
+still need qualification.
