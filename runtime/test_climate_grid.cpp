@@ -146,7 +146,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         list_range, receiver_range, list_table_range, pixels_range, close_stack_range, execute_stack_range,
         signal_stack_range, queue_range, native_queue_range, native_queue_table_range, timeline_range,
         upload_return_range, upload_scratch_range, timeline_entry_range, fence_stack_range, fence_table_slot_range,
-        fence_receiver_range, fence_methods_range, worker_stack_range, range_count
+        fence_receiver_range, fence_methods_range, worker_stack_range, foreign_context_range, foreign_holder_range,
+        foreign_receiver_range, foreign_copy_stack_range, foreign_array_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -186,7 +187,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     constexpr auto source_address = copy_stack + 0x78;
     std::array<std::uint8_t, 0x110> copy_stack_bytes{};
     std::array<std::uint8_t, 8> receiver_bytes{};
-    std::array<std::uint8_t, 0x88> list_table_bytes{};
+    std::array<std::uint8_t, 0x90> list_table_bytes{};
     const auto write_u64 = [](std::span<std::uint8_t> bytes, std::size_t offset, std::uint64_t value) {
         std::memcpy(bytes.data() + offset, &value, sizeof(value));
     };
@@ -1256,9 +1257,11 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             .r8 = upload_regs.payload.source_argument
         });
     };
-    const auto feed_registers = [&](ClimateObservationProducer& producer, const ClimateD3D12Event& event) {
+    const auto feed_registers = [&](ClimateObservationProducer& producer, const ClimateD3D12Event& event,
+                                    std::uint64_t offset = 0) {
         const auto ordinal = ordinal_of(event);
-        const auto worker_event = [&](NativeClimateRegisters r) { return send_worker(producer, ordinal, r); };
+        const auto dispatch = ordinal + offset;
+        const auto worker_event = [&](NativeClimateRegisters r) { return send_worker(producer, dispatch, r); };
         if (ordinal == upload_regs.ordinal) {
             return send_upload(producer);
         }
@@ -1271,7 +1274,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         }
         if (ordinal == reserve_regs.ordinal + 1) {
             const auto reads = memory.reads;
-            const bool ignored = send(producer, ordinal, {
+            const bool ignored = send(producer, dispatch, {
                 .thread = frame.thread, .worker_stack = worker_stack + 0x1000,
                 .rva = acquire_regs.payload.return_rva, .rax = 1, .rsp = 1
             });
@@ -1356,29 +1359,31 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             return worker_event({.rva = return_regs.payload.return_rva, .rax = 1, .rsp = worker_stack + 8});
         }
         if (ordinal == name_regs.ordinal) {
-            return send(producer, ordinal, {.thread = frame.thread + 1, .rva = name_regs.payload.next_rva,
+            return send(producer, dispatch, {.thread = frame.thread + 1, .rva = name_regs.payload.next_rva,
                 .rcx = name.owner.address, .rsi = name_regs.payload.owner_slot, .rdi = name.named_reference.address});
         }
         if (ordinal == fence_call.ordinal) {
-            return send(producer, ordinal, {.thread = poll_frame.thread, .rva = 0x3b74dd0,
+            return send(producer, dispatch, {.thread = poll_frame.thread, .rva = 0x3b74dd0,
                 .rax = native_fence_table, .rbx = native_timeline.address, .rcx = poll.native_receiver, .rsp = fence_stack});
         }
         if (ordinal == fence_return.ordinal) {
-            return send(producer, ordinal, {.thread = poll_frame.thread, .rva = poll.native_return_rva,
+            return send(producer, dispatch, {.thread = poll_frame.thread, .rva = poll.native_return_rva,
                 .rax = poll.native_completed_value, .rbx = native_timeline.address, .rsp = fence_stack});
         }
         if (ordinal == fence_snapshot.ordinal) {
             memory.ranges[timeline_entry_range].bytes = after_entry;
-            const bool accepted = send(producer, ordinal, {.thread = poll_frame.thread, .rva = poll.getter_return_rva,
+            const bool accepted = send(producer, dispatch, {.thread = poll_frame.thread, .rva = poll.getter_return_rva,
                 .rax = poll.native_completed_value, .rdi = native_timeline.address, .rsp = fence_stack + 0x30});
             memory.ranges[timeline_entry_range].bytes = before_entry;
             return accepted;
         }
         if (const auto* change = std::get_if<ClimateCaptured<ClimateCaptureInvalidation>>(&event)) {
-            return producer.invalidate(change->payload);
+            auto shifted_change = change->payload;
+            shifted_change.ordinal = dispatch;
+            return producer.invalidate(shifted_change);
         }
         require(std::holds_alternative<ClimateCaptured<std::monostate>>(event), "raw fixture missed a candidate site");
-        return producer.unrelated(ordinal);
+        return producer.unrelated(dispatch);
     };
     const auto replay_registers = [&](ClimateObservationProducer& producer) {
         require(start_producer(producer), "register producer refused the ordinary worker");
@@ -1513,10 +1518,121 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             "unrelated graphics lifetime blocked the original capture");
     memory.ranges[request_range] = {descriptor_address, descriptor};
 
-    for (auto rva : {0x3b7f71fu, 0x3b80ef4u}) {
+    for (auto rva : {0x3b7f71fu, 0x3b7e28fu, 0x3b7dd68u, 0x3b80ef4u}) {
         require(refuses_native_change(upload_regs.ordinal, {.rva = rva}),
-                "unclassified copy or submission was treated as unrelated");
+                "unqualified copy or submission was treated as unrelated");
     }
+
+    constexpr std::uint64_t foreign_context = 0x900000, foreign_holder = 0x910000, foreign_receiver = 0x920000;
+    constexpr std::uint64_t foreign_stack = 0x930000, foreign_array = 0x940000, foreign_base = 0x950000;
+    constexpr std::uint64_t foreign_resource = 0x960000, resource_copy_target = 0x970000;
+    const auto foreign_thread = frame.thread + 1;
+    std::array<std::uint8_t, 0x8c8> foreign_context_bytes{};
+    std::array<std::uint8_t, 0x14> foreign_holder_bytes{};
+    std::array<std::uint8_t, 8> foreign_receiver_bytes{}, foreign_array_bytes{};
+    std::array<std::uint8_t, 0xb4> foreign_stack_bytes{};
+    write_u64(foreign_context_bytes, 0, name.image_base + 0x60be188);
+    write_u64(foreign_context_bytes, 0x8c0, foreign_holder);
+    write_u64(foreign_holder_bytes, 0, foreign_base);
+    write_u64(foreign_holder_bytes, 8, foreign_receiver);
+    write_u64(foreign_receiver_bytes, 0, list_table);
+    write_u64(foreign_array_bytes, 0, foreign_base);
+    write_u64(list_table_bytes, 0x88, resource_copy_target);
+    memory.ranges[foreign_context_range] = {foreign_context, foreign_context_bytes};
+    memory.ranges[foreign_holder_range] = {foreign_holder, foreign_holder_bytes};
+    memory.ranges[foreign_receiver_range] = {foreign_receiver, foreign_receiver_bytes};
+    memory.ranges[foreign_copy_stack_range] = {foreign_stack, foreign_stack_bytes};
+    memory.ranges[foreign_array_range] = {foreign_array, foreign_array_bytes};
+    const NativeClimateRegisters foreign_execute{
+        .thread = foreign_thread, .rva = 0x3b80ef4, .rcx = submit.execute.receiver, .rdx = 1,
+        .rdi = foreign_context, .r8 = foreign_array, .r9 = execute_target, .r13 = submit.queue.address
+    };
+    const auto recorded_by_foreign_list = [&](std::uint32_t rva, std::uint64_t resource) {
+        NativeClimateRegisters registers{.thread = foreign_thread, .rva = rva,
+            .rbx = foreign_context, .rcx = foreign_receiver, .rsp = foreign_stack, .r10 = copy_target};
+        if (rva == 0x3b7dd68) {
+            registers.rax = list_table;
+            registers.rdx = resource;
+        } else {
+            const auto offset = rva == 0x3b7f71f ? 0xa8u : 0x88u;
+            write_u64(foreign_stack_bytes, offset, resource);
+            registers.rdx = foreign_stack + offset;
+        }
+        return registers;
+    };
+
+    for (auto rva : {0x3b7f71fu, 0x3b7e28fu, 0x3b7dd68u}) {
+        ClimateObservationProducer submitted_write(name.image_base);
+        replay_registers(submitted_write);
+        require(send(submitted_write, through + 1, recorded_by_foreign_list(rva, submit.destination_resource)),
+                "qualified competing copy refused before submission");
+        require(!send(submitted_write, through + 2, foreign_execute) && !submitted_write.finish(baseline, true),
+                "executed competing write admitted on one of the three copy routes");
+    }
+
+    ClimateObservationProducer unrelated_submission(name.image_base);
+    replay_registers(unrelated_submission);
+    require(send(unrelated_submission, through + 1, recorded_by_foreign_list(0x3b7f71f, foreign_resource))
+            && send(unrelated_submission, through + 2, foreign_execute) && unrelated_submission.finish(baseline, true),
+            "submission to an unrelated resource invalidated the captured texture");
+
+    const NativeClimateRegisters foreign_reset{
+        .thread = foreign_thread, .rva = 0x3b7699b, .rcx = foreign_receiver,
+        .rdi = foreign_context, .rsp = foreign_stack, .r9 = reset_target
+    };
+    NativeClimateRegisters reset_result{
+        .thread = foreign_thread, .rva = 0x3b7699e, .rdi = foreign_context, .rsp = foreign_stack
+    };
+    for (const bool reset_succeeded : {true, false}) {
+        ClimateObservationProducer recycled_list(name.image_base);
+        replay_registers(recycled_list);
+        reset_result.rax = reset_succeeded ? 0u : 0x80004005u;
+        require(send(recycled_list, through + 1, recorded_by_foreign_list(0x3b7f71f, submit.destination_resource))
+                && send(recycled_list, through + 2, foreign_reset) && send(recycled_list, through + 3, reset_result),
+                "qualified Reset pair refused");
+        const bool accepted = send(recycled_list, through + 4, foreign_execute);
+        require(accepted == reset_succeeded && recycled_list.finish(baseline, true).has_value() == reset_succeeded,
+                "Reset success and failure did not distinguish the abandoned recording");
+    }
+
+    ClimateObservationProducer incomplete_reset(name.image_base);
+    replay_registers(incomplete_reset);
+    require(send(incomplete_reset, through + 1, recorded_by_foreign_list(0x3b7f71f, submit.destination_resource))
+            && send(incomplete_reset, through + 2, foreign_reset) && !incomplete_reset.finish(baseline, true),
+            "an unpaired Reset on a tracked list admitted the capture");
+
+    ClimateObservationProducer early_write(name.image_base);
+    feed_through(early_write, copy_call.ordinal - 1);
+    require(send(early_write, copy_call.ordinal, recorded_by_foreign_list(0x3b7e28f, submit.destination_resource))
+            && send(early_write, copy_call.ordinal + 1, foreign_execute), "early submission was not retained");
+    const auto copy_event = std::ranges::find_if(shifted, [&](const auto& event) {
+        return ordinal_of(event) == copy_call.ordinal;
+    });
+    require(copy_event != shifted.end() && !feed_registers(early_write, *copy_event, 2)
+            && !early_write.finish(baseline, true), "early submitted resource was lost before the candidate copy");
+
+    for (const bool appears_in_array : {false, true}) {
+        write_u64(foreign_holder_bytes, 0, appears_in_array ? submit.executed_lists.front() : foreign_base);
+        ClimateObservationProducer auxiliary_write(name.image_base);
+        feed_through(auxiliary_write, execute_call.ordinal - 1);
+        require(send(auxiliary_write, execute_call.ordinal,
+                     recorded_by_foreign_list(0x3b7f71f, submit.destination_resource)),
+                "auxiliary-list write refused before Execute");
+        for (const auto& event : shifted) {
+            if (ordinal_of(event) < execute_call.ordinal) {
+                continue;
+            }
+            const bool accepted = feed_registers(auxiliary_write, event, 1);
+            if (appears_in_array && ordinal_of(event) == execute_call.ordinal) {
+                require(!accepted, "the candidate's own Execute ignored its auxiliary list");
+                break;
+            }
+            require(accepted, "an unsubmitted recording blocked an unrelated Execute");
+        }
+        require(auxiliary_write.finish(baseline, true).has_value() != appears_in_array,
+                "actual submitted array membership did not determine interference");
+    }
+    write_u64(foreign_holder_bytes, 0, foreign_base);
 
     ClimateObservationProducer unknown_site(name.image_base);
     auto unknown = request_registers;

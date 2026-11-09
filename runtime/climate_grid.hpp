@@ -625,6 +625,8 @@ public:
                                              std::uint64_t captured_through, bool lossless);
 
 private:
+    friend class ClimateObservationProducer;
+
     enum class Phase { idle, requested, capturing, returned, named, closed };
     enum class StagingPhase { pending, reserved, advanced, allocated, copied, mapped, validated, calling, recorded };
     enum class TimelinePhase { waiting, recording_returned, merging, index_returned, stored };
@@ -713,6 +715,21 @@ private:
     bool accept_ordinal(std::uint64_t ordinal) noexcept;
     bool append_unrelated();
     bool route(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+
+    bool observe_competing_copy(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+    bool check_submitted_writes(const NativeClimateRegisters& registers, bool belongs,
+                                NativeRangeReader read, void* context);
+    bool finish_list_reset(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
+
+    struct RecordedWrite {
+        std::uint64_t holder = 0, base_list = 0, resource = 0;
+    };
+    struct PendingReset {
+        std::uint64_t thread = 0, stack = 0, context = 0, holder = 0, base_list = 0;
+    };
+    std::array<RecordedWrite, 64> writes_{};
+    std::array<std::uint64_t, 64> early_submitted_resources_{};
+    PendingReset pending_reset_{};
 
     ClimateD3D12RequestCapture capture_;
     std::uint64_t image_base_;

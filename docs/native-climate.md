@@ -425,8 +425,38 @@ A staging reservation is checked for overlap through fresh fence
 completion. Missing or untyped identities refuse the capture. Known
 sites may still emit unrelated events when their exact lifetime differs.
 
-The source can report other classified invalidations and losses.
-Unclassified competing copy and Execute callbacks still refuse capture.
-The Windows ASI still needs to establish complete coverage, including
-other writers and submission paths. A gap, overlapping worker, unknown
-callback, dropped event or incomplete coverage prevents publication.
+### Competing texture writes
+
+The producer retains destination resource identities on the native
+base list, using the typed context in RBX, its holder at +0x8c0 and the
+COM graphics receiver at holder +8. Both region-copy sites use RDX
+for the destination location, at RSP +0xa8 for 0x3b7f71f and RSP +0x88
+for 0x3b7e28f. Both verify the target at slot +0x80. The whole-resource
+copy at 0x3b7dd68 uses RDX directly and dispatches through slot +0x88.
+
+At ExecuteCommandLists, the producer verifies the engine queue in R13,
+its native receiver and slot +0x50. It copies the bounded array at R8
+using EDX and checks the base list of the typed context in RDI against
+the last submitted entry. A matching resource on any submitted list
+invalidates the candidate. An earlier submission retains its resource
+identity until the candidate's own copy identifies its destination.
+A foreign Execute of the candidate's recorded list also refuses.
+A recording outside the submitted array does not count as a write.
+
+The recording stays tracked through repeated submissions. Both
+qualified Reset calls reach 0x3b7699e before EAX is overwritten. Only
+a successful return on the same thread, stack, context and list
+discards its recorded writes. A failed Reset preserves them, and
+a missing return on a tracked list refuses publication. The producer
+checks up to 64 distinct list/resource pairs and 64 distinct early
+submitted resource identities. Overflow or an ambiguous list identity
+refuses capture.
+
+The pinned engine queue table at 0x60be910 links slot +8 to the observed
+Execute wrapper. This evidence covers that wrapper and the three
+observed copy routes. Complete live coverage still needs to account
+for lists recorded before the capture window and other sources of
+writes such as resolves, render or compute work, and alternate
+submissions. The source can report other classified invalidations and
+losses. Gaps, overlapping workers, unknown callbacks, dropped events
+and incomplete coverage prevent publication.
