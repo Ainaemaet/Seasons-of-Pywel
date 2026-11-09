@@ -28,6 +28,9 @@ constexpr std::uint32_t body_resolver_return = 0x3ccfe92;
 constexpr std::uint64_t shape_dispatch_table_slot = 0x704f550;
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
+constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
+constexpr std::uint32_t navigation_cache_write_return = 0x217e6c8;
+constexpr std::uint32_t navigation_cache_read_return = 0x217e7bd;
 constexpr std::uint64_t navigation_level_vtable = 0x5cbdf98;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
@@ -435,6 +438,72 @@ std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
     }
     return ObservedNavigationTileRead{copy.level.address, copy.level_generation, copy.tile.address,
                                       copy.coordinates};
+}
+
+bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
+                                             const NativeNavigationCacheRefreshCopy& copy) noexcept
+{
+    if (copy.miss.return_rva != navigation_cache_miss_return || copy.miss.result != 0
+        || copy.write.return_rva != navigation_cache_write_return || copy.write.result != copy.cell.address
+        || copy.read.return_rva != navigation_cache_read_return || copy.read.result != 1
+        || tile.level_generation == 0 || copy.level_generation != tile.level_generation
+        || !present(copy.level, 0x150) || copy.level.address != tile.level || copy.level.bytes[0x15] != 0
+        || !present(copy.tile, 0xb0) || copy.tile.address != tile.tile
+        || value_at<std::array<std::int32_t, 3>>(copy.tile.bytes, 0x90) != tile.coordinates
+        || value_at<std::uint64_t>(copy.tile.bytes, 0xa0) != tile.level
+        || !present(copy.geometry, 0x38)
+        || value_at<std::uint64_t>(copy.level.bytes, 0x148) != copy.geometry.address
+        || !present(copy.block, 0x2a) || value_at<std::uint64_t>(copy.block.bytes, 0x10) != tile.tile
+        || copy.block.bytes[0x28] != 0 || copy.block.bytes[0x29] != 0
+        || !present(copy.coordinates, 3) || !present(copy.cell, copy.generated.size())) {
+        return false;
+    }
+
+    const auto same_cell = [&](const NativeNavigationCacheCall& call) {
+        return call.receiver == copy.block.address && call.coordinate_argument == copy.coordinates.address;
+    };
+    if (!same_cell(copy.miss) || !same_cell(copy.write) || !same_cell(copy.read)) {
+        return false;
+    }
+
+    const auto side = value_at<std::uint32_t>(copy.geometry.bytes, 0x14);
+    const auto blocks_per_axis = value_at<std::uint32_t>(copy.geometry.bytes, 0x18);
+    if (side == 0 || side > 256 || blocks_per_axis == 0 || blocks_per_axis > 256) {
+        return false;
+    }
+    std::uint32_t block_index = 0;
+    std::uint32_t cell_index = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const auto coordinate = static_cast<std::uint32_t>(copy.coordinates.bytes[axis]);
+        const auto block_coordinate = coordinate / side;
+        const auto origin = copy.block.bytes[0x1c + axis];
+        if (block_coordinate >= blocks_per_axis || coordinate < origin || coordinate - origin >= side) {
+            return false;
+        }
+        block_index = block_index * blocks_per_axis + block_coordinate;
+        cell_index = cell_index * side + coordinate - origin;
+    }
+
+    const auto block_table = value_at<std::uint64_t>(copy.tile.bytes, 0xa8);
+    const auto cell_table = value_at<std::uint64_t>(copy.block.bytes, 0);
+    const auto block_offset = static_cast<std::uint64_t>(block_index) * 0x30;
+    const auto cell_offset = static_cast<std::uint64_t>(cell_index) * copy.generated.size();
+    if (block_index >= value_at<std::uint32_t>(copy.geometry.bytes, 0x30)
+        || cell_index >= value_at<std::uint32_t>(copy.geometry.bytes, 0x34)
+        || block_table == 0 || block_table > max_address - block_offset - 0x29
+        || cell_table == 0 || cell_table > max_address - cell_offset - (copy.generated.size() - 1)
+        || copy.block.address != block_table + block_offset || copy.cell.address != cell_table + cell_offset) {
+        return false;
+    }
+
+    // The writer replaces the nine samples and merges the classification flags.
+    constexpr std::size_t sample_count = 9;
+    const auto flags = copy.cell.bytes[sample_count];
+    const auto generated_flags = copy.generated[sample_count];
+    return (generated_flags & 0x7f) != 0 && (flags & generated_flags) == generated_flags
+        && std::ranges::equal(copy.cell.bytes.first(sample_count),
+                              std::span{copy.generated}.first(sample_count))
+        && std::ranges::equal(copy.cell.bytes.first(copy.returned.size()), copy.returned);
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(

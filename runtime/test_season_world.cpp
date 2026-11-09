@@ -100,6 +100,69 @@ void verify_native_navigation_tile()
     require(!match_native_navigation_tile_read(copy), "retired navigation level admitted");
 }
 
+void verify_native_navigation_cache_refresh()
+{
+    constexpr std::uint64_t level_address = 0x410000;
+    constexpr std::uint64_t tile_address = 0x430000;
+    constexpr std::uint64_t geometry_address = 0x440000;
+    constexpr std::uint64_t block_table = 0x450000;
+    constexpr std::uint64_t block_address = block_table + 15 * 0x30;
+    constexpr std::uint64_t cell_table = 0x460000;
+    constexpr std::uint64_t cell_address = cell_table + 23 * 11;
+    constexpr std::uint64_t coordinates_address = 0x470000;
+    const ObservedNavigationTileRead selected{level_address, 23, tile_address, {-1, 4, 8}};
+    std::array<std::uint8_t, 0x150> level{};
+    std::array<std::uint8_t, 0xb0> tile{};
+    std::array<std::uint8_t, 0x38> geometry{};
+    std::array<std::uint8_t, 0x30> block{};
+    const std::array<std::uint8_t, 3> coordinates{5, 9, 3};
+    const std::array<std::uint8_t, 11> generated{1, 2, 3, 4, 5, 6, 7, 8, 9, 0x10, 0};
+    auto stored = generated;
+    stored[9] |= 4;
+    put(level, 0x148, geometry_address);
+    put(tile, 0x90, selected.coordinates);
+    put(tile, 0xa0, level_address);
+    put(tile, 0xa8, block_table);
+    put(geometry, 0x14, std::uint32_t{4});
+    put(geometry, 0x18, std::uint32_t{3});
+    put(geometry, 0x30, std::uint32_t{27});
+    put(geometry, 0x34, std::uint32_t{64});
+    put(block, 0, cell_table);
+    put(block, 0x10, tile_address);
+    put(block, 0x1c, std::array<std::uint8_t, 3>{4, 8, 0});
+    const NativeNavigationCacheRefreshCopy copy{
+        selected.level_generation,
+        {0x217e6a7, block_address, coordinates_address, 0},
+        {0x217e6c8, block_address, coordinates_address, cell_address},
+        {0x217e7bd, block_address, coordinates_address, 1},
+        {level_address, level}, {tile_address, tile}, {geometry_address, geometry},
+        {block_address, block}, {coordinates_address, coordinates}, {cell_address, stored},
+        generated, stored
+    };
+    require(matches_native_navigation_cache_refresh(selected, copy), "matching navigation cache refresh refused");
+    auto wrong = copy;
+    wrong.miss.result = 1;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "cache hit admitted as a refresh");
+    wrong = copy;
+    wrong.level_generation++;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "reused navigation level admitted");
+    wrong = copy;
+    wrong.read.coordinate_argument++;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "different reread coordinates admitted");
+    wrong = copy;
+    wrong.cell.address += 11;
+    wrong.write.result = wrong.cell.address;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "different written cell admitted");
+    wrong = copy;
+    wrong.returned[0]++;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "different returned sample admitted");
+    wrong = copy;
+    wrong.generated[9] = 0x80;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "unclassified generation admitted");
+    put(geometry, 0x34, std::uint32_t{23});
+    require(!matches_native_navigation_cache_refresh(selected, copy), "out-of-range cell admitted");
+}
+
 struct WaterSourceFixture {
     std::array<std::uint8_t, 0x21c> scene{};
     std::array<std::uint8_t, 16> list{};
@@ -1505,6 +1568,7 @@ try {
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
     verify_native_navigation_tile();
+    verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);
     verify_shared_field_plan(baseline, profiles);
     std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication and source checks "

@@ -352,3 +352,21 @@ voxel samples and later derives a scalar from their heights. This
 evidence qualifies the source of one navigation sample. Seasonal
 attachment ownership and the player's physical water and footing
 results still require their own evidence.
+
+### Navigation cache refresh
+
+The cache miss branch generates an 11-byte sample before the write
+at 0x217e6c3. The provider comes from image slot 0x70dbfe0. It receives
+voxel bounds and level parameters through slot +0x330 at 0x2179d8a.
+A separate slot +0x348 can add column data through 0x217a05a.
+
+The write at 0x217db70 replaces nine sample bytes and merges
+classification bits at the cell indexed by the same coordinates.
+The native reader retries at 0x217e7b8. The independent matcher ties
+these three calls to one tile, level lifetime, cache block and cell.
+It accepts a classified sample only when the observed entry contains
+the written samples and the reader returned that entry's bytes.
+The adapter must supply copies from the same protected invocation.
+This records cache refresh for one navigation sample. The provider's
+geometry ownership and the player's physical water contact still
+need independent qualification.

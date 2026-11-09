@@ -201,6 +201,34 @@ struct ObservedNavigationTileRead {
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
     const NativeNavigationTileReadCopy& copy) noexcept;
 
+struct NativeNavigationCacheCall {
+    std::uint32_t return_rva;
+    std::uint64_t receiver;
+    std::uint64_t coordinate_argument;
+    // Zero or one for a read, the selected cell pointer for a write.
+    std::uint64_t result;
+};
+
+struct NativeNavigationCacheRefreshCopy {
+    std::uint64_t level_generation;
+    NativeNavigationCacheCall miss;
+    NativeNavigationCacheCall write;
+    NativeNavigationCacheCall read;
+    CopiedNativeBytes level;
+    CopiedNativeBytes tile;
+    CopiedNativeBytes geometry;
+    CopiedNativeBytes block;
+    CopiedNativeBytes coordinates;
+    CopiedNativeBytes cell;
+    std::array<std::uint8_t, 11> generated;
+    std::array<std::uint8_t, 11> returned;
+};
+
+// Match the writer and reader in one protected cache refresh. This concerns
+// a navigation sample and carries no physical water or player contact state.
+bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
+                                             const NativeNavigationCacheRefreshCopy& copy) noexcept;
+
 struct NativeWaterRetirementRequestCopy {
     std::uint32_t cleanup_call_rva;
     std::uint64_t attachment_generation;
