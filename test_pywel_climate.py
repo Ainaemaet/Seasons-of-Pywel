@@ -6,7 +6,8 @@ import unittest
 from zipfile import ZipFile
 
 from pywel_climate import (
-    cool_rectangle, dmm_probe_zip, read_native_climate, shift_rectangle, world_probe_rectangle, write_new_file,
+    cool_rectangle, dmm_probe_zip, read_native_climate, shift_rectangle, startup_comparison_zip,
+    world_probe_rectangle, write_new_file,
 )
 
 
@@ -103,6 +104,10 @@ class ClimateTests(unittest.TestCase):
             name = '0002/texture/climate_texture_1.dds'
             self.assertEqual(archive.namelist(), [name])
             self.assertEqual(archive.read(name), winter)
+
+    def test_comparison_requires_an_observable_texture_change(self):
+        with self.assertRaisesRegex(ValueError, 'changes no texels'):
+            startup_comparison_zip(sample(0), (0, 0, 1, 1), -24, 91)
 
     def test_output_is_exclusive(self):
         with tempfile.TemporaryDirectory() as tmp:

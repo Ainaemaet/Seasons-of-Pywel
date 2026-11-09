@@ -80,6 +80,28 @@ The sample rectangle is an offline fixture and needs a verified in-world
 test location. A successful control/winter startup would qualify the
 startup path. Resident live switching remains separate.
 
+### Matched calendar comparison
+
+Use the same compiled calendar checker to prepare a local comparison with
+the exact native control and one seasonal DDS for the chosen rectangle.
+Supply the confirmed day for a calendar profile. A fixed-season profile
+resolves without a day.
+
+
+
+Extract  and  from the comparison. Each is a
+separate single-DDS DMM import. Keep the outer bundle for verification.
+When the selected phase is mounted, pass that bundle and its phase to the
+read-only check.
+
+
+
+The check recomputes the candidate against the admitted native texture
+and requires both nested packages to match the recorded rectangle, shift,
+and hashes. It then compares the served bytes for the chosen phase.
+The recorded day is the input supplied to the offline checker. Gameplay
+and startup delivery to both native readers still need user validation.
+
 - [Definitive Mod Manager changelog](https://www.nexusmods.com/crimsondesert/mods/633?tab=logs)
 
 ### Read-only check after mounting

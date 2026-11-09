@@ -20,6 +20,9 @@ PIXEL_BYTES = SIDE * SIDE * 4
 RGBA_FORMAT = (32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
 ASSET = '0002:texture/climate_texture_1.dds'
 DMM_PROBE_ENTRY = '0002/texture/climate_texture_1.dds'
+COMPARISON_SCHEMA = 'pywel-startup-comparison-v1'
+COMPARISON_RECEIPT = 'comparison.json'
+COMPARISON_PHASES = ('control', 'seasonal')
 INDEX_BYTES = 7530
 INDEX_SHA = 'c0587fa8439b3e8b6dc4f5cf16b305a1557bc790824876a0664ab385523f8a47'
 ENTRY_OFFSET = 1716240
@@ -146,6 +149,37 @@ def dmm_probe_zip(dds: bytes) -> bytes:
     return data
 
 
+def startup_comparison_zip(
+    native: bytes, rect: tuple[int, int, int, int], shift: float, day: int | None,
+) -> tuple[bytes, dict]:
+    """Prepare two independent import ZIPs from one admitted baseline and shift."""
+    seasonal, changed = shift_rectangle(native, rect, shift)
+    if not changed:
+        raise ValueError('The seasonal comparison changes no texels.')
+    if day is not None and (type(day) is not int or day < 1):
+        raise ValueError('The supplied game day must be a positive integer.')
+
+    receipt = {'schema': COMPARISON_SCHEMA, 'asset': ASSET, 'native_sha256': digest(native),
+               'rect': list(rect), 'temperature_shift_c': shift, 'supplied_game_day': day,
+               'changed_texels': changed, 'probes': {}}
+    files = {}
+    for phase, dds in zip(COMPARISON_PHASES, (native, seasonal)):
+        package = dmm_probe_zip(dds)
+        files[f'{phase}.zip'] = package
+        receipt['probes'][phase] = {'package_sha256': digest(package), 'dds_sha256': digest(dds)}
+    files[COMPARISON_RECEIPT] = json.dumps(receipt, sort_keys=True).encode('utf-8') + b'\n'
+
+    output = BytesIO()
+    with ZipFile(output, 'w') as archive:
+        for name, payload in files.items():
+            archive.writestr(ZipInfo(name), payload)
+    data = output.getvalue()
+    with ZipFile(BytesIO(data)) as archive:
+        if archive.namelist() != list(files) or any(archive.read(name) != payload for name, payload in files.items()):
+            raise ValueError('Could not verify the startup comparison.')
+    return data, receipt
+
+
 def write_new_file(path: Path, data: bytes) -> None:
     handle = NamedTemporaryFile(dir=path.parent, prefix='.pywel-', delete=False)
     temporary = Path(handle.name)
@@ -161,7 +195,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path, help='Crimson Desert installation directory')
     parser.add_argument('output', type=Path, help='A new .dds or probe .zip outside the game directory')
-    parser.add_argument('--dmm-probe', action='store_true', help='Stage a local single-DDS startup probe ZIP')
+    delivery = parser.add_mutually_exclusive_group()
+    delivery.add_argument('--dmm-probe', action='store_true', help='Stage a local single-DDS startup probe ZIP')
+    delivery.add_argument('--startup-comparison', action='store_true',
+                          help='Write a local bundle of separate control and seasonal import ZIPs')
     area = parser.add_mutually_exclusive_group(required=True)
     area.add_argument('--rect', type=int, nargs=4, metavar=('LEFT', 'TOP', 'RIGHT', 'BOTTOM'))
     area.add_argument('--world-xz', type=float, nargs=2, metavar=('X', 'Z'),
@@ -172,6 +209,8 @@ def main() -> None:
     parser.add_argument('--calendar-tool', type=Path, help='Path to the independently built pywel-calendar checker')
     parser.add_argument('--game-day', type=int, help='Confirmed positive game day for a day-driven calendar profile')
     args = parser.parse_args()
+    if args.startup_comparison and args.calendar_profile is None:
+        parser.error('--startup-comparison requires --calendar-profile')
     if args.calendar_profile is not None and args.calendar_tool is None:
         parser.error('--calendar-profile requires --calendar-tool')
     if args.calendar_profile is None and (args.calendar_tool is not None or args.game_day is not None):
@@ -179,7 +218,7 @@ def main() -> None:
     try:
         game = args.game.resolve(strict=True)
         output = args.output.parent.resolve(strict=True) / args.output.name
-        suffix = '.zip' if args.dmm_probe else '.dds'
+        suffix = '.zip' if args.dmm_probe or args.startup_comparison else '.dds'
         if output.suffix.lower() != suffix or output.resolve().is_relative_to(game):
             raise ValueError(f'Choose a new {suffix} output outside the game directory.')
         rect = tuple(args.rect) if args.rect is not None else world_probe_rectangle(*args.world_xz)
@@ -187,23 +226,27 @@ def main() -> None:
         if args.calendar_profile is not None:
             shift = read_profile_shift(args.calendar_tool, args.calendar_profile, args.game_day)
         climate = read_native_climate(game)
-        if shift is None:
-            candidate, changed = cool_rectangle(climate, rect, args.cooling)
+        if args.startup_comparison:
+            assert shift is not None
+            artifact, result = startup_comparison_zip(climate, rect, shift, args.game_day)
+            result['comparison_sha256'] = digest(artifact)
         else:
-            candidate, changed = shift_rectangle(climate, rect, shift)
-        artifact = dmm_probe_zip(candidate) if args.dmm_probe else candidate
+            if shift is None:
+                candidate, changed = cool_rectangle(climate, rect, args.cooling)
+            else:
+                candidate, changed = shift_rectangle(climate, rect, shift)
+            artifact = dmm_probe_zip(candidate) if args.dmm_probe else candidate
+            result = {'asset': ASSET, 'native_sha256': digest(climate), 'changed_texels': changed, 'rect': rect}
+            if shift is None:
+                result['winter_sha256'] = digest(candidate)
+            else:
+                result.update(seasonal_sha256=digest(candidate), temperature_shift_c=shift)
+            if args.dmm_probe:
+                result.update(package_entry=DMM_PROBE_ENTRY, package_sha256=digest(artifact))
         write_new_file(output, artifact)
     except (OSError, ValueError, LZ4BlockError, TimeoutExpired) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
-    result = {'asset': ASSET, 'native_sha256': digest(climate), 'output': str(output),
-              'changed_texels': changed, 'rect': rect}
-    if shift is None:
-        result['winter_sha256'] = digest(candidate)
-    else:
-        result.update(seasonal_sha256=digest(candidate), temperature_shift_c=shift)
-    if args.dmm_probe:
-        result.update(package_entry=DMM_PROBE_ENTRY, package_sha256=digest(artifact))
-    print(json.dumps(result))
+    print(json.dumps({**result, 'output': str(output)}))
 
 
 if __name__ == '__main__':

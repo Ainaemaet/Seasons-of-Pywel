@@ -356,6 +356,13 @@ callbacks and an entry stub in .tls$. The checked imports and call sites
 provide no ordering proof between loader dispatch and the first renderer
 queue birth. The ASI leaves startup capture unattached.
 
+The deferred dispatcher has an optional caller-origin check at
+0x312a7. When enabled, it passes the wrapper return address to
+GetModuleHandleExW with flags 6 and compares the result with
+GetModuleHandleW(NULL). This can constrain caller identity. The checked
+callers, protected TLS and process entry still leave first dispatch
+relative to renderer initialization unverified.
+
 ### Named worker capture
 
 The ordinary texture worker called at `0x3a4fa22` carries the path descriptor
