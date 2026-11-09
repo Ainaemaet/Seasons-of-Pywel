@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <utility>
@@ -510,6 +511,105 @@ std::optional<CopiedSeasonFrame> SeasonFieldStream::finish_update(
         return std::nullopt;
     }
     return CopiedSeasonFrame{update->before, *after, update->selection, order.ordinal, update->clock, {}, {}, {}};
+}
+
+FieldCaptureIngress::FieldCaptureIngress(SeasonSession& session, std::uint64_t image_base,
+                                         std::uint64_t frame_thread) noexcept
+    : stream_(session, image_base, frame_thread), image_base_(image_base), frame_thread_(frame_thread)
+{
+}
+
+void FieldCaptureIngress::report_loss() noexcept
+{
+    lost_.store(true, std::memory_order_release);
+}
+
+bool FieldCaptureIngress::allow_planning(std::uint64_t thread) noexcept
+{
+    if (thread == 0 || thread != frame_thread_ || observing_) {
+        return false;
+    }
+    if (!lost_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (!retired_) {
+        stream_.gap({thread, ++ordinal_});
+        retired_ = true;
+    }
+    return false;
+}
+
+std::optional<CopiedSeasonFrame> FieldCaptureIngress::observe(
+    std::uint64_t thread, const CopiedFieldContext& captured, NativeRangeReader read, void* context) noexcept
+{
+    if (captured.rip < image_base_ || captured.rip - image_base_ > std::numeric_limits<std::uint32_t>::max()) {
+        return std::nullopt;
+    }
+    const auto rva = static_cast<std::uint32_t>(captured.rip - image_base_);
+    const bool lifecycle = rva == native_field_selection_store || rva == native_field_selection_next
+        || rva == native_field_clear_store || rva == native_field_clear_next
+        || rva == native_field_completion_store || rva == native_field_completion_next
+        || rva == native_field_alternate_store;
+    if (!lifecycle && rva != native_field_transition_call && rva != native_field_transition_return
+        && rva != native_field_owner_update_call && rva != native_field_owner_update_return
+        && rva != native_field_clock_store) {
+        return std::nullopt;
+    }
+    if (thread == 0 || thread != frame_thread_) {
+        if (lifecycle) {
+            report_loss();
+        }
+        return std::nullopt;
+    }
+    // Reserve the final ordinal for retiring the field.
+    if (observing_ || ordinal_ == std::numeric_limits<std::uint64_t>::max() - 1) {
+        report_loss();
+    }
+    if (!allow_planning(thread)) {
+        return std::nullopt;
+    }
+
+    observing_ = true;
+    auto result = forward(rva, captured, read, context);
+    observing_ = false;
+    return allow_planning(thread) ? result : std::nullopt;
+}
+
+std::optional<CopiedSeasonFrame> FieldCaptureIngress::forward(
+    std::uint32_t rva, const CopiedFieldContext& c, NativeRangeReader read, void* context) noexcept
+{
+    const FieldEventOrder order{frame_thread_, ++ordinal_};
+    switch (rva) {
+    case native_field_transition_call:
+        stream_.begin_transition(order, {rva, c.r13, c.rcx}, c.rsp, read, context);
+        break;
+    case native_field_transition_return:
+        stream_.finish_transition(order, rva, c.rsp, read, context);
+        break;
+    case native_field_selection_store:
+    case native_field_clear_store:
+    case native_field_completion_store:
+        stream_.begin_store(order, {rva, c.rsp, c.rax, c.rbp, c.rdi, c.r13, c.r14}, read, context);
+        break;
+    case native_field_selection_next:
+    case native_field_clear_next:
+    case native_field_completion_next:
+        stream_.finish_store(order, rva, c.rsp, read, context);
+        break;
+    case native_field_alternate_store:
+        stream_.alternate_store(order, {rva, c.rsp, 0, 0, c.rdi, 0, 0}, read, context);
+        break;
+    case native_field_owner_update_call:
+        stream_.begin_update(order, {rva, c.r13, c.rcx}, c.rsp, read, context);
+        break;
+    case native_field_clock_store:
+        stream_.registered_clock(order, {rva, c.rsp, c.rbp, c.rax, c.rbx, c.rdi,
+            c.ymm0.value_or(std::array<std::uint8_t, native_field_time_bytes>{})}, read, context);
+        break;
+    case native_field_owner_update_return:
+        return stream_.finish_update(order, rva, c.rsp, read, context);
+    }
+    return std::nullopt;
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,

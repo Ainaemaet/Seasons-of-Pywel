@@ -1585,6 +1585,132 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
             "a missing store continuation allowed the frame to finish");
 }
 
+void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTexelRect area,
+                                  const ReplaySettings& profiles)
+{
+    constexpr std::uint64_t thread = 71;
+    SeasonSession calendar(profiles.calendar);
+    FieldCaptureIngress ingress(calendar, 0x140000000, thread);
+    SessionFieldFixture native;
+
+    const auto frame = [&](FieldCaptureIngress& capture, SessionFieldFixture& f,
+                           bool include_clock, bool lose_on_return) {
+        const auto packet = [&](std::uint32_t rva, std::uint64_t stack) {
+            CopiedFieldContext context{};
+            context.rip = f.copy.image_base + rva;
+            context.rsp = stack;
+            return context;
+        };
+        const auto send = [&](const CopiedFieldContext& context) {
+            return capture.observe(thread, context, f.read, &f);
+        };
+        const auto open = [&] {
+            put(f.stack, 0xbc8, f.copy.image_base + native_field_transition_return);
+            auto context = packet(native_field_transition_call, f.caller_stack);
+            context.r13 = f.call.frame_context;
+            context.rcx = f.copy.controller.address;
+            require(!send(context), "transition entry yielded a planning frame");
+        };
+        const auto owner_call = [&] {
+            require(!send(packet(native_field_transition_return, f.caller_stack)),
+                    "transition return yielded a planning frame");
+            put(f.stack, 0xbc8, f.copy.image_base + native_field_owner_update_return);
+            auto context = packet(native_field_owner_update_call, f.caller_stack);
+            context.r13 = f.call.frame_context;
+            context.rcx = f.copy.frame_owner.address;
+            require(!send(context), "owner call yielded a planning frame before its return");
+        };
+
+        f.snapshot(0xffff, 9);
+        open();
+        auto selected = packet(native_field_selection_store, f.select_stack);
+        selected.rbp = f.select_stack + 0x100;
+        selected.rdi = 4;
+        selected.r14 = f.copy.field.address;
+        require(!send(selected), "selection store yielded a planning frame");
+        f.snapshot(4, 9);
+        require(!send(packet(native_field_selection_next, f.select_stack)), "selection yielded a ready field");
+        owner_call();
+        require(!send(packet(native_field_owner_update_return, f.caller_stack)),
+                "owner return without ordinary completion yielded a ready field");
+
+        f.snapshot(4, 0x17);
+        open();
+        auto terminal = packet(native_field_completion_store, f.caller_stack - 0x1f0);
+        terminal.r13 = f.copy.controller.address;
+        require(!send(terminal), "ordinary pre-store yielded a planning frame");
+        f.snapshot(4, 0x18);
+        require(!send(packet(native_field_completion_next, terminal.rsp)), "terminal store yielded a planning frame");
+        owner_call();
+
+        auto clock = packet(native_field_clock_store, f.getter_stack);
+        clock.rbp = f.getter_stack + 0xe0;
+        clock.rax = f.entry_address;
+        clock.rbx = f.copy.field.address;
+        clock.rdi = f.getter_stack + 0xa0;
+        std::array<std::uint8_t, native_field_time_bytes> time{};
+        time[0] = 64;
+        if (include_clock) {
+            clock.ymm0 = time;
+        }
+        put(f.entry, 0x48, time);
+        require(!send(clock) && clock.rbx == f.copy.field.address
+                && (!include_clock || clock.ymm0 == time), "clock event changed the copied context or published early");
+        const auto returning = packet(native_field_owner_update_return, f.caller_stack);
+        if (!lose_on_return) {
+            return send(returning);
+        }
+        struct LossFixture {
+            FieldCaptureIngress& capture;
+            SessionFieldFixture& native;
+        } loss{capture, f};
+        const auto reader = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept {
+            const auto& state = *static_cast<LossFixture*>(context);
+            state.capture.report_loss();
+            return state.native.read(&state.native, address, bytes);
+        };
+        return capture.observe(thread, returning, reader, &loss);
+    };
+
+    std::size_t ignored_reads = 0;
+    const auto count_reads = [](void* context, std::uint64_t, std::span<std::uint8_t>) noexcept -> std::size_t {
+        ++*static_cast<std::size_t*>(context);
+        return 0;
+    };
+    CopiedFieldContext foreign{};
+    foreign.rip = native.copy.image_base + native_field_owner_update_call;
+    require(!ingress.observe(thread + 1, foreign, count_reads, &ignored_reads)
+            && ingress.allow_planning(thread) && !ingress.allow_planning(thread + 1) && ignored_reads == 0,
+            "an unrelated foreign frame poisoned the selected stream or read memory");
+    const auto captured = frame(ingress, native, true, false);
+    require(captured && captured->clock && captured->clock->record[0] == 64 && ingress.allow_planning(thread),
+            "native context dispatch did not deliver a qualified clock frame");
+    const auto planned = calendar.plan(*captured, {}, original, area);
+    require(planned && planned->climate && calendar.prepare_climate(*planned->climate, original).has_value(),
+            "native context frame did not reach the planner");
+
+    foreign.rip = native.copy.image_base + native_field_alternate_store;
+    require(!ingress.observe(thread + 1, foreign, count_reads, &ignored_reads) && ignored_reads == 0
+            && !ingress.allow_planning(thread) && !calendar.prepare_climate(*planned->climate, original),
+            "foreign lifecycle write did not retire the owner field");
+    foreign.rip = native.copy.image_base + native_field_transition_call;
+    require(!ingress.observe(thread, foreign, count_reads, &ignored_reads) && ignored_reads == 0,
+            "a capture with unqualified cross-thread writes resumed");
+
+    SeasonSession fixed(profiles.fixed);
+    FieldCaptureIngress fixed_ingress(fixed, 0x140000000, thread);
+    SessionFieldFixture fixed_native;
+    const auto without_avx = frame(fixed_ingress, fixed_native, false, false);
+    require(without_avx && !without_avx->clock && fixed.plan(*without_avx, {}, original, area).has_value(),
+            "missing copied AVX state blocked the fixed season or fabricated a day");
+
+    SeasonSession interrupted(profiles.calendar);
+    FieldCaptureIngress interrupted_ingress(interrupted, 0x140000000, thread);
+    SessionFieldFixture interrupted_native;
+    require(!frame(interrupted_ingress, interrupted_native, true, true)
+            && !interrupted_ingress.allow_planning(thread), "loss while copying the owner return delivered a stale frame");
+}
+
 void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const ReplaySettings& profiles)
 {
     constexpr ClimateTexelRect area{125, 307, 134, 316};
@@ -1603,6 +1729,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
 
     require(profiles.calendar && profiles.fixed && !profiles.refused, "profile fixtures had unexpected results");
     verify_ordered_field_stream(*original, area, profiles);
+    verify_field_capture_ingress(*original, area, profiles);
     SeasonSession session(profiles.calendar);
     SessionFieldFixture native;
     const auto selecting = native.snapshot(4, 9);

@@ -10,7 +10,6 @@ namespace {
 
 constexpr std::uint8_t terminal_phase = 0x18;
 constexpr std::uint16_t unselected_index = 0xffff;
-constexpr std::uint32_t registered_time_write = 0x22a9bf2;
 constexpr std::uint32_t selection_return = 0x85724e;
 constexpr std::uint32_t clear_return = 0x85711c;
 constexpr std::uint32_t producer_time_return = 0xb4091d;
@@ -168,7 +167,7 @@ std::optional<NativeFieldCapture> ClientFieldCollector::capture(
     if (!is_qualified_native_field(result)) {
         return std::nullopt;
     }
-    if (clock && clock->selection == before.selection && clock->write_rva == registered_time_write
+    if (clock && clock->selection == before.selection && clock->write_rva == native_field_clock_store
         && decode_native_field_time(clock->record)) {
         result.registered_time = clock->record;
     }
@@ -296,7 +295,7 @@ std::optional<CopiedClientFieldTime> ClientFieldFrame::time(
     const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
     std::span<const std::uint8_t> record) const noexcept
 {
-    if (site.write_rva != registered_time_write || site.return_rva != producer_time_return
+    if (site.write_rva != native_field_clock_store || site.return_rva != producer_time_return
         || site.receiver != route_.field || producer != route_.producer || phase_ != terminal_phase || !phase(selected)) {
         return std::nullopt;
     }
@@ -332,11 +331,12 @@ std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
     const auto caller_depth = transition_caller_stack - store.stack;
     std::uint64_t transition_offset = 0;
     NativeFieldSite site{store.write_rva, native_field_transition_return, store.r13};
-    std::uint32_t write_bytes = 8;
+    std::uint32_t next_rva = native_field_completion_next;
     std::uint16_t selected_index = 0;
     switch (store.write_rva) {
     case native_field_selection_store:
         transition_offset = 0x9e0;
+        next_rva = native_field_selection_next;
         site = {store.write_rva, selection_return, store.r14};
         if (caller_depth != 0xbd0 || store.rbp != store.stack + 0x100
             || !has_return(0x908, selection_return) || !has_return(0x9d8, 0x8560fe)
@@ -349,7 +349,7 @@ std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
     case native_field_clear_store:
         transition_offset = 0x130;
         site = {store.write_rva, clear_return, store.rbp};
-        write_bytes = 9;
+        next_rva = native_field_clear_next;
         if (caller_depth != 0x320 || !has_return(0x88, clear_return) || !has_return(0x128, 0x85606e)
             || !saved_controller(0x70) || !saved_controller(0xf8)) {
             return std::nullopt;
@@ -395,7 +395,7 @@ std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
             expected.index_ = selected_index;
         }
     }
-    return TransitionStoreObservation{image_base, transition, site, store.stack, site.write_rva + write_bytes,
+    return TransitionStoreObservation{image_base, transition, site, store.stack, next_rva,
                                       *before, expected};
 }
 

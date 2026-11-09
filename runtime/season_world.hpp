@@ -5,6 +5,7 @@
 #include "seasonal_policy.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -250,6 +251,37 @@ private:
     std::uint64_t last_event_ = 0;
     std::optional<Transition> transition_;
     std::optional<Update> update_;
+};
+
+// Values copied at the exact instruction, before any transport changes the
+// execution context. Missing AVX state means that a frame has no native day.
+struct CopiedFieldContext {
+    std::uint64_t rip = 0, rsp = 0, rax = 0, rbx = 0, rcx = 0, rbp = 0, rdi = 0, r13 = 0, r14 = 0;
+    std::optional<std::array<std::uint8_t, native_field_time_bytes>> ymm0;
+};
+
+// The transport verifies the loaded image and supplies the actual thread ID.
+// The owner handles copied packets synchronously. Other threads may only latch
+// loss. A foreign lifecycle write makes this capture lifetime unusable.
+class FieldCaptureIngress {
+public:
+    FieldCaptureIngress(SeasonSession& session, std::uint64_t image_base, std::uint64_t frame_thread) noexcept;
+    void report_loss() noexcept;
+    bool allow_planning(std::uint64_t thread) noexcept;
+    std::optional<CopiedSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
+                                             NativeRangeReader read, void* context) noexcept;
+
+private:
+    std::optional<CopiedSeasonFrame> forward(std::uint32_t rva, const CopiedFieldContext& captured,
+                                             NativeRangeReader read, void* context) noexcept;
+
+    SeasonFieldStream stream_;
+    const std::uint64_t image_base_;
+    const std::uint64_t frame_thread_;
+    std::atomic<bool> lost_{false};
+    std::uint64_t ordinal_ = 0;
+    bool observing_ = false;
+    bool retired_ = false;
 };
 
 struct WaterChangeRequest {

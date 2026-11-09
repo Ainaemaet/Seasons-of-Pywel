@@ -288,3 +288,26 @@ A loaded match describes the code read at that point. Event delivery,
 frame-thread coverage and later publication still need separate
 validation. The ASI remains detached. The privately staged startup
 trial uses the earlier passive build and does not include this check.
+
+## Copied context delivery
+
+The capture adapter takes immutable copies of the instruction pointer,
+the required general registers, and YMM0 when available. It recognizes
+only the twelve mapped instruction addresses for the paired calls,
+transition stores and continuations, alternate completion, and the
+registered clock. A clock without AVX state provides no day. A fixed
+season can still use the field after ordinary completion.
+
+Only the nominated frame thread can read native ranges or advance the
+stream. A foreign lifecycle write latches capture loss. The next owner
+boundary retires the field and pending work and disables that capture
+lifetime. The adapter checks loss again after copying the owner return
+and before handing the result to planning. The caller must check this
+gate before consuming a previously returned frame. This conservative
+rule holds when ordering with a foreign write cannot be established.
+
+The copied context does not change registers, flags, the stack or the
+game image. The callback transport still must deliver actual thread IDs
+and preserved machine contexts at the verified sites, report gaps, and
+stop all callbacks before the adapter is destroyed. The fixture does
+not qualify a native callback backend or publication.
