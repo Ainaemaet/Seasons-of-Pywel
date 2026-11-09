@@ -110,7 +110,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
                           const pywel::NativeClimateD3D12StagingAllocation& staging,
                           const pywel::ClimateCopyRecorded& recorded,
                           const pywel::NativeClimateD3D12DirectSubmission& submit,
-                          pywel::CopiedNativeBytes native_timeline,
+                          const pywel::NativeClimateD3D12FencePoll& poll,
                           const pywel::NativeClimateD3D12TimelineCopy& linked)
 {
     using namespace pywel;
@@ -120,6 +120,11 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     using Name = ClimateCaptured<NativeClimateTextureCopy>;
     using Recorded = ClimateCaptured<ClimateCopyRecorded>;
     const auto command_context = recorded.context;
+    const auto native_timeline = poll.timeline;
+    constexpr ClimateWorkerFrame poll_frame{22, 31};
+    constexpr std::uint64_t fence_stack = 0x7b0000;
+    constexpr std::uint64_t native_fence_table = 0x7c0000;
+    constexpr std::uint64_t completed_value_target = 0x7d0000;
     constexpr std::uint64_t close_stack = 0x710000;
     constexpr std::uint64_t execute_stack = 0x720000;
     constexpr std::uint64_t signal_stack = 0x730000;
@@ -140,7 +145,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         buffer_range, footprint_range, layout_range, validation_stack_range, copy_stack_range,
         list_range, receiver_range, list_table_range, pixels_range, close_stack_range, execute_stack_range,
         signal_stack_range, queue_range, native_queue_range, native_queue_table_range, timeline_range,
-        upload_return_range, upload_scratch_range, timeline_entry_range, range_count
+        upload_return_range, upload_scratch_range, timeline_entry_range, fence_stack_range, fence_table_slot_range,
+        fence_receiver_range, fence_methods_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -220,6 +226,14 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     write_u64(queue_table_bytes, 0x50, execute_target);
     write_u64(queue_table_bytes, 0x70, signal_target);
 
+    std::array<std::uint8_t, 0x30> fence_stack_bytes{};
+    std::array<std::uint8_t, 8> getter_slot_bytes{}, fence_receiver_bytes{};
+    std::array<std::uint8_t, 0x48> fence_method_bytes{};
+    write_u64(fence_stack_bytes, 0x28, name.image_base + 0x33ba094);
+    write_u64(getter_slot_bytes, 0, name.image_base + 0x3b74dc0);
+    write_u64(fence_receiver_bytes, 0, native_fence_table);
+    write_u64(fence_method_bytes, 0x40, completed_value_target);
+
     RequestMemory memory{{
         CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text,
         name.owner, name.file_texture, name.graphics_texture, name.named_reference, {},
@@ -233,7 +247,9 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         {execute_stack, execute_stack_bytes}, {signal_stack, signal_stack_bytes}, {submit.queue.address, queue_bytes},
         {submit.execute.receiver, native_queue_bytes}, {queue_methods, queue_table_bytes}, native_timeline,
         {upload_stack + 0x60c8, upload_return_bytes}, {upload_stack + 0x90, upload_scratch_bytes},
-        {linked.entry.address, before_entry}
+        {linked.entry.address, before_entry}, {fence_stack, fence_stack_bytes},
+        {name.image_base + 0x60be988, getter_slot_bytes}, {submit.signal_fence, fence_receiver_bytes},
+        {native_fence_table, fence_method_bytes}
     }};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
         auto& fixture = *static_cast<RequestMemory*>(context);
@@ -291,7 +307,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
                 captured.payload.copy.record_ordinal = ordinal;
             } else if constexpr (std::is_same_v<Payload, NativeClimateD3D12FencePoll>) {
                 captured.payload.native_return_ordinal = shifted_ordinal(captured.payload.native_return_ordinal);
-                captured.payload.consumer_ordinal = shifted_ordinal(captured.payload.consumer_ordinal);
+                captured.payload.snapshot_ordinal = shifted_ordinal(captured.payload.snapshot_ordinal);
             } else if constexpr (std::is_same_v<Payload, ClimateCaptureInvalidation>) {
                 captured.payload.ordinal = ordinal;
             }
@@ -391,6 +407,16 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     const ClimateCaptured signal_return{signal_call.ordinal + 1, NativeClimateSubmissionReturn{
         frame, submit.signal.return_rva, signal_stack, submit.queue.address, submit.signal_result
     }};
+    const ClimateCaptured fence_call{shifted_ordinal(poll.native_return_ordinal) - 1, NativeClimateFenceCall{
+        poll_frame, 0x3b74dd0, fence_stack, native_timeline.address, poll.native_receiver, native_fence_table,
+        poll.timeline_generation
+    }};
+    const ClimateCaptured fence_return{fence_call.ordinal + 1, NativeClimateFenceResult{
+        poll_frame, poll.native_return_rva, fence_stack, poll.native_completed_value, native_timeline.address
+    }};
+    const ClimateCaptured fence_snapshot{shifted_ordinal(poll.snapshot_ordinal), NativeClimateFenceResult{
+        poll_frame, poll.getter_return_rva, fence_stack + 0x30, poll.native_completed_value, native_timeline.address
+    }};
     const auto ordinal_of = [](const ClimateD3D12Event& event) {
         return std::visit([](const auto& captured) { return captured.ordinal; }, event);
     };
@@ -457,6 +483,18 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             if (ordinal == returned.ordinal) {
                 return bridge.observe_submission_return(returned);
             }
+        }
+        if (ordinal == fence_call.ordinal) {
+            return bridge.observe_fence_call(fence_call, read, &memory);
+        }
+        if (ordinal == fence_return.ordinal) {
+            return bridge.observe_fence_result(fence_return);
+        }
+        if (ordinal == fence_snapshot.ordinal) {
+            memory.ranges[timeline_entry_range].bytes = after_entry;
+            const bool accepted = bridge.observe_fence_snapshot(fence_snapshot, read, &memory);
+            memory.ranges[timeline_entry_range].bytes = before_entry;
+            return accepted;
         }
         return bridge.append(event);
     };
@@ -1064,6 +1102,130 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     reach_name(name_bypass);
     require(!name_bypass.append(*named_event) && !name_bypass.finish(baseline, through, true),
             "generic named snapshot bypass admitted");
+
+    const auto reach_fence = [&](ClimateD3D12RequestCapture& candidate, std::uint64_t stop) {
+        reach_name(candidate);
+        require(candidate.observe_name(name_regs, read, &memory), "fence fixture did not retain the name");
+        for (const auto& event : after_name) {
+            if (ordinal_of(event) >= stop) {
+                break;
+            }
+            require(feed_one(candidate, event), "fence fixture refused an earlier observation");
+        }
+        memory.reads = 0;
+        memory.timeline_entry_reads = 0;
+    };
+
+    ClimateD3D12RequestCapture unnamed_fence;
+    reach_name(unnamed_fence);
+    memory.reads = 0;
+    auto early_fence = fence_call;
+    early_fence.ordinal = name_regs.ordinal;
+    require(!unnamed_fence.observe_fence_call(early_fence, read, &memory) && memory.reads == 0,
+            "completion was observed before name retention");
+
+    const auto refuses_fence_call = [&](const ClimateCaptured<NativeClimateFenceCall>& call, std::size_t reads) {
+        ClimateD3D12RequestCapture candidate;
+        reach_fence(candidate, call.ordinal);
+        return !candidate.observe_fence_call(call, read, &memory) && memory.reads == reads;
+    };
+    auto wrong_fence = fence_call;
+    ++wrong_fence.payload.timeline_generation;
+    require(refuses_fence_call(wrong_fence, 0), "foreign timeline generation reached the reader");
+    ++wrong_fence.payload.receiver;
+    wrong_fence.payload.timeline_generation = fence_call.payload.timeline_generation;
+    require(refuses_fence_call(wrong_fence, 0), "foreign native fence reached the reader");
+    fence_stack_bytes[0x28] ^= 1;
+    require(refuses_fence_call(fence_call, 1), "other getter frame reached native objects");
+    fence_stack_bytes[0x28] ^= 1;
+    getter_slot_bytes[0] ^= 1;
+    require(refuses_fence_call(fence_call, 3), "another getter was treated as a fresh native fence call");
+    getter_slot_bytes[0] ^= 1;
+
+    ClimateD3D12RequestCapture removed_device;
+    reach_fence(removed_device, fence_return.ordinal);
+    auto removed = fence_return;
+    removed.payload.value = std::numeric_limits<std::uint64_t>::max();
+    require(!removed_device.observe_fence_result(removed) && !removed_device.finish(baseline, through, true),
+            "native device-removal sentinel qualified");
+
+    const auto refuses_snapshot = [&](const ClimateCaptured<NativeClimateFenceResult>& snapshot, std::size_t reads) {
+        ClimateD3D12RequestCapture candidate;
+        reach_fence(candidate, snapshot.ordinal);
+        return !candidate.observe_fence_snapshot(snapshot, read, &memory) && memory.reads == reads;
+    };
+    auto wrong_snapshot = fence_snapshot;
+    ++wrong_snapshot.payload.frame.invocation;
+    require(refuses_snapshot(wrong_snapshot, 0), "return from another fence invocation reached the reader");
+    wrong_snapshot = fence_snapshot;
+    ++wrong_snapshot.payload.value;
+    require(refuses_snapshot(wrong_snapshot, 0), "changed completed value reached the reader");
+    wrong_snapshot = fence_snapshot;
+    ++wrong_snapshot.payload.stack_pointer;
+    require(refuses_snapshot(wrong_snapshot, 0), "unrelated outer getter stack reached the reader");
+
+    ClimateD3D12RequestCapture overwritten_result;
+    reach_fence(overwritten_result, fence_snapshot.ordinal);
+    Bytes changed_timeline(native_timeline.bytes.begin(), native_timeline.bytes.end());
+    changed_timeline[0x30] ^= 1;
+    memory.ranges[timeline_range].bytes = changed_timeline;
+    require(!overwritten_result.observe_fence_snapshot(fence_snapshot, read, &memory) && memory.reads == 1,
+            "overwritten native result reached the resident texture");
+    memory.ranges[timeline_range] = native_timeline;
+
+    ClimateD3D12RequestCapture changed_slot;
+    reach_fence(changed_slot, fence_snapshot.ordinal);
+    Bytes changed_texture(name.graphics_texture.bytes.begin(), name.graphics_texture.bytes.end());
+    changed_texture[0xaa] ^= 1;
+    memory.ranges[graphics_range].bytes = changed_texture;
+    require(!changed_slot.observe_fence_snapshot(fence_snapshot, read, &memory)
+            && memory.timeline_entry_reads == 0, "changed resident index reached the old entry");
+    memory.ranges[graphics_range] = name.graphics_texture;
+
+    ClimateD3D12RequestCapture premature_reuse;
+    reach_fence(premature_reuse, fence_call.ordinal);
+    const ClimateCaptureInvalidation reuse{
+        fence_call.ordinal, ClimateCaptureChange::staging_range_changed, staging.reserve.resource,
+        staging.reserve.first_byte, staging.reserve.byte_count
+    };
+    require(!premature_reuse.append(ClimateCaptured{reuse.ordinal, reuse})
+            && !premature_reuse.observe_fence_call(fence_call, read, &memory) && memory.reads == 0,
+            "staging reuse before observed completion allowed a fence read");
+
+    ClimateD3D12RequestCapture retry_poll;
+    reach_fence(retry_poll, fence_call.ordinal);
+    auto low_return = fence_return;
+    auto low_snapshot = fence_snapshot;
+    low_return.payload.value = low_snapshot.payload.value = poll.native_completed_value - 1;
+    require(retry_poll.observe_fence_call(fence_call, read, &memory)
+            && retry_poll.observe_fence_result(low_return)
+            && retry_poll.observe_fence_snapshot(low_snapshot, read, &memory)
+            && memory.timeline_entry_reads == 0, "incomplete fence sample failed to keep waiting");
+    auto next_call = fence_call;
+    auto next_result = fence_return;
+    auto next_snapshot = fence_snapshot;
+    next_call.ordinal = low_snapshot.ordinal + 1;
+    next_result.ordinal = next_call.ordinal + 1;
+    next_snapshot.ordinal = next_result.ordinal + 1;
+    ++next_call.payload.frame.invocation;
+    next_result.payload.frame = next_snapshot.payload.frame = next_call.payload.frame;
+    memory.ranges[timeline_entry_range].bytes = after_entry;
+    require(retry_poll.observe_fence_call(next_call, read, &memory)
+            && retry_poll.observe_fence_result(next_result)
+            && retry_poll.observe_fence_snapshot(next_snapshot, read, &memory)
+            && retry_poll.finish(baseline, next_snapshot.ordinal, true).has_value(),
+            "a later fresh completion could not finish the waiting capture");
+    memory.ranges[timeline_entry_range].bytes = before_entry;
+
+    for (const auto ordinal : {fence_return.ordinal, fence_snapshot.ordinal}) {
+        ClimateD3D12RequestCapture bypass_fence;
+        reach_fence(bypass_fence, ordinal);
+        const auto prebuilt = std::ranges::find_if(shifted, [=](const auto& event) {
+            return ordinal_of(event) == ordinal;
+        });
+        require(prebuilt != shifted.end() && !bypass_fence.append(*prebuilt),
+                "prebuilt fence observation bypassed its native return");
+    }
 }
 
 void check_native_owner(std::span<const std::uint8_t> baseline)
@@ -1154,7 +1316,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     put(polled_timeline, 0x30, 21);
     put(polled_timeline, 0x38, native_fence);
     const pywel::NativeClimateD3D12FencePoll poll{
-        *named, upload.upload_id, 32, 0x3c07a66, 0x33ba094, 0x3b74dd3, timeline_address,
+        *named, upload.upload_id, 32, 0x33ba094, 0x3b74dd3, timeline_address,
         native_fence, 21, linked.entry, {timeline_address, polled_timeline}, 50, 51
     };
     using pywel::matches_d3d12_climate_fence_poll;
@@ -1172,25 +1334,26 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     wrong_poll.native_receiver++;
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "unrelated native fence accepted");
     wrong_poll = poll;
-    wrong_poll.poll_return_rva = 0x3c07a70;
+    wrong_poll.getter_return_rva = 0x3c07a66;
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "dependency fallback accepted as a poll");
     wrong_poll = poll;
-    wrong_poll.consumer_ordinal = poll.native_return_ordinal;
-    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "consumer without a prior native return accepted");
+    wrong_poll.snapshot_ordinal = poll.native_return_ordinal;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "snapshot without a prior native return accepted");
     wrong_poll = poll;
     wrong_poll.entry.address += 0x10;
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "poll of a different texture slot accepted");
     wrong_poll = poll;
     wrong_poll.native_completed_value = 20;
     put(polled_timeline, 0x30, 20);
-    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "old cache accepted over fresh completion");
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "higher cache accepted over an incomplete native read");
     wrong_poll.native_completed_value = std::numeric_limits<std::uint64_t>::max();
     put(polled_timeline, 0x28, wrong_poll.native_completed_value);
     put(polled_timeline, 0x30, wrong_poll.native_completed_value);
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "device removal sentinel accepted");
 
-    put(polled_timeline, 0x28, 24);
+    put(polled_timeline, 0x28, 0);
     put(polled_timeline, 0x30, 21);
+    require(matches_d3d12_climate_fence_poll(*demand, poll), "native completion depended on the outer cache");
     std::array<std::uint8_t, 0x120> queue{};
     std::array<std::uint8_t, 0x10> command_list{};
     constexpr std::uint64_t command_list_address = 0x1e0000;
@@ -1373,7 +1536,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     add(poll.native_return_ordinal, ClimateFenceValueReturned{
         poll.native_return_rva, poll.native_receiver, poll.native_completed_value
     });
-    add(poll.consumer_ordinal, poll);
+    add(poll.snapshot_ordinal, poll);
     for (const auto& change : changes) {
         add(change.ordinal, change);
     }
@@ -1394,7 +1557,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
             "contiguous capture with post-record layout disposal and post-fence retirement refused");
     check_request_bridge(baseline, events, copy, replay.staging,
                          std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]).payload,
-                         submit, poll.timeline, linked);
+                         submit, poll, linked);
     require(!collect(false), "producer-reported loss accepted");
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
                                                      replay.captured_through, true), "truncated window accepted");
@@ -1843,7 +2006,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, "
+                 "24 request and register bridge refusal cases, 12 staging, 19 copy, 21 submission and 14 timeline bridge refusals, 14 fence bridge refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

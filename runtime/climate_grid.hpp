@@ -120,21 +120,20 @@ struct NativeClimateD3D12FencePoll {
     ClimateTextureLifetime texture;
     std::uint64_t upload_id;
     std::uint64_t timeline_generation;
-    std::uint32_t poll_return_rva;
     std::uint32_t getter_return_rva;
     std::uint32_t native_return_rva;
     std::uint64_t getter_receiver;
     std::uint64_t native_receiver;
     std::uint64_t native_completed_value;
     CopiedNativeBytes entry;
-    // Copy at the consumer comparison, before the texture slot is cleared.
+    // Copy after the native getter stores its actual result.
     CopiedNativeBytes timeline;
     std::uint64_t native_return_ordinal;
-    std::uint64_t consumer_ordinal;
+    std::uint64_t snapshot_ordinal;
 };
 
-// Match a fresh native completed-value read and the engine's subsequent
-// comparison for this retained demand. This only qualifies the fence poll.
+// Match a fresh native completed-value read and the retained demand sampled
+// at its enclosing getter return. The engine's completion cache is separate.
 bool matches_d3d12_climate_fence_poll(
     const ClimateD3D12TimelineLink& link, const NativeClimateD3D12FencePoll& poll) noexcept;
 
@@ -543,6 +542,22 @@ struct NativeClimateSubmissionReturn {
     std::int32_t result;
 };
 
+struct NativeClimateFenceCall {
+    // This polling invocation can run on a different thread from the upload.
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RSP, RBX, RCX and RAX before the GetCompletedValue COM call.
+    std::uint64_t stack_pointer, timeline, receiver, table;
+    std::uint64_t timeline_generation;
+};
+
+struct NativeClimateFenceResult {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RSP, RAX and the timeline register (RBX in the COM wrapper, RDI in its caller).
+    std::uint64_t stack_pointer, value, timeline;
+};
+
 struct NativeClimateWorkerReturn {
     ClimateWorkerFrame frame;
     std::uint32_t return_rva;
@@ -596,6 +611,11 @@ public:
                                NativeRangeReader read, void* context);
     bool observe_name(const ClimateCaptured<NativeClimateNameStore>& observation,
                       NativeRangeReader read, void* context);
+    bool observe_fence_call(const ClimateCaptured<NativeClimateFenceCall>& observation,
+                            NativeRangeReader read, void* context);
+    bool observe_fence_result(const ClimateCaptured<NativeClimateFenceResult>& observation);
+    bool observe_fence_snapshot(const ClimateCaptured<NativeClimateFenceResult>& observation,
+                                NativeRangeReader read, void* context);
     bool append(ClimateD3D12Event event);
 
     // lossless covers the request boundary through captured_through.
@@ -607,6 +627,8 @@ private:
     enum class StagingPhase { pending, reserved, advanced, allocated, copied, mapped, validated, calling, recorded };
     enum class TimelinePhase { waiting, recording_returned, merging, index_returned, stored };
     enum class SubmissionPhase { awaiting_close, closing, closed, executing, executed, signalling, signalled };
+
+    enum class FencePhase { waiting, calling, returned, complete };
 
     bool refuse() noexcept;
     bool expects_staging(StagingPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
@@ -647,7 +669,7 @@ private:
     std::uint32_t staging_slot_index_ = 0;
 
     TimelinePhase timeline_phase_ = TimelinePhase::waiting;
-    std::uint64_t timeline_generation_ = 0, timeline_entry_ = 0;
+    std::uint64_t timeline_generation_ = 0, timeline_entry_ = 0, retained_value_ = 0;
     std::uint16_t timeline_slot_ = 0;
     std::array<std::uint8_t, 0x10> previous_timeline_entry_{};
 
@@ -655,6 +677,11 @@ private:
     std::uint64_t list_holder_ = 0, base_list_ = 0, graphics_list_ = 0, recording_generation_ = 0;
     std::uint64_t queue_ = 0, native_queue_ = 0, timeline_ = 0, timeline_value_ = 0, native_fence_ = 0;
     std::uint64_t submission_stack_ = 0;
+    std::uint64_t destination_resource_ = 0;
+
+    FencePhase fence_phase_ = FencePhase::waiting;
+    ClimateWorkerFrame fence_frame_{};
+    std::uint64_t fence_stack_ = 0, fence_value_ = 0, completed_at_ = 0;
 };
 
 // Generate both representations from the same admitted baseline. The caller

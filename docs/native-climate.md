@@ -176,7 +176,8 @@ This establishes the retained timeline demand before the acquired
 context is returned. The direct lane 2 matcher also requires the
 CopyTextureRegion, successful Close, ExecuteCommandLists and
 successful Signal observations for the same command recording.
-A later native fence query must reach the retained demand.
+A fresh native fence result after submission and name retention must reach
+the retained demand.
 
 The offline replay admits an original map from a complete, ordered
 capture of that path. It checks a full RGBA8 copy into subresource zero
@@ -215,7 +216,7 @@ using that metadata. After CopyTextureRegion records, that disposal leaves the
 copied footprint intact and does not count as backing resource reuse.
 
 Replay also requires distinct record, Close, Execute, Signal, native fence
-return and consumer comparison events. A synthetic ordered stream assembled
+return and resident entry snapshot events. A synthetic ordered stream assembled
 around the existing DDS fixtures covers this route. Live event collection and
 gameplay qualification are pending.
 
@@ -255,15 +256,35 @@ Signal. An intervening reset of that holder invalidates the recording.
 At 0x3b80844 it matches the native queue, fence and value to the same
 typed timeline and checks the lane 2 caller. The 0x3b80847 return must
 have a nonnegative HRESULT. The fixture supplies copied observations
-for these stages. The fence query still uses fixture events. Signal submission alone does not establish completion.
+for these stages. Signal submission alone does not establish completion.
+
+### Observed fence completion
+
+The prior-entry comparison at 0x3c07a66 runs during the upload before
+retention and submission. It excludes the active queue. The bridge uses
+the fresh GetCompletedValue call for the signalled fence instead. It
+qualifies the timeline's typed getter slot, the COM call at 0x3b74dd0
+and the same-stack returns at 0x3b74dd3 and 0x33ba094. The native wrapper
+stores the fresh result at timeline +0x30 before the outer return.
+A result below the retained value leaves the candidate waiting for a
+later poll. The engine cache at +0x28 can still be older at this site.
+
+After a sufficient return the adapter copies the named owner's retained
+resource and exact timeline slot before replay. Observed retirement,
+overlap or a competing write invalidates the candidate where applicable.
+The fixture exercises a lower sample followed by a sufficient sample.
+The engine can invoke the getter from multiple paths. Static evidence
+and the fixture establish the observation contract. How frequently
+the running game polls this fence while the named texture is resident
+still requires live observation.
 
 ### Startup capture profile
 
 For 2.04.08 the existing Windows bootstrap checks the base profile first.
-A separate SHA-256 covers 3,268 additional bytes in 68 raw PE windows for
+A separate SHA-256 covers 3,246 additional bytes in 68 raw PE windows for
 the verified D3D12 route. These windows cover the initial-data call, staging
 reservation and validation, command recording and submission, and the fence
-comparison. The earlier generic Map lead is excluded. A capture-window
+getter. The earlier generic Map lead is excluded. A capture-window
 mismatch leaves the calendar request available. The status covers the
 selected on-disk windows. The ASI checks the mapped image separately after
 both disk checks pass.

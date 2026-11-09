@@ -46,6 +46,11 @@ constexpr std::uint32_t execute_dispatch_return_rva = 0x33bd953;
 constexpr std::uint32_t signal_call_rva = 0x3b80844;
 constexpr std::uint32_t signal_return_rva = 0x3b80847;
 constexpr std::uint32_t signal_dispatch_return_rva = 0x33bd98d;
+constexpr std::uint32_t fence_wrapper_rva = 0x3b74dc0;
+constexpr std::uint32_t fence_call_rva = 0x3b74dd0;
+constexpr std::uint32_t native_fence_return = 0x3b74dd3;
+constexpr std::uint32_t timeline_getter_return = 0x33ba094;
+constexpr std::uint64_t max_fence_value = std::numeric_limits<std::int64_t>::max();
 constexpr std::uint64_t queue_table = 0x60be910;
 constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
@@ -364,7 +369,8 @@ bool replay_lifetimes_intact(const NativeClimateD3D12Replay& replay)
         || submit.record.ordinal >= replay.timeline_stored || replay.timeline_stored >= submit.close.ordinal
         || replay.copy.record_ordinal != submit.record.ordinal
         || submit.signal.ordinal >= replay.load_returned || replay.load_returned >= replay.name_resolved
-        || replay.name_resolved > replay.captured_through || replay.poll.consumer_ordinal > replay.captured_through
+        || replay.name_resolved >= replay.poll.native_return_ordinal
+        || replay.poll.snapshot_ordinal > replay.captured_through
         || replay.captured_through - replay.began >= max_capture_events
         || replay.invalidations.size() > max_invalidations) {
         return false;
@@ -625,16 +631,12 @@ bool matches_d3d12_climate_fence_poll(
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint32_t texture_poll_return = 0x3c07a66;
-    constexpr std::uint32_t timeline_getter_return = 0x33ba094;
-    constexpr std::uint32_t native_fence_return = 0x3b74dd3;
-    constexpr std::uint64_t max_value = std::numeric_limits<std::int64_t>::max();
 
     if (poll.texture != link.texture || link.upload_id == 0 || poll.upload_id != link.upload_id
         || link.timeline_generation == 0 || poll.timeline_generation != link.timeline_generation
-        || poll.poll_return_rva != texture_poll_return || poll.getter_return_rva != timeline_getter_return
+        || poll.getter_return_rva != timeline_getter_return
         || poll.native_return_rva != native_fence_return || poll.native_return_ordinal == 0
-        || poll.native_return_ordinal >= poll.consumer_ordinal || link.required_value == 0
+        || poll.native_return_ordinal >= poll.snapshot_ordinal || link.required_value == 0
         || !present(poll.entry, 0x10) || poll.entry.address != link.entry_address
         || !present(poll.timeline, 0x40) || poll.timeline.address != link.timeline
         || poll.getter_receiver != link.timeline || poll.native_receiver == 0
@@ -644,14 +646,12 @@ bool matches_d3d12_climate_fence_poll(
 
     const auto entry = poll.entry.bytes;
     const auto timeline = poll.timeline.bytes;
-    const auto cache = value_at<std::uint64_t>(timeline, 0x28);
     return value_at<std::uint64_t>(entry, 0) == link.timeline
         && value_at<std::uint64_t>(entry, 8) == link.required_value
         && value_at<std::uint64_t>(timeline, 0) == link.image_base + fence_table
         && value_at<std::uint64_t>(timeline, 0x38) == poll.native_receiver
         && value_at<std::uint64_t>(timeline, 0x30) == poll.native_completed_value
-        && poll.native_completed_value >= link.required_value
-        && cache >= poll.native_completed_value && cache <= max_value;
+        && poll.native_completed_value >= link.required_value && poll.native_completed_value <= max_fence_value;
 }
 
 bool matches_d3d12_climate_direct_completion(
@@ -811,7 +811,7 @@ std::optional<OriginalClimateMap> OriginalClimateMap::replay_d3d12_capture(
     const auto& returned = fence->payload;
     const auto& poll = compared->payload;
     if (record.copy.record_ordinal != recorded->ordinal || poll.native_return_ordinal != fence->ordinal
-        || poll.consumer_ordinal != compared->ordinal || poll.native_return_rva != returned.return_rva
+        || poll.snapshot_ordinal != compared->ordinal || poll.native_return_rva != returned.return_rva
         || poll.native_receiver != returned.receiver || poll.native_completed_value != returned.value) {
         return std::nullopt;
     }
@@ -1336,6 +1336,7 @@ bool ClimateD3D12RequestCapture::observe_copy_call(
         return refuse();
     }
     copy_stack_pointer_ = call.stack_pointer;
+    destination_resource_ = destination_resource;
     list_holder_ = list_address;
     base_list_ = value_at<std::uint64_t>(list, 0);
     graphics_list_ = call.list_receiver;
@@ -1488,6 +1489,7 @@ bool ClimateD3D12RequestCapture::observe_timeline_store(
     if (!capture_.append(ClimateCaptured{observation.ordinal, recorded})) {
         return refuse();
     }
+    retained_value_ = retained;
     timeline_phase_ = TimelinePhase::stored;
     return true;
 }
@@ -1722,6 +1724,105 @@ bool ClimateD3D12RequestCapture::observe_name(
     return true;
 }
 
+bool ClimateD3D12RequestCapture::observe_fence_call(
+    const ClimateCaptured<NativeClimateFenceCall>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    const auto& call = observation.payload;
+    if (phase_ != Phase::named || fence_phase_ != FencePhase::waiting
+        || !capture_.expects_ordinal(observation.ordinal) || call.frame.thread == 0 || call.frame.invocation == 0
+        || call.instruction_rva != fence_call_rva || call.timeline != timeline_ || call.receiver != native_fence_
+        || call.timeline_generation != timeline_generation_ || call.table == 0) {
+        return refuse();
+    }
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x40> timeline{};
+    if (copy_pointer(copy, call.stack_pointer, 0x28) != image_base_ + timeline_getter_return
+        || !copy(timeline_, timeline) || value_at<std::uint64_t>(timeline, 0) != image_base_ + fence_table
+        || value_at<std::uint64_t>(timeline, 8) != queue_ || value_at<std::uint64_t>(timeline, 0x38) != native_fence_
+        || copy_pointer(copy, image_base_ + fence_table, 8) != image_base_ + fence_wrapper_rva
+        || copy_pointer(copy, call.receiver, 0) != call.table || copy_pointer(copy, call.table, 0x40) == 0
+        || !capture_.append(ClimateCaptured{observation.ordinal, std::monostate{}})) {
+        return refuse();
+    }
+    fence_frame_ = call.frame;
+    fence_stack_ = call.stack_pointer;
+    fence_phase_ = FencePhase::calling;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_fence_result(const ClimateCaptured<NativeClimateFenceResult>& observation)
+{
+    const auto& result = observation.payload;
+    if (phase_ != Phase::named || fence_phase_ != FencePhase::calling || result.frame != fence_frame_
+        || !capture_.expects_ordinal(observation.ordinal) || result.return_rva != native_fence_return
+        || result.stack_pointer != fence_stack_ || result.timeline != timeline_ || result.value > max_fence_value) {
+        return refuse();
+    }
+    const bool reached = result.value >= retained_value_;
+    const ClimateD3D12Event event = reached
+        ? ClimateD3D12Event{ClimateCaptured{observation.ordinal,
+            ClimateFenceValueReturned{result.return_rva, native_fence_, result.value}}}
+        : ClimateD3D12Event{ClimateCaptured{observation.ordinal, std::monostate{}}};
+    if (!capture_.append(event)) {
+        return refuse();
+    }
+    fence_value_ = result.value;
+    completed_at_ = reached ? observation.ordinal : 0;
+    fence_phase_ = FencePhase::returned;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_fence_snapshot(
+    const ClimateCaptured<NativeClimateFenceResult>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    const auto& result = observation.payload;
+    if (phase_ != Phase::named || fence_phase_ != FencePhase::returned || result.frame != fence_frame_
+        || !capture_.expects_ordinal(observation.ordinal) || result.return_rva != timeline_getter_return
+        || result.stack_pointer == 0 || result.stack_pointer != native_offset(fence_stack_, 0x30)
+        || result.timeline != timeline_ || result.value != fence_value_) {
+        return refuse();
+    }
+    if (completed_at_ == 0) {
+        if (!capture_.append(ClimateCaptured{observation.ordinal, std::monostate{}})) {
+            return refuse();
+        }
+        fence_phase_ = FencePhase::waiting;
+        return true;
+    }
+
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x40> timeline{};
+    std::array<std::uint8_t, 0x80> owner{};
+    std::array<std::uint8_t, 0x108> graphics{};
+    std::array<std::uint8_t, 0x10> entry{};
+    if (!copy(timeline_, timeline) || value_at<std::uint64_t>(timeline, 0) != image_base_ + fence_table
+        || value_at<std::uint64_t>(timeline, 8) != queue_ || value_at<std::uint64_t>(timeline, 0x38) != native_fence_
+        || value_at<std::uint64_t>(timeline, 0x30) != result.value
+        || !copy(texture_.owner, owner) || value_at<std::uint64_t>(owner, 0x30) != texture_.graphics_texture
+        || value_at<std::uint64_t>(owner, 0x78) != texture_.file_texture
+        || !copy(texture_.graphics_texture, graphics) || value_at<std::uint64_t>(graphics, 0) != image_base_ + graphics_table
+        || value_at<std::uint64_t>(graphics, 0x10) != texture_.owner || graphics[0xae] == 0
+        || value_at<std::uint64_t>(graphics, 0x100) != destination_resource_
+        || value_at<std::uint16_t>(graphics, 0xaa) != timeline_slot_
+        || value_at<std::uint32_t>(graphics, 0x28) <= timeline_slot_
+        || native_offset(value_at<std::uint64_t>(graphics, 0x20), std::uint64_t{timeline_slot_} * 0x10) != timeline_entry_
+        || !copy(timeline_entry_, entry) || value_at<std::uint64_t>(entry, 0) != timeline_
+        || value_at<std::uint64_t>(entry, 8) != retained_value_) {
+        return refuse();
+    }
+    const NativeClimateD3D12FencePoll recorded{
+        texture_, upload_id_, timeline_generation_, result.return_rva, native_fence_return, timeline_,
+        native_fence_, result.value, {timeline_entry_, entry}, {timeline_, timeline}, completed_at_, observation.ordinal
+    };
+    if (!capture_.append(ClimateCaptured{observation.ordinal, recorded})) {
+        return refuse();
+    }
+    fence_phase_ = FencePhase::complete;
+    return true;
+}
+
 bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
 {
     using Upload = ClimateCaptured<NativeClimateD3D12UploadCall>;
@@ -1737,7 +1838,9 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
         || std::holds_alternative<ClimateCaptured<NativeClimateD3D12TimelineCopy>>(event)
         || std::holds_alternative<ClimateCaptured<ClimateListClosed>>(event)
         || std::holds_alternative<ClimateCaptured<ClimateListsExecuted>>(event)
-        || std::holds_alternative<ClimateCaptured<ClimateFenceSignalled>>(event)) {
+        || std::holds_alternative<ClimateCaptured<ClimateFenceSignalled>>(event)
+        || std::holds_alternative<ClimateCaptured<ClimateFenceValueReturned>>(event)
+        || std::holds_alternative<ClimateCaptured<NativeClimateD3D12FencePoll>>(event)) {
         return refuse();
     }
     const auto* invalidation = std::get_if<ClimateCaptured<ClimateCaptureInvalidation>>(&event);
@@ -1758,15 +1861,17 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
         && invalidation->payload.object == list_holder_) {
         return refuse();
     }
-    if (invalidation && phase_ == Phase::capturing && staging_phase_ != StagingPhase::recorded
-        && invalidation->payload.change == ClimateCaptureChange::texture_retired
-        && invalidation->payload.object == texture_.graphics_texture) {
+    if (invalidation && ((invalidation->payload.change == ClimateCaptureChange::texture_retired
+                          && invalidation->payload.object == texture_.graphics_texture)
+        || (destination_resource_ != 0 && invalidation->payload.change == ClimateCaptureChange::texture_write_submitted
+            && invalidation->payload.object == destination_resource_))) {
         return refuse();
     }
-    if (invalidation && staging_phase_ != StagingPhase::pending && staging_phase_ != StagingPhase::recorded) {
+    if (invalidation && staging_phase_ != StagingPhase::pending && completed_at_ == 0) {
         const auto& change = invalidation->payload;
         if (change.change == ClimateCaptureChange::staging_pool_layout_disposed
-            && staging_phase_ != StagingPhase::calling && staging_pool_ != 0 && change.object == staging_pool_) {
+            && staging_phase_ != StagingPhase::calling && staging_phase_ != StagingPhase::recorded
+            && staging_pool_ != 0 && change.object == staging_pool_) {
             return refuse();
         }
         if (change.object == reserve_.resource
@@ -1785,7 +1890,7 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
 std::optional<OriginalClimateMap> ClimateD3D12RequestCapture::finish(
     std::span<const std::uint8_t> baseline, std::uint64_t captured_through, bool lossless)
 {
-    const bool can_replay = phase_ == Phase::named;
+    const bool can_replay = phase_ == Phase::named && fence_phase_ == FencePhase::complete;
     phase_ = Phase::closed;
     if (!can_replay || !lossless) {
         return std::nullopt;
