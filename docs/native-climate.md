@@ -433,6 +433,9 @@ COM graphics receiver at holder +8. Both region-copy sites use RDX
 for the destination location, at RSP +0xa8 for 0x3b7f71f and RSP +0x88
 for 0x3b7e28f. Both verify the target at slot +0x80. The whole-resource
 copy at 0x3b7dd68 uses RDX directly and dispatches through slot +0x88.
+The resolve at 0x3b7f9b6 also uses RDX directly, through slot +0x98.
+The producer accounts for writes from the first stream event, including
+before the climate worker starts recording.
 
 At ExecuteCommandLists, the producer verifies the engine queue in R13,
 its native receiver and slot +0x50. It copies the bounded array at R8
@@ -443,20 +446,24 @@ identity until the candidate's own copy identifies its destination.
 A foreign Execute of the candidate's recorded list also refuses.
 A recording outside the submitted array does not count as a write.
 
-The recording stays tracked through repeated submissions. Both
-qualified Reset calls reach 0x3b7699e before EAX is overwritten. Only
-a successful return on the same thread, stack, context and list
-discards its recorded writes. A failed Reset preserves them, and
-a missing return on a tracked list refuses publication. The producer
-checks up to 64 distinct list/resource pairs and 64 distinct early
-submitted resource identities. Overflow or an ambiguous list identity
-refuses capture.
+Every recording needs a successful Reset observed in the current
+stream before either recording or submission. Both pinned branches
+reach 0x3b7699e before EAX is overwritten. The producer matches the
+thread, stack, typed context, holder, base and graphics interface.
+Successful Reset clears the prior writes and establishes the new
+recording. Failure keeps an established recording or leaves a new
+list unknown. Every submitted list, including an auxiliary one, must
+match its observed holder and graphics interface. Pending or missing
+resets, changing list identities and table overflow refuse capture.
+The observer bounds list identities, list/resource pairs and early
+submitted resource identities to 64 each.
 
 The pinned engine queue table at 0x60be910 links slot +8 to the observed
-Execute wrapper. This evidence covers that wrapper and the three
-observed copy routes. Complete live coverage still needs to account
-for lists recorded before the capture window and other sources of
-writes such as resolves, render or compute work, and alternate
-submissions. The source can report other classified invalidations and
-losses. Gaps, overlapping workers, unknown callbacks, dropped events
-and incomplete coverage prevent publication.
+Execute wrapper. The replay receives the source's exact covered ordinal
+range, callback completeness, and confirmation that earlier queue
+work had drained. A reset clears recorded commands. It cannot erase
+already submitted work, so the replay checks these separately. The
+current receipt is exercised by CPU fixtures. Creation-only list starts,
+list destruction, other texture writers and alternate submissions still
+need qualification from a live source. An unknown callback, ordinal gap
+or reported loss refuses publication.

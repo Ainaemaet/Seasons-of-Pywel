@@ -36,6 +36,7 @@ constexpr std::uint32_t staging_validation_return = 0x3ba4856;
 constexpr std::uint32_t copy_call_rva = 0x3b7f71f;
 constexpr std::uint32_t region_copy_call_rva = 0x3b7e28f;
 constexpr std::uint32_t resource_copy_call_rva = 0x3b7dd68;
+constexpr std::uint32_t resolve_call_rva = 0x3b7f9b6;
 constexpr std::uint32_t copy_return_rva = 0x3b7f722;
 constexpr std::uint32_t copy_dispatch_return_rva = 0x3ba490d;
 constexpr std::uint32_t owned_context_return = 0x3c076f0;
@@ -1955,6 +1956,9 @@ bool ClimateObservationProducer::accept_ordinal(std::uint64_t ordinal) noexcept
         failed_ = true;
         return false;
     }
+    if (first_ordinal_ == 0) {
+        first_ordinal_ = ordinal;
+    }
     last_ordinal_ = ordinal;
     return true;
 }
@@ -1992,6 +1996,14 @@ bool ClimateObservationProducer::observe(
     return true;
 }
 
+bool ClimateObservationProducer::knows_recording(
+    std::uint64_t holder, std::uint64_t base, std::uint64_t receiver) const noexcept
+{
+    const auto list = std::ranges::find(recordings_, base, &RecordingList::base);
+    return list != recordings_.end() && list->established && list->reset_thread == 0
+        && list->holder == holder && list->receiver == receiver;
+}
+
 bool ClimateObservationProducer::observe_competing_copy(
     const NativeClimateRegisters& r, NativeRangeReader read, void* context)
 {
@@ -2006,13 +2018,14 @@ bool ClimateObservationProducer::observe_competing_copy(
         return false;
     }
     const auto base = value_at<std::uint64_t>(list, 0);
-    if (base == 0 || (pending_reset_.holder != 0 && (holder == pending_reset_.holder || base == pending_reset_.base_list))) {
+    if (!knows_recording(holder, base, r.rcx)) {
         return false;
     }
 
     std::uint64_t resource = 0;
-    if (r.rva == resource_copy_call_rva) {
-        if (r.rax == 0 || copy_pointer(copy, r.rcx, 0) != r.rax || copy_pointer(copy, r.rax, 0x88) == 0) {
+    if (r.rva == resource_copy_call_rva || r.rva == resolve_call_rva) {
+        const auto slot = r.rva == resolve_call_rva ? 0x98u : 0x88u;
+        if (r.rax == 0 || copy_pointer(copy, r.rcx, 0) != r.rax || copy_pointer(copy, r.rax, slot) == 0) {
             return false;
         }
         resource = r.rdx;
@@ -2025,20 +2038,17 @@ bool ClimateObservationProducer::observe_competing_copy(
         }
         resource = value_at<std::uint64_t>(destination, 0);
     }
-    if (resource == 0 || std::ranges::any_of(writes_, [=](const RecordedWrite& write) {
-            return write.holder != 0 && (write.holder == holder || write.base_list == base)
-                && (write.holder != holder || write.base_list != base);
-        })) {
+    if (resource == 0) {
         return false;
     }
     if (std::ranges::none_of(writes_, [=](const RecordedWrite& write) {
             return write.base_list == base && write.resource == resource;
         })) {
-        const auto slot = std::ranges::find(writes_, 0, &RecordedWrite::holder);
+        const auto slot = std::ranges::find(writes_, 0, &RecordedWrite::base_list);
         if (slot == writes_.end()) {
             return false;
         }
-        *slot = {holder, base, resource};
+        *slot = {base, resource};
     }
     return append_unrelated();
 }
@@ -2065,8 +2075,17 @@ bool ClimateObservationProducer::check_submitted_writes(
     const auto contains = [&](std::uint64_t base) {
         return base != 0 && std::ranges::find(executed, base) != executed.end();
     };
-    if (contains(pending_reset_.base_list) || (!belongs && contains(capture_.base_list_))) {
+    if (!belongs && contains(capture_.base_list_)) {
         return false;
+    }
+    for (const auto base : executed) {
+        const auto list = std::ranges::find(recordings_, base, &RecordingList::base);
+        if (list == recordings_.end() || !list->established || list->reset_thread != 0
+            || (base == main_base_list && list->holder != main_holder)
+            || copy_pointer(copy, list->holder, 0) != base
+            || copy_pointer(copy, list->holder, 8) != list->receiver) {
+            return false;
+        }
     }
     for (const auto& write : writes_) {
         if (!contains(write.base_list)) {
@@ -2090,22 +2109,31 @@ bool ClimateObservationProducer::check_submitted_writes(
 bool ClimateObservationProducer::finish_list_reset(
     const NativeClimateRegisters& r, NativeRangeReader read, void* context)
 {
-    if (pending_reset_.thread == 0 || pending_reset_.thread != r.thread || pending_reset_.stack != r.rsp) {
-        return append_unrelated();
+    const auto list = std::ranges::find_if(recordings_, [&](const RecordingList& recording) {
+        return recording.reset_thread == r.thread && recording.reset_stack == r.rsp;
+    });
+    if (list == recordings_.end()) {
+        return false;
     }
     const ClimateRangeCopy copy{read, context};
-    if (pending_reset_.context != r.rdi || copy_pointer(copy, r.rdi, 0x8c0) != pending_reset_.holder
-        || copy_pointer(copy, pending_reset_.holder, 0) != pending_reset_.base_list) {
+    if (list->reset_context != r.rdi || copy_pointer(copy, r.rdi, 0x8c0) != list->holder
+        || copy_pointer(copy, list->holder, 0) != list->base
+        || copy_pointer(copy, list->holder, 8) != list->receiver) {
         return false;
     }
     if (static_cast<std::int32_t>(static_cast<std::uint32_t>(r.rax)) >= 0) {
         for (auto& write : writes_) {
-            if (write.holder == pending_reset_.holder) {
+            if (write.base_list == list->base) {
                 write = {};
             }
         }
+        list->established = true;
     }
-    pending_reset_ = {};
+    if (list->established) {
+        list->reset_thread = list->reset_stack = list->reset_context = 0;
+    } else {
+        *list = {};
+    }
     return append_unrelated();
 }
 
@@ -2255,16 +2283,17 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
                        &ClimateD3D12RequestCapture::observe_staging_validation);
     case region_copy_call_rva:
     case resource_copy_call_rva:
-        return !capturing_ || observe_competing_copy(r, read, context);
+    case resolve_call_rva:
+        return observe_competing_copy(r, read, context);
     case copy_call_rva:
         if (!belongs) {
-            return !capturing_ || observe_competing_copy(r, read, context);
+            return observe_competing_copy(r, read, context);
         }
         recording_generation_ = ordinal;
         return forward(NativeClimateCopyCall{worker_, r.rva, r.rbx, r.rsp, r.r10, r.rcx, r.rdx,
                            static_cast<std::uint32_t>(r.r8), static_cast<std::uint32_t>(r.r9), recording_generation_},
                        &ClimateD3D12RequestCapture::observe_copy_call)
-            && capture_.list_holder_ != pending_reset_.holder && capture_.base_list_ != pending_reset_.base_list
+            && knows_recording(capture_.list_holder_, capture_.base_list_, capture_.graphics_list_)
             && std::ranges::find(early_submitted_resources_, capture_.destination_resource_) == early_submitted_resources_.end();
     case copy_return_rva:
         return forward(NativeClimateCopyReturn{worker_, r.rva, r.rbx, r.rsp},
@@ -2300,10 +2329,7 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
             && record_change(ClimateCaptureChange::staging_pool_layout_disposed, r.rcx));
     case list_reset_with_holder_rva:
     case list_reset_without_holder_rva: {
-        if (!capturing_) {
-            return true;
-        }
-        if (copy_pointer(copy, r.rdi, 0) != image_base_ + context_table) {
+        if (r.rsp == 0 || r.rcx == 0 || copy_pointer(copy, r.rdi, 0) != image_base_ + context_table) {
             return false;
         }
         // RDI preserves the command context even on the branch that clears R8.
@@ -2318,16 +2344,28 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         if (base == 0 || uses_holder != (r.rva == list_reset_with_holder_rva) || r.r8 != (uses_holder ? holder : 0)) {
             return false;
         }
-        for (const auto& write : writes_) {
-            if (write.holder == holder || write.base_list == base) {
-                if (write.holder != holder || write.base_list != base || pending_reset_.holder != 0 || r.rsp == 0) {
-                    return false;
-                }
-                pending_reset_ = {r.thread, r.rsp, r.rdi, holder, base};
-                break;
-            }
+        if (std::ranges::any_of(recordings_, [&](const RecordingList& recording) {
+                return recording.reset_thread == r.thread && recording.reset_stack == r.rsp;
+            })) {
+            return false;
         }
-        return record_change(ClimateCaptureChange::command_list_reset, holder);
+        auto recording = std::ranges::find_if(recordings_, [&](const RecordingList& list) {
+            return list.holder == holder || list.base == base || list.receiver == r.rcx;
+        });
+        if (recording == recordings_.end()) {
+            recording = std::ranges::find(recordings_, 0, &RecordingList::holder);
+            if (recording == recordings_.end()) {
+                return false;
+            }
+            *recording = {holder, base, r.rcx};
+        } else if (recording->holder != holder || recording->base != base || recording->receiver != r.rcx
+                   || recording->reset_thread != 0) {
+            return false;
+        }
+        recording->reset_thread = r.thread;
+        recording->reset_stack = r.rsp;
+        recording->reset_context = r.rdi;
+        return !capturing_ || record_change(ClimateCaptureChange::command_list_reset, holder);
     }
     case list_reset_result_rva:
         return finish_list_reset(r, read, context);
@@ -2335,8 +2373,7 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
         return forward(NativeClimateCloseCall{worker_, r.rva, r.rbx, r.rsp, r.rcx, r.rdx},
                        &ClimateD3D12RequestCapture::observe_close_call);
     case execute_call_rva:
-        if (capturing_ && (!belongs || std::ranges::any_of(writes_, [](const RecordedWrite& write) { return write.holder != 0; }))
-            && !check_submitted_writes(r, belongs, read, context)) {
+        if (!check_submitted_writes(r, belongs, read, context)) {
             return false;
         }
         return forward(NativeClimateExecuteCall{worker_, r.rva, r.rdi, r.rsp, r.r13, r.rcx, r.r9, r.r8,
@@ -2371,13 +2408,18 @@ bool ClimateObservationProducer::route(const NativeClimateRegisters& r, NativeRa
 }
 
 std::optional<OriginalClimateMap> ClimateObservationProducer::finish(
-    std::span<const std::uint8_t> baseline, bool coverage_complete)
+    std::span<const std::uint8_t> baseline, const ClimateObservationCoverage& coverage)
 {
     if (closed_) {
         return std::nullopt;
     }
     closed_ = true;
-    return capture_.finish(baseline, last_ordinal_, coverage_complete && !failed_ && pending_reset_.holder == 0);
+    const bool pending_reset = std::ranges::any_of(recordings_, [](const RecordingList& list) {
+        return list.reset_thread != 0;
+    });
+    return capture_.finish(baseline, last_ordinal_, !failed_ && !pending_reset
+        && coverage.first_ordinal == first_ordinal_ && coverage.through_ordinal == last_ordinal_
+        && coverage.callbacks_complete && coverage.prior_queue_work_drained);
 }
 
 std::optional<ClimateTransfer> OriginalClimateMap::prepare_shift(ClimateTexelRect area, float shift_c) const

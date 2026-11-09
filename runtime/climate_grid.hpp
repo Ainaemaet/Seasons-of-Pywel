@@ -695,6 +695,12 @@ struct NativeClimateRegisters {
     std::uint64_t r8 = 0, r9 = 0, r10 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
 };
 
+struct ClimateObservationCoverage {
+    std::uint64_t first_ordinal = 0, through_ordinal = 0;
+    bool callbacks_complete = false;
+    bool prior_queue_work_drained = false;
+};
+
 // One candidate on a serialized observation stream. The source associates
 // nested callbacks with the ordinary worker's entry RSP and reports
 // invalidations and losses. Ordinals are unique for the producer stream.
@@ -707,9 +713,10 @@ public:
     bool invalidate(const ClimateCaptureInvalidation& event);
     void mark_lost() noexcept { failed_ = true; }
 
-    // Coverage is supplied by the source, including invalidation callbacks.
-    // The producer cannot establish live coverage from register snapshots.
-    std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline, bool coverage_complete);
+    // The source accounts for alternate writers and work queued before this window.
+    // Each submitted recording also needs an observed successful Reset.
+    std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
+                                             const ClimateObservationCoverage& coverage);
 
 private:
     bool accept_ordinal(std::uint64_t ordinal) noexcept;
@@ -721,19 +728,23 @@ private:
                                 NativeRangeReader read, void* context);
     bool finish_list_reset(const NativeClimateRegisters& registers, NativeRangeReader read, void* context);
 
+    bool knows_recording(std::uint64_t holder, std::uint64_t base, std::uint64_t receiver) const noexcept;
+
+    struct RecordingList {
+        std::uint64_t holder = 0, base = 0, receiver = 0;
+        std::uint64_t reset_thread = 0, reset_stack = 0, reset_context = 0;
+        bool established = false;
+    };
     struct RecordedWrite {
-        std::uint64_t holder = 0, base_list = 0, resource = 0;
+        std::uint64_t base_list = 0, resource = 0;
     };
-    struct PendingReset {
-        std::uint64_t thread = 0, stack = 0, context = 0, holder = 0, base_list = 0;
-    };
+    std::array<RecordingList, 64> recordings_{};
     std::array<RecordedWrite, 64> writes_{};
     std::array<std::uint64_t, 64> early_submitted_resources_{};
-    PendingReset pending_reset_{};
 
     ClimateD3D12RequestCapture capture_;
     std::uint64_t image_base_;
-    std::uint64_t last_ordinal_ = 0;
+    std::uint64_t first_ordinal_ = 0, last_ordinal_ = 0;
     ClimateWorkerFrame worker_{}, poll_{};
     std::uint64_t worker_stack_ = 0, owner_ = 0;
     std::uint64_t recording_generation_ = 0, timeline_generation_ = 0;
