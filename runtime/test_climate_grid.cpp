@@ -101,7 +101,7 @@ void check_day_high()
             "NaN Z accepted");
 }
 
-void check_native_owner()
+void check_native_owner(std::span<const std::uint8_t> baseline)
 {
     constexpr std::uint64_t image_base = 0x140000000;
     constexpr char path[] = "texture/climate_texture_1.dds";
@@ -190,7 +190,7 @@ void check_native_owner()
     put(polled_timeline, 0x38, native_fence);
     const pywel::NativeClimateD3D12FencePoll poll{
         *named, upload.upload_id, 32, 0x3c07a66, 0x33ba094, 0x3b74dd3, timeline_address,
-        native_fence, 21, linked.entry, {timeline_address, polled_timeline}, 50
+        native_fence, 21, linked.entry, {timeline_address, polled_timeline}, 50, 51
     };
     using pywel::matches_d3d12_climate_fence_poll;
     require(matches_d3d12_climate_fence_poll(*demand, poll), "fresh native fence completion was refused");
@@ -209,6 +209,9 @@ void check_native_owner()
     wrong_poll = poll;
     wrong_poll.poll_return_rva = 0x3c07a70;
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "dependency fallback accepted as a poll");
+    wrong_poll = poll;
+    wrong_poll.consumer_ordinal = poll.native_return_ordinal;
+    require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "consumer without a prior native return accepted");
     wrong_poll = poll;
     wrong_poll.entry.address += 0x10;
     require(!matches_d3d12_climate_fence_poll(*demand, wrong_poll), "poll of a different texture slot accepted");
@@ -284,6 +287,115 @@ void check_native_owner()
     wrong_submit = submit;
     wrong_submit.signal_dispatch_return_rva = 0x33bd7dd;
     require(!matches_d3d12_climate_direct_completion(*demand, wrong_submit, poll), "signal before Execute accepted");
+
+    std::array<std::uint8_t, 0x30> source_location{};
+    std::array<std::uint8_t, 0x18> destination_location{};
+    constexpr std::uint64_t staging_resource = 0x1f0000;
+    constexpr std::uint64_t staging_first_byte = 0xe00;
+    constexpr std::size_t upload_offset = 0x200;
+    constexpr std::size_t pitch = 2304;
+    constexpr std::size_t row_bytes = pywel::climate_side * 4;
+    put(source_location, 0, staging_resource);
+    put(source_location, 8, 1);
+    put(source_location, 0x10, staging_first_byte + upload_offset);
+    put(source_location, 0x18, 28);
+    put(source_location, 0x1c, pywel::climate_side);
+    put(source_location, 0x20, pywel::climate_side);
+    put(source_location, 0x24, 1);
+    put(source_location, 0x28, pitch);
+    put(destination_location, 0, destination);
+    std::vector<std::uint8_t> staging(upload_offset + (pywel::climate_side - 1) * pitch + row_bytes);
+    for (std::size_t row = 0; row < pywel::climate_side; ++row) {
+        std::ranges::copy(baseline.subspan(128 + row * row_bytes, row_bytes),
+                          staging.data() + upload_offset + row * pitch);
+    }
+    using pywel::ClimateCaptureChange;
+    using pywel::ClimateCaptureInvalidation;
+    const std::array changes{
+        ClimateCaptureInvalidation{33, ClimateCaptureChange::command_list_reset, command_list_address},
+        ClimateCaptureInvalidation{43, ClimateCaptureChange::staging_range_changed, staging_resource, 0, staging_first_byte},
+        ClimateCaptureInvalidation{54, ClimateCaptureChange::staging_range_changed, staging_resource, staging_first_byte, 512},
+        ClimateCaptureInvalidation{55, ClimateCaptureChange::texture_retired, 0x1f1000}
+    };
+    const pywel::NativeClimateD3D12Replay replay{
+        1, 15, 44, 47, 56, load, copy, upload, linked, submit, poll,
+        {submit.record.ordinal, {0x1f2000, destination_location}, {0x1f3000, source_location}, 0, 0, 0, 0,
+         staging_resource, staging_first_byte, staging}, changes
+    };
+    const auto decoded = pywel::decode_climate_grid(baseline);
+    using pywel::OriginalClimateMap;
+    const auto replayed = OriginalClimateMap::replay_d3d12(baseline, replay);
+    require(replayed && replayed->texture() == *named && decoded
+            && std::ranges::equal(replayed->cpu_words(), *decoded),
+            "qualified direct copy did not admit the original climate map");
+
+    auto wrong_replay = replay;
+    const std::array reset_before_execute{
+        ClimateCaptureInvalidation{25, ClimateCaptureChange::command_list_reset, command_list_address}
+    };
+    wrong_replay.invalidations = reset_before_execute;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "reset between record and Execute accepted");
+    const std::array reused_texture{
+        ClimateCaptureInvalidation{51, ClimateCaptureChange::texture_retired, copy.graphics_texture.address}
+    };
+    wrong_replay.invalidations = reused_texture;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "retired texture at reused address accepted");
+    const std::array reused_timeline{
+        ClimateCaptureInvalidation{48, ClimateCaptureChange::timeline_retired, timeline_address}
+    };
+    wrong_replay.invalidations = reused_timeline;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "retired timeline accepted");
+    const std::array written_texture{
+        ClimateCaptureInvalidation{52, ClimateCaptureChange::texture_write_submitted, destination}
+    };
+    wrong_replay.invalidations = written_texture;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "superseded upload admitted");
+    const std::array staging_reused{
+        ClimateCaptureInvalidation{42, ClimateCaptureChange::staging_range_changed,
+                                   staging_resource, staging_first_byte + upload_offset, 512}
+    };
+    wrong_replay.invalidations = staging_reused;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "staging range reused before completion");
+    auto unsorted = changes;
+    std::ranges::reverse(unsorted);
+    wrong_replay.invalidations = unsorted;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "out-of-order invalidations accepted");
+    wrong_replay = replay;
+    wrong_replay.captured_through += 4096;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "expired replay admitted");
+    wrong_replay = replay;
+    wrong_replay.captured_through = poll.native_return_ordinal;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "replay ending before the comparison admitted");
+    const std::array<ClimateCaptureInvalidation, 257> too_many_changes{};
+    wrong_replay = replay;
+    wrong_replay.invalidations = too_many_changes;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "oversized invalidation stream admitted");
+    wrong_replay = replay;
+    auto replaced_graphics = graphics;
+    put(replaced_graphics, 0x100, destination + 8);
+    wrong_replay.name.graphics_texture.bytes = replaced_graphics;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "changed native destination admitted");
+    wrong_replay = replay;
+    wrong_replay.copy.staging_resource++;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "unrelated staging allocation admitted");
+    wrong_replay = replay;
+    wrong_replay.copy.record_ordinal++;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "staging from another copy admitted");
+    wrong_replay = replay;
+    wrong_replay.copy.source_box = 0x1f4000;
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "partial copy admitted");
+    wrong_replay = replay;
+    wrong_replay.copy.staging_bytes = wrong_replay.copy.staging_bytes.first(staging.size() - 1);
+    require(!OriginalClimateMap::replay_d3d12(baseline, wrong_replay), "incomplete staging bytes admitted");
+    put(source_location, 0x28, pitch - 1);
+    require(!OriginalClimateMap::replay_d3d12(baseline, replay), "unaligned row pitch admitted");
+    put(source_location, 0x28, pitch);
+    put(destination_location, 0x10, 1);
+    require(!OriginalClimateMap::replay_d3d12(baseline, replay), "other subresource admitted");
+    put(destination_location, 0x10, 0);
+    staging.back() ^= 1;
+    require(!OriginalClimateMap::replay_d3d12(baseline, replay), "different final staging pixel admitted");
+    require(std::ranges::equal(replayed->cpu_words(), *decoded), "admitted map changed with staging bytes");
 
     auto wrong_link = linked;
     wrong_link.previous_entry = {};
@@ -458,7 +570,7 @@ try {
     const auto winter = read_fixture(argv[2]);
     check_fixture(baseline);
     check_fixture(winter);
-    check_native_owner();
+    check_native_owner(baseline);
     check_transfer(baseline, winter);
     check_day_high();
 
@@ -466,7 +578,8 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, 8 fence-poll refusals, 11 direct submission refusals, "
+                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
+                 "9 fence-poll refusals, 11 direct submission refusals, 17 replay refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

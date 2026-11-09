@@ -127,6 +127,7 @@ struct NativeClimateD3D12FencePoll {
     // Copy at the consumer comparison, before the texture slot is cleared.
     CopiedNativeBytes timeline;
     std::uint64_t native_return_ordinal;
+    std::uint64_t consumer_ordinal;
 };
 
 // Match a fresh native completed-value read and the engine's subsequent
@@ -200,6 +201,46 @@ struct OwnedClimateUpload {
     ClimateUploadObservation observation;
 };
 
+struct NativeClimateD3D12CopyBytes {
+    // CopyTextureRegion arguments and staging bytes captured at record time.
+    std::uint64_t record_ordinal;
+    CopiedNativeBytes destination;
+    CopiedNativeBytes source;
+    std::uint32_t destination_x, destination_y, destination_z;
+    std::uint64_t source_box;
+    std::uint64_t staging_resource;
+    std::uint64_t staging_first_byte;
+    std::span<const std::uint8_t> staging_bytes;
+};
+
+enum class ClimateCaptureChange {
+    texture_retired, timeline_retired, command_list_reset, texture_write_submitted, staging_range_changed
+};
+
+struct ClimateCaptureInvalidation {
+    std::uint64_t ordinal;
+    ClimateCaptureChange change;
+    // Graphics texture, engine timeline, list holder or native resource.
+    std::uint64_t object;
+    // Only staging changes carry a resource-relative byte range.
+    std::uint64_t first_byte = 0;
+    std::uint64_t byte_count = 0;
+};
+
+struct NativeClimateD3D12Replay {
+    // A collector supplies one ordered, lossless window. Invalidation events
+    // describe other work and exclude the matched copy's own submission.
+    std::uint64_t began, timeline_stored, load_returned, name_resolved, captured_through;
+    ClimateTextureLoadResult load;
+    NativeClimateTextureCopy name;
+    NativeClimateD3D12UploadCall upload;
+    NativeClimateD3D12TimelineCopy retained;
+    NativeClimateD3D12DirectSubmission submission;
+    NativeClimateD3D12FencePoll poll;
+    NativeClimateD3D12CopyBytes copy;
+    std::span<const ClimateCaptureInvalidation> invalidations;
+};
+
 class OriginalClimateMap {
 public:
     // The adapter supplies independently qualified ownership for the texture
@@ -207,6 +248,11 @@ public:
     static std::optional<OriginalClimateMap> admit(
         ClimateTextureLifetime texture, std::span<const std::uint8_t> baseline,
         const OwnedClimateUpload& original_upload);
+
+    // Replay a bounded direct upload capture. The resulting map is an owned
+    // snapshot qualified through the capture endpoint.
+    static std::optional<OriginalClimateMap> replay_d3d12(
+        std::span<const std::uint8_t> baseline, const NativeClimateD3D12Replay& replay);
 
     ClimateTextureLifetime texture() const noexcept { return texture_; }
     std::span<const std::uint32_t> cpu_words() const noexcept { return original_.cpu_words; }

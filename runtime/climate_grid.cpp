@@ -89,6 +89,110 @@ bool matches_original_upload(std::span<const std::uint8_t> baseline,
     return true;
 }
 
+std::optional<ClimateUploadObservation> climate_upload_from_copy(
+    const NativeClimateD3D12CopyBytes& copy, std::uint64_t destination_resource)
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr std::uint32_t subresource_index = 0;
+    constexpr std::uint32_t placed_footprint = 1;
+    constexpr std::uint32_t rgba8_unorm = 28;
+    constexpr std::uint64_t placement_alignment = 512;
+    constexpr std::uint32_t pitch_alignment = 256;
+
+    if (!present(copy.destination, 0x14) || !present(copy.source, 0x2c)
+        || copy.destination_x != 0 || copy.destination_y != 0 || copy.destination_z != 0
+        || copy.source_box != 0 || copy.staging_resource == 0) {
+        return std::nullopt;
+    }
+    const auto destination = copy.destination.bytes;
+    const auto source = copy.source.bytes;
+    const auto offset = value_at<std::uint64_t>(source, 0x10);
+    const auto pitch = value_at<std::uint32_t>(source, 0x28);
+    if (value_at<std::uint64_t>(destination, 0) != destination_resource
+        || value_at<std::uint32_t>(destination, 8) != subresource_index
+        || value_at<std::uint32_t>(destination, 0x10) != 0
+        || value_at<std::uint64_t>(source, 0) != copy.staging_resource
+        || value_at<std::uint32_t>(source, 8) != placed_footprint
+        || value_at<std::uint32_t>(source, 0x18) != rgba8_unorm
+        || pitch % pitch_alignment != 0 || offset % placement_alignment != 0
+        || copy.staging_bytes.size() > std::numeric_limits<std::uint64_t>::max() - copy.staging_first_byte
+        || offset < copy.staging_first_byte
+        || offset - copy.staging_first_byte > copy.staging_bytes.size()) {
+        return std::nullopt;
+    }
+
+    return ClimateUploadObservation{
+        "0002/texture/climate_texture_1.dds", ClimateUploadFormat::rgba8,
+        value_at<std::uint32_t>(source, 0x1c), value_at<std::uint32_t>(source, 0x20),
+        value_at<std::uint32_t>(source, 0x24), 0, static_cast<std::size_t>(offset - copy.staging_first_byte),
+        pitch, copy.staging_bytes
+    };
+}
+
+bool replay_lifetimes_intact(const NativeClimateD3D12Replay& replay)
+{
+    constexpr std::uint64_t max_capture_span = 4096;
+    constexpr std::size_t max_invalidations = 256;
+    const auto& submit = replay.submission;
+    if (replay.began == 0 || replay.captured_through <= replay.began || replay.began >= submit.record.ordinal
+        || submit.record.ordinal >= replay.timeline_stored || replay.timeline_stored >= submit.close.ordinal
+        || replay.copy.record_ordinal != submit.record.ordinal
+        || submit.signal.ordinal >= replay.load_returned || replay.load_returned >= replay.name_resolved
+        || replay.name_resolved > replay.captured_through || replay.poll.consumer_ordinal > replay.captured_through
+        || replay.captured_through - replay.began > max_capture_span
+        || replay.invalidations.size() > max_invalidations) {
+        return false;
+    }
+
+    // The copy decoder has already checked that the end fits in a resource offset.
+    const auto staging_end = replay.copy.staging_first_byte + replay.copy.staging_bytes.size();
+    auto previous = replay.began;
+    for (const auto& event : replay.invalidations) {
+        if (event.object == 0 || event.ordinal <= previous || event.ordinal > replay.captured_through) {
+            return false;
+        }
+        previous = event.ordinal;
+        switch (event.change) {
+        case ClimateCaptureChange::texture_retired:
+            if (event.object == replay.name.graphics_texture.address) {
+                return false;
+            }
+            break;
+        case ClimateCaptureChange::timeline_retired:
+            if (event.object == replay.retained.timeline.address) {
+                return false;
+            }
+            break;
+        case ClimateCaptureChange::command_list_reset:
+            if (event.object == submit.record_list.address
+                && event.ordinal >= submit.record.ordinal && event.ordinal <= submit.execute.ordinal) {
+                return false;
+            }
+            break;
+        case ClimateCaptureChange::texture_write_submitted:
+            if (event.object == submit.destination_resource) {
+                return false;
+            }
+            break;
+        case ClimateCaptureChange::staging_range_changed:
+            if (event.byte_count == 0 || event.byte_count > std::numeric_limits<std::uint64_t>::max() - event.first_byte) {
+                return false;
+            }
+            if (event.object == replay.copy.staging_resource
+                && event.ordinal >= submit.record.ordinal && event.ordinal <= replay.poll.native_return_ordinal
+                && event.first_byte < staging_end
+                && replay.copy.staging_first_byte < event.first_byte + event.byte_count) {
+                return false;
+            }
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
 std::optional<ClimateTransfer> shift_climate_pixels(
     std::span<const std::uint8_t> pixels,
     ClimateTexelRect area, float shift_c)
@@ -319,7 +423,8 @@ bool matches_d3d12_climate_fence_poll(
     if (poll.texture != link.texture || link.upload_id == 0 || poll.upload_id != link.upload_id
         || link.timeline_generation == 0 || poll.timeline_generation != link.timeline_generation
         || poll.poll_return_rva != texture_poll_return || poll.getter_return_rva != timeline_getter_return
-        || poll.native_return_rva != native_fence_return || link.required_value == 0
+        || poll.native_return_rva != native_fence_return || poll.native_return_ordinal == 0
+        || poll.native_return_ordinal >= poll.consumer_ordinal || link.required_value == 0
         || !present(poll.entry, 0x10) || poll.entry.address != link.entry_address
         || !present(poll.timeline, 0x40) || poll.timeline.address != link.timeline
         || poll.getter_receiver != link.timeline || poll.native_receiver == 0
@@ -412,6 +517,30 @@ std::optional<OriginalClimateMap> OriginalClimateMap::admit(
     }
     const auto pixels = baseline.subspan(dds_header_bytes);
     return OriginalClimateMap(texture, {decode_climate_pixels(pixels), {pixels.begin(), pixels.end()}});
+}
+
+std::optional<OriginalClimateMap> OriginalClimateMap::replay_d3d12(
+    std::span<const std::uint8_t> baseline, const NativeClimateD3D12Replay& replay)
+{
+    if (replay.name.image_base != replay.upload.image_base
+        || !native_bytes::present(replay.name.graphics_texture, 0x108)
+        || native_bytes::value_at<std::uint64_t>(replay.name.graphics_texture.bytes, 0x100)
+            != replay.submission.destination_resource) {
+        return std::nullopt;
+    }
+    const auto upload = climate_upload_from_copy(replay.copy, replay.submission.destination_resource);
+    if (!upload || !replay_lifetimes_intact(replay)) {
+        return std::nullopt;
+    }
+    const auto named = qualify_climate_texture_owner(replay.load, replay.name);
+    if (!named) {
+        return std::nullopt;
+    }
+    const auto linked = match_d3d12_climate_timeline_link(*named, replay.upload, replay.retained);
+    if (!linked || !matches_d3d12_climate_direct_completion(*linked, replay.submission, replay.poll)) {
+        return std::nullopt;
+    }
+    return admit(*named, baseline, {*named, *upload});
 }
 
 std::optional<ClimateTransfer> OriginalClimateMap::prepare_shift(ClimateTexelRect area, float shift_c) const

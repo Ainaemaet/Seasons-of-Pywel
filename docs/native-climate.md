@@ -152,9 +152,9 @@ The copied-call check joins the exact 0x416c631 return site, receiver,
 source descriptor and reciprocal D3D12 owner links to the named
 texture generation. It represents entry into the initial-data routine.
 The routine can repack data through 0x3c05d50 and send it through
-separate command paths. Queue submission and completion for this same
-texture lifetime remain unqualified. This check cannot admit a completed
-upload or authorize publication of a new climate map.
+separate command paths. This initial-data call check stops at invocation.
+The direct path below qualifies later submission and completion evidence
+for the same texture lifetime.
 
 ### Retained D3D12 timeline demand
 
@@ -173,5 +173,22 @@ matcher joins these copies for
 the same named texture generation and upload invocation.
 
 This establishes the retained timeline demand before the acquired
-context is returned. Command execution, a successful signal and a
-matching completed value still need their own observations.
+context is returned. The direct lane 2 matcher also requires the
+CopyTextureRegion, successful Close, ExecuteCommandLists and
+successful Signal observations for the same command recording.
+A later native fence query must reach the retained demand.
+
+The offline replay admits an original map from a complete, ordered
+capture of that path. It checks a full RGBA8 copy into subresource zero
+and compares the staging rows captured at that exact record event to
+the verified archive fixture. The final comparison must occur within
+the capture window.
+It rejects resource replacement, an intervening command-list reset,
+a competing submission to the same destination and overlapping staging
+changes before the observed fence completion. The replay takes one
+capture spanning at most 4,096 observation ordinals and 256 invalidation
+events. The returned map owns its pixel snapshot.
+
+The capture interface requires lossless lifecycle observations and
+immutable copies supplied by its caller. The CPU fixtures simulate those
+observations. The ASI does not yet collect them from the running game.
