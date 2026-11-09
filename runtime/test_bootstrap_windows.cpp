@@ -89,14 +89,14 @@ struct MappedRange {
     std::vector<std::uint8_t> bytes;
 };
 
-struct MappedClimateFixture {
+struct MappedImageFixture {
     std::vector<MappedRange> ranges;
     std::size_t reads = 0;
 };
 
 std::size_t read_mapped_fixture(void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept
 {
-    auto& fixture = *static_cast<MappedClimateFixture*>(context);
+    auto& fixture = *static_cast<MappedImageFixture*>(context);
     ++fixture.reads;
     if (address < pinned_base) {
         return 0;
@@ -110,14 +110,13 @@ std::size_t read_mapped_fixture(void* context, std::uint64_t address, std::span<
     return count;
 }
 
-void verify_mapped_climate(const std::filesystem::path& file)
+MappedImageFixture load_mapped_fixture(const std::filesystem::path& file)
 {
-    using pywel::ClimateImageStatus;
-    MappedClimateFixture fixture{};
+    MappedImageFixture fixture{};
     std::ifstream input(file, std::ios::binary);
-    require(static_cast<bool>(input), "could not open mapped climate fixture");
+    require(static_cast<bool>(input), "could not open mapped image fixture");
     while (input.peek() != std::char_traits<char>::eof()) {
-        require(fixture.ranges.size() < 128, "too many mapped climate fixture ranges");
+        require(fixture.ranges.size() < 128, "too many mapped image fixture ranges");
         auto& range = fixture.ranges.emplace_back();
         std::uint32_t length = 0;
         require(input.read(reinterpret_cast<char*>(&range.rva), sizeof(range.rva))
@@ -125,8 +124,16 @@ void verify_mapped_climate(const std::filesystem::path& file)
                 && length > 0 && length <= 1024, "invalid mapped climate fixture range");
         range.bytes.resize(length);
         require(static_cast<bool>(input.read(reinterpret_cast<char*>(range.bytes.data()), length)),
-                "mapped climate fixture range truncated");
+                "mapped image fixture range truncated");
     }
+    require(!fixture.ranges.empty() && fixture.ranges.front().rva == 0, "mapped fixture lacks its header");
+    return fixture;
+}
+
+void verify_mapped_climate(const std::filesystem::path& file)
+{
+    using pywel::ClimateImageStatus;
+    auto fixture = load_mapped_fixture(file);
     const auto verify = [&] {
         fixture.reads = 0;
         return pywel::inspect_climate_image(pinned_base, read_mapped_fixture, &fixture);
@@ -183,6 +190,60 @@ void verify_mapped_climate(const std::filesystem::path& file)
               << " copied ranges and 9 refusal cases\n";
 }
 
+void verify_mapped_field(const std::filesystem::path& file)
+{
+    using pywel::LoadedImageStatus;
+    auto fixture = load_mapped_fixture(file);
+    const auto verify = [&] {
+        fixture.reads = 0;
+        return pywel::inspect_field_image(pinned_base, read_mapped_fixture, &fixture);
+    };
+    require(fixture.ranges.size() == 26 && verify() == LoadedImageStatus::matching_profile
+            && fixture.reads == fixture.ranges.size(), "exact field windows refused");
+    fixture.reads = 0;
+    require(pywel::inspect_field_image(pinned_base + 0x1000, read_mapped_fixture, &fixture)
+            == LoadedImageStatus::different_base && fixture.reads == 0, "different field base was read");
+    require(pywel::inspect_field_image(pinned_base, nullptr, nullptr)
+            == LoadedImageStatus::unavailable_range, "missing field reader admitted");
+
+    fixture.ranges.front().bytes.front() ^= std::uint8_t{1};
+    require(verify() == LoadedImageStatus::different_profile && fixture.reads == 1,
+            "changed header admitted the field windows");
+    fixture.ranges.front().bytes.front() ^= std::uint8_t{1};
+    for (auto& range : std::span(fixture.ranges).subspan(1)) {
+        range.bytes.back() ^= std::uint8_t{1};
+        require(verify() == LoadedImageStatus::different_profile, "changed field instruction window admitted");
+        range.bytes.back() ^= std::uint8_t{1};
+    }
+
+    constexpr std::uint32_t clear_rva = 0x98308d1;
+    const auto clear = std::ranges::find(fixture.ranges, clear_rva, &MappedRange::rva);
+    require(clear != fixture.ranges.end(), "clear-store fixture missing");
+    clear->rva = 0x93236d1;
+    require(verify() == LoadedImageStatus::unavailable_range, "raw clear-store offset accepted as a mapped RVA");
+    clear->rva = clear_rva;
+    clear->bytes.pop_back();
+    require(verify() == LoadedImageStatus::unavailable_range, "short clear-store window admitted");
+    require(pywel::inspect_climate_image(pinned_base, read_mapped_fixture, &fixture)
+            == LoadedImageStatus::unavailable_range, "field profile supplied unrelated climate windows");
+
+    pywel::StartupStatus status{pywel::HostStatus::matching_disk_profile};
+    status.climate_capture = pywel::HostStatus::matching_disk_profile;
+    status.climate_image = LoadedImageStatus::matching_profile;
+    status.field_image = LoadedImageStatus::different_profile;
+    const auto description = pywel::describe_startup(status);
+    require(description.find("climate capture disk profile matched, loaded profile matched") != std::string::npos
+            && description.find("field capture loaded profile differs") != std::string::npos
+            && description.ends_with("native observation detached"),
+            "a field refusal changed the climate status or implied attachment");
+    status.field_image = LoadedImageStatus::matching_profile;
+    require(pywel::describe_startup(status).ends_with("field capture loaded profile matched, native observation detached"),
+            "a field match implied native attachment");
+    require(pywel::inspect_current_field_image() != LoadedImageStatus::matching_profile,
+            "the test executable admitted as the loaded field image");
+    std::cout << "Mapped field profile verified with 25 copied windows and independent refusal checks\n";
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -191,10 +252,15 @@ try {
         verify_mapped_climate(argv[2]);
         return 0;
     }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--field-mapped") {
+        verify_mapped_field(argv[2]);
+        return 0;
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
                      "<missing image> [profile fixtures [climate-only changed image]]\n"
-                     "   or: test_bootstrap --mapped <copied image fixture>\n";
+                     "   or: test_bootstrap --mapped <copied climate image fixture>\n"
+                     "   or: test_bootstrap --field-mapped <copied field image fixture>\n";
         return 2;
     }
     using pywel::HostStatus;

@@ -80,6 +80,9 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
             if (status.climate_capture == pywel::HostStatus::matching_disk_profile) {
                 status.climate_image = pywel::inspect_current_climate_image();
             }
+            if (status.host == pywel::HostStatus::matching_disk_profile) {
+                status.field_image = pywel::inspect_current_field_image();
+            }
             if (status.host != pywel::HostStatus::other_process) {
                 record_boot(directory, status);
             }

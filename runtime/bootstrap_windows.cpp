@@ -75,8 +75,8 @@ constexpr DiskDigest disk_profile{
 
 // The pinned PE strips relocations. Each capture window records its raw
 // offset and its mapped RVA. The first entry is the shared PE header.
-constexpr std::uint64_t climate_image_base = 0x140000000;
-constexpr std::uint32_t climate_image_size = 0x13cc4000;
+constexpr std::uint64_t pinned_image_base = 0x140000000;
+constexpr std::uint32_t pinned_image_size = 0x13cc4000;
 constexpr std::array climate_image_windows{
     DiskWindow{0x0, 1024, 0x0},
     DiskWindow{0x2f01b31, 58, 0x2f02731},
@@ -174,17 +174,53 @@ constexpr std::array climate_image_windows{
     DiskWindow{0x11613074, 18, 0x11b20274},
 };
 static_assert(std::ranges::all_of(climate_image_windows, [](const DiskWindow& window) {
-    return window.rva < climate_image_size && window.bytes <= climate_image_size - window.rva;
+    return window.rva < pinned_image_size && window.bytes <= pinned_image_size - window.rva;
 }));
 constexpr auto climate_capture_windows = std::span(climate_image_windows).subspan<1>();
-constexpr auto climate_header_window = std::span(climate_image_windows).first<1>();
-constexpr DiskDigest climate_header_profile{
+constexpr auto loaded_header_window = std::span(climate_image_windows).first<1>();
+constexpr DiskDigest loaded_header_profile{
     0x92, 0x05, 0xae, 0xb4, 0xcc, 0x85, 0x33, 0x0b, 0x7a, 0xa7, 0xf9, 0x26, 0x8c, 0xeb, 0xcb, 0x6d,
     0x23, 0x8d, 0x74, 0xb2, 0x98, 0x02, 0x61, 0x9d, 0x33, 0x40, 0xdd, 0x55, 0xcb, 0xc5, 0x8e, 0xc3,
 };
 constexpr DiskDigest climate_capture_profile{
     0xe3, 0xd2, 0xc4, 0xeb, 0x2f, 0x94, 0x8a, 0x18, 0xac, 0xa1, 0xa8, 0xc2, 0xd1, 0x7d, 0xcd, 0xe2,
     0x4f, 0x80, 0x3c, 0x1b, 0x4e, 0xe4, 0x4c, 0x6a, 0x9d, 0x2c, 0x43, 0xe8, 0xd4, 0xa8, 0xc5, 0x60,
+};
+
+// Separate scope for the field observer and its native stack witnesses.
+constexpr std::array field_capture_windows{
+    DiskWindow{0xbdefd0, 35, 0xbdfbd0},  // outer frame prologue
+    DiskWindow{0xbdf3ad, 75, 0xbdffad},  // outer calls and returns
+    DiskWindow{0x855050, 54, 0x855c50},  // transition prologue
+    DiskWindow{0x85514e, 26, 0x855d4e},  // transition phase dispatch
+    DiskWindow{0x855a80, 92, 0x856680},  // transition dispatch table
+    DiskWindow{0x855463, 11, 0x856063},  // transition to clear
+    DiskWindow{0x8554f3, 11, 0x8560f3},  // transition to select
+    DiskWindow{0x85598d, 111, 0x85658d},  // ordinary completion
+    DiskWindow{0x8565c0, 42, 0x8571c0},  // select helper
+    DiskWindow{0x856646, 8, 0x857246},  // select helper call
+    DiskWindow{0xaaa0e0, 43, 0xaaace0},  // select prologue
+    DiskWindow{0xaaa228, 23, 0xaaae28},  // select store
+    DiskWindow{0x856170, 40, 0x856d70},  // clear helper
+    DiskWindow{0x856514, 8, 0x857114},  // clear helper call
+    DiskWindow{0xaaa650, 5, 0xaab250},  // clear entry jump
+    DiskWindow{0x93235c0, 27, 0x98307c0},  // clear prologue
+    DiskWindow{0x93236d1, 30, 0x98308d1},  // clear store
+    DiskWindow{0x858b30, 43, 0x859730},  // alternate store
+    DiskWindow{0x914542a, 23, 0x965262a},  // alternate caller
+    DiskWindow{0xa2e860, 84, 0xa2f460},  // owner update clock call
+    DiskWindow{0xb3fcd0, 80, 0xb408d0},  // clock producer
+    DiskWindow{0x22a8fb0, 73, 0x22a9bb0},  // clock getter
+    DiskWindow{0x594cfa0, 8, 0x594dba0},  // client field index virtual
+    DiskWindow{0xaaa8a0, 14, 0xaab4a0},  // client field index reader
+    DiskWindow{0x5551e0, 56, 0x555de0},  // registry entry lookup
+};
+static_assert(std::ranges::all_of(field_capture_windows, [](const DiskWindow& window) {
+    return window.rva < pinned_image_size && window.bytes <= pinned_image_size - window.rva;
+}));
+constexpr DiskDigest field_capture_profile{
+    0x9a, 0x6f, 0x40, 0xac, 0xc8, 0x41, 0x5e, 0x6b, 0xbb, 0xe2, 0x1d, 0x6a, 0x82, 0xb3, 0x7c, 0x20,
+    0x17, 0x54, 0xee, 0x02, 0x1e, 0xc3, 0x4b, 0x72, 0x9c, 0x5f, 0x1e, 0x82, 0x8a, 0x9f, 0x3f, 0xfa,
 };
 
 struct ProfileFile {
@@ -263,14 +299,48 @@ std::size_t read_current_image(void* module, std::uint64_t address, std::span<st
     return bytes.size();
 }
 
-const char* describe_climate_image(ClimateImageStatus status) noexcept
+LoadedImageStatus inspect_mapped_image(
+    std::span<const DiskWindow> windows, const DiskDigest& profile, std::uint64_t image_base,
+    NativeRangeReader read, void* context)
+{
+    if (image_base != pinned_image_base) {
+        return LoadedImageStatus::different_base;
+    }
+    if (!read) {
+        return LoadedImageStatus::unavailable_range;
+    }
+    const auto read_window = [=](const DiskWindow& window, std::span<std::uint8_t> destination) {
+        return read(context, image_base + window.rva, destination) == destination.size();
+    };
+    const auto header = check_windows(loaded_header_window, loaded_header_profile, read_window);
+    const auto result = header == HostStatus::matching_disk_profile
+        ? check_windows(windows, profile, read_window) : header;
+    switch (result) {
+    case HostStatus::matching_disk_profile: return LoadedImageStatus::matching_profile;
+    case HostStatus::different_profile: return LoadedImageStatus::different_profile;
+    case HostStatus::crypto_error: return LoadedImageStatus::crypto_error;
+    default: return LoadedImageStatus::unavailable_range;
+    }
+}
+
+LoadedImageStatus inspect_current_image(std::span<const DiskWindow> windows, const DiskDigest& profile)
+{
+    const auto module = GetModuleHandleW(nullptr);
+    if (!module) {
+        return LoadedImageStatus::unavailable_range;
+    }
+    return inspect_mapped_image(windows, profile, reinterpret_cast<std::uintptr_t>(module),
+                                read_current_image, module);
+}
+
+const char* describe_loaded_image(LoadedImageStatus status) noexcept
 {
     switch (status) {
-    case ClimateImageStatus::matching_profile: return "loaded profile matched";
-    case ClimateImageStatus::different_base: return "loaded image base differs";
-    case ClimateImageStatus::unavailable_range: return "loaded image range unavailable";
-    case ClimateImageStatus::different_profile: return "loaded profile differs";
-    case ClimateImageStatus::crypto_error: return "loaded image SHA-256 unavailable";
+    case LoadedImageStatus::matching_profile: return "loaded profile matched";
+    case LoadedImageStatus::different_base: return "loaded image base differs";
+    case LoadedImageStatus::unavailable_range: return "loaded image range unavailable";
+    case LoadedImageStatus::different_profile: return "loaded profile differs";
+    case LoadedImageStatus::crypto_error: return "loaded image SHA-256 unavailable";
     }
     return "unrecognized loaded image state";
 }
@@ -313,33 +383,22 @@ HostStatus inspect_game_file(const std::filesystem::path& image)
 
 ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeReader read, void* context)
 {
-    if (image_base != climate_image_base) {
-        return ClimateImageStatus::different_base;
-    }
-    if (!read) {
-        return ClimateImageStatus::unavailable_range;
-    }
-    const auto read_window = [=](const DiskWindow& window, std::span<std::uint8_t> destination) {
-        return read(context, image_base + window.rva, destination) == destination.size();
-    };
-    const auto header = check_windows(climate_header_window, climate_header_profile, read_window);
-    const auto result = header == HostStatus::matching_disk_profile
-        ? check_windows(climate_capture_windows, climate_capture_profile, read_window) : header;
-    switch (result) {
-    case HostStatus::matching_disk_profile: return ClimateImageStatus::matching_profile;
-    case HostStatus::different_profile: return ClimateImageStatus::different_profile;
-    case HostStatus::crypto_error: return ClimateImageStatus::crypto_error;
-    default: return ClimateImageStatus::unavailable_range;
-    }
+    return inspect_mapped_image(climate_capture_windows, climate_capture_profile, image_base, read, context);
 }
 
 ClimateImageStatus inspect_current_climate_image()
 {
-    const auto module = GetModuleHandleW(nullptr);
-    if (!module) {
-        return ClimateImageStatus::unavailable_range;
-    }
-    return inspect_climate_image(reinterpret_cast<std::uintptr_t>(module), read_current_image, module);
+    return inspect_current_image(climate_capture_windows, climate_capture_profile);
+}
+
+LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReader read, void* context)
+{
+    return inspect_mapped_image(field_capture_windows, field_capture_profile, image_base, read, context);
+}
+
+LoadedImageStatus inspect_current_field_image()
+{
+    return inspect_current_image(field_capture_windows, field_capture_profile);
 }
 
 const char* describe_host(HostStatus status) noexcept
@@ -445,8 +504,12 @@ std::string describe_startup(const StartupStatus& status)
         message += describe_host(*status.climate_capture);
         if (status.climate_image) {
             message += ", ";
-            message += describe_climate_image(*status.climate_image);
+            message += describe_loaded_image(*status.climate_image);
         }
+    }
+    if (status.field_image) {
+        message += ", field capture ";
+        message += describe_loaded_image(*status.field_image);
     }
     if (status.host == HostStatus::matching_disk_profile) {
         message += ", native observation detached";

@@ -28,13 +28,15 @@ enum class StartupCalendarStatus {
     fixed_season,
 };
 
-enum class ClimateImageStatus {
+enum class LoadedImageStatus {
     matching_profile,
     different_base,
     unavailable_range,
     different_profile,
     crypto_error,
 };
+
+using ClimateImageStatus = LoadedImageStatus;
 
 struct StartupStatus {
     HostStatus host;
@@ -44,6 +46,7 @@ struct StartupStatus {
     // Separate on-disk qualification. Empty means the base profile was refused.
     std::optional<HostStatus> climate_capture{};
     std::optional<ClimateImageStatus> climate_image{};
+    std::optional<LoadedImageStatus> field_image{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
@@ -54,6 +57,8 @@ ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeRe
 // Read only from the calling process's main image. The caller first checks
 // the corresponding disk profile.
 ClimateImageStatus inspect_current_climate_image();
+LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReader read, void* context);
+LoadedImageStatus inspect_current_field_image();
 
 // Check the calendar and D3D12 capture windows only on a matching host.
 // Calendar settings come from one bounded regular profile beside the ASI.

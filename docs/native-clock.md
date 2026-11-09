@@ -268,3 +268,23 @@ registered clock through the same stream. An attached provider still
 must qualify the loaded code, establish the frame thread and report
 relevant writes it cannot capture in order. Neither the passive ASI
 nor the private startup trial attaches this stream.
+
+## Loaded field image check
+
+The passive Windows bootstrap can check the field observer's loaded
+instruction profile separately from the climate capture profile. It
+first checks the fixed image base and the shared PE header, then hashes
+25 mapped windows totaling 1022 bytes. The windows cover the frame calls
+and returns, transition dispatch, store and continuation instructions,
+caller stack witnesses, and the registered clock route.
+
+The Windows reader admits only committed, accessible pages owned by the
+process main image. Unreadable or changed windows refuse the field
+profile. A climate match and a field refusal are reported separately.
+The offline fixture verifies every field window and checks that the
+clear-store file offset is refused in place of its mapped address.
+
+A loaded match describes the code read at that point. Event delivery,
+frame-thread coverage and later publication still need separate
+validation. The ASI remains detached. The privately staged startup
+trial uses the earlier passive build and does not include this check.
