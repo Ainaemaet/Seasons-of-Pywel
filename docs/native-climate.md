@@ -257,3 +257,25 @@ The offline fixture reconstructs only the approved ranges from the pinned
 file. It checks wrong base, changed header and code bytes, unavailable
 ranges and short reads. The ASI build contains the passive startup check.
 Live startup and callback coverage remain pending.
+
+### Named worker capture
+
+The ordinary texture worker called at `0x3a4fa22` carries the path descriptor
+in RDX and the outer owner in R9. The worker follows the descriptor to
+StringData and text. The bridge asks its provider for three complete,
+bounded copies of that chain before it allocates an upload capture. It
+requires the exact native virtual path `texture/climate_texture_1.dds`.
+It retains the selected invocation identity and owner after the request
+bytes expire.
+
+The factory call at `0x3a4fc9c` passes that owner to graphics construction.
+The bridge checks the corresponding factory return site, the initial-data
+site, and the matching outer and graphics objects in the same worker
+invocation. The positive worker return must retain those objects. The later
+named copy must qualify the same generation and file child before the
+existing owned D3D12 replay can admit the staged pixels.
+
+The producer supplies unique thread and invocation identities and reports
+overlapping worker entries. The bridge refuses an ambiguous nested load,
+failed worker, wrong owner or different named lifetime. The offline fixture
+uses copied observations. Native capture callbacks and coverage are pending.

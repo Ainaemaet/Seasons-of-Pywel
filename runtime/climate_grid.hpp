@@ -390,6 +390,51 @@ private:
     bool closed_ = false;
 };
 
+struct ClimateWorkerFrame {
+    std::uint64_t thread;
+    // Assigned to this invocation, including when a stack address is reused.
+    std::uint64_t invocation;
+
+    bool operator==(const ClimateWorkerFrame&) const = default;
+};
+
+struct NativeClimateLoadRequest {
+    std::uint64_t image_base;
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RDX and R9 at entry to the ordinary texture worker.
+    std::uint64_t descriptor_argument, owner_argument;
+};
+
+// Selects one ordinary named worker before copying the generic upload. The
+// producer serializes access and reports overlapping worker entries, including
+// nested entries, while this candidate is active.
+class ClimateD3D12RequestCapture {
+public:
+    bool begin(const ClimateCaptured<NativeClimateLoadRequest>& request, NativeRangeReader read,
+               void* context) noexcept;
+    bool observe_upload(ClimateWorkerFrame frame, std::uint32_t factory_return_rva,
+                        ClimateCaptured<NativeClimateD3D12UploadCall> upload);
+    bool observe_worker_return(ClimateWorkerFrame frame, ClimateCaptured<ClimateTextureLoadResult> load);
+    bool append(ClimateD3D12Event event);
+
+    // lossless covers the request boundary through captured_through.
+    std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
+                                             std::uint64_t captured_through, bool lossless);
+
+private:
+    enum class Phase { idle, requested, capturing, returned, closed };
+
+    bool refuse() noexcept;
+
+    ClimateD3D12Capture capture_;
+    Phase phase_ = Phase::idle;
+    ClimateWorkerFrame frame_{};
+    std::uint64_t requested_at_ = 0;
+    std::uint64_t image_base_ = 0;
+    ClimateTextureLifetime texture_{};
+};
+
 // Generate both representations from the same admitted baseline. The caller
 // supplies the original graphics copy for this texture lifetime.
 std::optional<ClimateTransfer> prepare_climate_shift(

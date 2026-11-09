@@ -1,6 +1,7 @@
 #pragma once
 
 #include "calendar_profile.hpp"
+#include "native_bytes.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -48,12 +49,8 @@ struct StartupStatus {
 HostStatus inspect_game_file(const std::filesystem::path& image);
 const char* describe_host(HostStatus status) noexcept;
 
-// The reader copies into the supplied private buffer and reports the exact
-// number of bytes read. Addresses are never dereferenced by the verifier.
-using ClimateImageReader = std::size_t (*)(void* context, std::uint64_t address,
-                                           std::span<std::uint8_t> destination) noexcept;
-
-ClimateImageStatus inspect_climate_image(std::uint64_t image_base, ClimateImageReader read, void* context);
+// Addresses are never dereferenced by the verifier.
+ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeReader read, void* context);
 // Read only from the calling process's main image. The caller first checks
 // the corresponding disk profile.
 ClimateImageStatus inspect_current_climate_image();

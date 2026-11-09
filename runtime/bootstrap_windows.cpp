@@ -286,7 +286,7 @@ HostStatus inspect_game_file(const std::filesystem::path& image)
     return inspect_game_profiles(image, false).host;
 }
 
-ClimateImageStatus inspect_climate_image(std::uint64_t image_base, ClimateImageReader read, void* context)
+ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeReader read, void* context)
 {
     if (image_base != climate_image_base) {
         return ClimateImageStatus::different_base;

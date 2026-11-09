@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <fstream>
 #include <limits>
 #include <iostream>
@@ -99,6 +101,168 @@ void check_day_high()
             "infinite X accepted");
     require(!pywel::sample_climate_day_high(grid, 0, std::numeric_limits<float>::quiet_NaN()),
             "NaN Z accepted");
+}
+
+void check_request_bridge(std::span<const std::uint8_t> baseline,
+                          std::span<const pywel::ClimateD3D12Event> events,
+                          const pywel::NativeClimateTextureCopy& name)
+{
+    using namespace pywel;
+    using Request = ClimateCaptured<NativeClimateLoadRequest>;
+    using Upload = ClimateCaptured<NativeClimateD3D12UploadCall>;
+    using Return = ClimateCaptured<ClimateTextureLoadResult>;
+    using Name = ClimateCaptured<NativeClimateTextureCopy>;
+    constexpr ClimateWorkerFrame frame{12, 19};
+    constexpr std::uint64_t descriptor_address = 0x270000;
+    constexpr std::uint32_t factory_return = 0x3a4fca1;
+    std::array<std::uint8_t, 0x10> descriptor{};
+    std::memcpy(descriptor.data(), &name.path_string.address, sizeof(name.path_string.address));
+    const Request request{1, {name.image_base, frame, 0x3a4fa27, descriptor_address, name.owner.address}};
+    struct RequestMemory {
+        std::array<CopiedNativeBytes, 3> ranges;
+        std::size_t reads = 0;
+    };
+    RequestMemory memory{{CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text}};
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
+        auto& fixture = *static_cast<RequestMemory*>(context);
+        ++fixture.reads;
+        const auto range = std::ranges::find(fixture.ranges, address, &CopiedNativeBytes::address);
+        if (range == fixture.ranges.end()) {
+            return std::size_t{0};
+        }
+        const auto count = std::min(range->bytes.size(), destination.size());
+        std::copy_n(range->bytes.begin(), count, destination.begin());
+        return count;
+    };
+    const auto open = [&](ClimateD3D12RequestCapture& bridge, const Request& entry) {
+        return bridge.begin(entry, read, &memory);
+    };
+
+    // Prepend a worker entry to the existing positive replay fixture.
+    std::vector<ClimateD3D12Event> shifted(events.begin(), events.end());
+    for (auto& event : shifted) {
+        std::visit([](auto& captured) {
+            ++captured.ordinal;
+            using Payload = std::decay_t<decltype(captured.payload)>;
+            if constexpr (std::is_same_v<Payload, ClimateCopyRecorded>) {
+                ++captured.payload.copy.record_ordinal;
+            } else if constexpr (std::is_same_v<Payload, NativeClimateD3D12FencePoll>) {
+                ++captured.payload.native_return_ordinal;
+                ++captured.payload.consumer_ordinal;
+            } else if constexpr (std::is_same_v<Payload, ClimateCaptureInvalidation>) {
+                ++captured.payload.ordinal;
+            }
+        }, event);
+    }
+    const auto through = std::visit([](const auto& event) { return event.ordinal; }, shifted.back());
+    const auto initial = std::get<Upload>(shifted.front());
+    const auto worker_return = std::ranges::find_if(shifted, [](const auto& event) {
+        return std::holds_alternative<Return>(event);
+    });
+    require(worker_return != shifted.end(), "missing worker-return fixture");
+    const auto result = std::get<Return>(*worker_return);
+    const auto before_result = std::span(shifted.begin() + 1, worker_return);
+    const auto after_result = std::span(worker_return + 1, shifted.end());
+    const auto feed = [](ClimateD3D12RequestCapture& bridge, std::span<const ClimateD3D12Event> tail) {
+        for (const auto& event : tail) {
+            require(bridge.append(event), "candidate observation refused");
+        }
+    };
+
+    ClimateD3D12RequestCapture bridge;
+    {
+        Bytes transient(name.path_text.bytes.begin(), name.path_text.bytes.end());
+        transient.front() = 'X';
+        memory.ranges[2].bytes = transient;
+        require(!open(bridge, request), "unrelated texture armed capture");
+        transient.front() = name.path_text.bytes.front();
+        ++memory.ranges[1].address;
+        require(!open(bridge, request), "broken request descriptor link armed capture");
+        memory.ranges[1] = name.path_string;
+        memory.ranges[0].bytes = std::span(descriptor).first(10);
+        require(!open(bridge, request), "short request descriptor armed capture");
+        memory.ranges[0].bytes = descriptor;
+        auto wrong = request;
+        ++wrong.payload.return_rva;
+        memory.reads = 0;
+        require(!open(bridge, wrong) && memory.reads == 0, "another worker route read or armed capture");
+        require(open(bridge, request) && memory.reads == 3, "named worker did not read the exact path chain");
+        std::ranges::fill(transient, std::uint8_t{0});
+        memory.ranges[2] = name.path_text;
+    }
+    require(bridge.observe_upload(frame, factory_return, initial), "selected worker upload refused");
+    feed(bridge, before_result);
+    require(bridge.observe_worker_return(frame, result), "successful worker return refused");
+    feed(bridge, after_result);
+    const auto map = bridge.finish(baseline, through, true);
+    const auto decoded = decode_climate_grid(baseline);
+    require(map && map->texture() == result.payload.lifetime && decoded
+            && std::ranges::equal(map->cpu_words(), *decoded), "named request failed to replay the admitted upload");
+
+    const auto refuses_upload = [&](ClimateWorkerFrame observed_frame, std::uint32_t observed_factory,
+                                    const Upload& observed_upload) {
+        ClimateD3D12RequestCapture candidate;
+        return open(candidate, request) && !candidate.observe_upload(observed_frame, observed_factory, observed_upload)
+            && !candidate.observe_upload(frame, factory_return, initial) && !candidate.finish(baseline, through, true);
+    };
+    require(refuses_upload({frame.thread, frame.invocation + 1}, factory_return, initial),
+            "upload from another worker invocation admitted");
+    require(refuses_upload(frame, factory_return + 1, initial), "upload from another factory admitted");
+    auto wrong_initial = initial;
+    ++wrong_initial.payload.owner.address;
+    require(refuses_upload(frame, factory_return, wrong_initial), "upload from another owner admitted");
+    wrong_initial = initial;
+    wrong_initial.ordinal = request.ordinal;
+    require(refuses_upload(frame, factory_return, wrong_initial), "upload outside request order admitted");
+
+    ClimateD3D12RequestCapture nested;
+    auto nested_request = request;
+    ++nested_request.ordinal;
+    ++nested_request.payload.frame.invocation;
+    require(open(nested, request) && !open(nested, nested_request)
+            && !nested.observe_upload(frame, factory_return, initial), "overlapping worker scope admitted");
+
+    ClimateD3D12RequestCapture no_upload;
+    require(open(no_upload, request) && !no_upload.observe_worker_return(frame, result)
+            && !no_upload.finish(baseline, through, true), "worker success without initial data admitted");
+
+    const auto refuses_result = [&](ClimateWorkerFrame observed_frame, const Return& observed_return) {
+        ClimateD3D12RequestCapture candidate;
+        require(open(candidate, request) && candidate.observe_upload(frame, factory_return, initial),
+                "worker result fixture did not start");
+        feed(candidate, before_result);
+        return !candidate.observe_worker_return(observed_frame, observed_return)
+            && !candidate.observe_worker_return(frame, result) && !candidate.finish(baseline, through, true);
+    };
+    auto wrong_result = result;
+    wrong_result.payload.succeeded = false;
+    require(refuses_result(frame, wrong_result), "failed worker left a candidate");
+    wrong_result = result;
+    ++wrong_result.payload.lifetime.generation;
+    require(refuses_result(frame, wrong_result), "stale worker generation admitted");
+    require(refuses_result({frame.thread + 1, frame.invocation}, result), "worker return from another thread admitted");
+
+    ClimateD3D12RequestCapture bypass;
+    require(open(bypass, request) && bypass.observe_upload(frame, factory_return, initial),
+            "worker bypass fixture did not start");
+    feed(bypass, before_result);
+    require(!bypass.append(result) && !bypass.finish(baseline, through, true), "generic worker return bypass admitted");
+
+    ClimateD3D12RequestCapture wrong_name;
+    require(open(wrong_name, request) && wrong_name.observe_upload(frame, factory_return, initial),
+            "named-lifetime fixture did not start");
+    feed(wrong_name, before_result);
+    require(wrong_name.observe_worker_return(frame, result), "named-lifetime fixture refused worker return");
+    for (const auto& event : after_result) {
+        if (const auto* observed = std::get_if<Name>(&event)) {
+            auto changed = *observed;
+            ++changed.payload.generation;
+            require(!wrong_name.append(changed), "different named lifetime admitted");
+            break;
+        }
+        require(wrong_name.append(event), "named-lifetime fixture refused an earlier observation");
+    }
+    require(!wrong_name.finish(baseline, through, true), "replaced named lifetime produced a map");
 }
 
 void check_native_owner(std::span<const std::uint8_t> baseline)
@@ -427,6 +591,7 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
     require(collected && collected->texture() == *named && decoded
             && std::ranges::equal(collected->cpu_words(), *decoded),
             "contiguous capture with post-record layout disposal and post-fence retirement refused");
+    check_request_bridge(baseline, events, copy);
     require(!collect(false), "producer-reported loss accepted");
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
                                                      replay.captured_through, true), "truncated window accepted");
@@ -875,6 +1040,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
+                 "15 request bridge refusal cases, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";
