@@ -371,6 +371,8 @@ public:
     ClimateD3D12Capture(const ClimateD3D12Capture&) = delete;
     ClimateD3D12Capture& operator=(const ClimateD3D12Capture&) = delete;
 
+    bool expects_ordinal(std::uint64_t ordinal) const noexcept;
+
     // A rejected event discards the window. finish() seals it for one replay.
     bool append(ClimateD3D12Event event);
     std::optional<OriginalClimateMap> finish(std::span<const std::uint8_t> baseline,
@@ -406,6 +408,26 @@ struct NativeClimateLoadRequest {
     std::uint64_t descriptor_argument, owner_argument;
 };
 
+struct NativeClimateInitialData {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva, factory_return_rva;
+    // RCX and R8 at the initial-data callee entry.
+    std::uint64_t receiver_argument, source_argument;
+    std::uint64_t generation, upload_id;
+};
+
+struct NativeClimateWorkerReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    std::uint8_t result;
+};
+
+struct NativeClimateNameStore {
+    std::uint32_t next_rva;
+    // RDI, RSI and RCX immediately after retaining the name's owner.
+    std::uint64_t reference, owner_slot, owner_argument;
+};
+
 // Selects one ordinary named worker before copying the generic upload. The
 // producer serializes access and reports overlapping worker entries, including
 // nested entries, while this candidate is active.
@@ -413,9 +435,12 @@ class ClimateD3D12RequestCapture {
 public:
     bool begin(const ClimateCaptured<NativeClimateLoadRequest>& request, NativeRangeReader read,
                void* context) noexcept;
-    bool observe_upload(ClimateWorkerFrame frame, std::uint32_t factory_return_rva,
-                        ClimateCaptured<NativeClimateD3D12UploadCall> upload);
-    bool observe_worker_return(ClimateWorkerFrame frame, ClimateCaptured<ClimateTextureLoadResult> load);
+    bool observe_upload(const ClimateCaptured<NativeClimateInitialData>& observation,
+                        NativeRangeReader read, void* context);
+    bool observe_worker_return(const ClimateCaptured<NativeClimateWorkerReturn>& observation,
+                               NativeRangeReader read, void* context);
+    bool observe_name(const ClimateCaptured<NativeClimateNameStore>& observation,
+                      NativeRangeReader read, void* context);
     bool append(ClimateD3D12Event event);
 
     // lossless covers the request boundary through captured_through.
@@ -423,7 +448,7 @@ public:
                                              std::uint64_t captured_through, bool lossless);
 
 private:
-    enum class Phase { idle, requested, capturing, returned, closed };
+    enum class Phase { idle, requested, capturing, returned, named, closed };
 
     bool refuse() noexcept;
 

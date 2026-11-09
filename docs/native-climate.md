@@ -269,13 +269,21 @@ It retains the selected invocation identity and owner after the request
 bytes expire.
 
 The factory call at `0x3a4fc9c` passes that owner to graphics construction.
-The bridge checks the corresponding factory return site, the initial-data
-site, and the matching outer and graphics objects in the same worker
-invocation. The positive worker return must retain those objects. The later
-named copy must qualify the same generation and file child before the
-existing owned D3D12 replay can admit the staged pixels.
+At the admitted initial-data entry, RCX identifies the graphics receiver
+and R8 the source descriptor. The bridge copies the verified owner,
+receiver and descriptor into the existing capture. At the ordinary worker
+return it accepts AL equal to one, then copies the owner to read the
+retained graphics pointer and file child.
+
+The named snapshot is taken at `0x36515e2` after the owner store. It verifies
+RDI as the reference, RSI as its owner slot and RCX as the same retained
+owner before copying its path and children. It checks the same generation
+and file child through the existing named readiness and replay matchers.
+The successful D3D12 allocation path writes the readiness byte before
+returning to the initial-data caller.
 
 The producer supplies unique thread and invocation identities and reports
-overlapping worker entries. The bridge refuses an ambiguous nested load,
-failed worker, wrong owner or different named lifetime. The offline fixture
-uses copied observations. Native capture callbacks and coverage are pending.
+overlapping worker entries. It provides readable copies for each admitted
+phase and classifies unrelated observations before passing them to the
+replay. The offline fixture uses register values and copied memory ranges.
+Native capture callbacks and coverage are pending.

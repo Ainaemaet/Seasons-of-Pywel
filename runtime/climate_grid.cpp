@@ -17,7 +17,35 @@ constexpr std::size_t row_bytes = climate_side * 4;
 constexpr std::uint64_t max_capture_events = 4096;
 constexpr std::size_t max_invalidations = 256;
 constexpr std::uint32_t climate_worker_return = 0x3a4fa27;
+constexpr std::uint32_t climate_initial_data_return = 0x416c631;
+constexpr std::uint64_t climate_reference_table = 0x5ff4828;
 constexpr char climate_texture_path[] = "texture/climate_texture_1.dds";
+
+struct ClimateRangeCopy {
+    NativeRangeReader read;
+    void* context;
+
+    bool operator()(std::uint64_t address, std::span<std::uint8_t> bytes) const noexcept
+    {
+        return read && address != 0 && address <= std::numeric_limits<std::uint64_t>::max() - bytes.size()
+            && read(context, address, bytes) == bytes.size();
+    }
+};
+
+struct ClimatePathCopy {
+    std::array<std::uint8_t, 8> string_data{};
+    std::array<std::uint8_t, sizeof(climate_texture_path)> text{};
+    std::uint64_t text_address = 0;
+
+    bool capture(const ClimateRangeCopy& copy, std::uint64_t address) noexcept
+    {
+        if (!copy(address, string_data)) {
+            return false;
+        }
+        text_address = native_bytes::value_at<std::uint64_t>(string_data, 0);
+        return copy(text_address, text) && std::ranges::equal(text, climate_texture_path);
+    }
+};
 
 bool matches_climate_path(CopiedNativeBytes string, CopiedNativeBytes text) noexcept
 {
@@ -30,11 +58,10 @@ bool matches_upload_objects(std::uint64_t owner, const NativeClimateD3D12UploadC
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint32_t initial_data_return = 0x416c631;
     constexpr std::uint64_t owner_table = 0x6132cc0;
     constexpr std::uint64_t graphics_table = 0x6132b90;
 
-    return call.return_rva == initial_data_return && call.generation != 0 && call.upload_id != 0
+    return call.return_rva == climate_initial_data_return && call.generation != 0 && call.upload_id != 0
         && call.image_base != 0 && call.image_base <= std::numeric_limits<std::uint64_t>::max() - owner_table
         && present(call.owner, 0x38) && present(call.graphics_texture, 0x18) && present(call.source, 8)
         && call.owner.address == owner && call.graphics_texture.address == call.receiver
@@ -414,7 +441,6 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint64_t reference_table = 0x5ff4828;
     constexpr std::uint64_t file_texture_table = 0x60c5fa8;
 
     const ClimateTextureLifetime lifetime{
@@ -432,7 +458,7 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
     const auto reference = copy.named_reference.bytes;
     const auto owner = copy.owner.bytes;
     const auto file = copy.file_texture.bytes;
-    if (value_at<std::uint64_t>(reference, 0) != copy.image_base + reference_table
+    if (value_at<std::uint64_t>(reference, 0) != copy.image_base + climate_reference_table
         || value_at<std::uint64_t>(reference, 0x28) != copy.path_string.address
         || value_at<std::uint64_t>(reference, 0x30) != lifetime.owner
         || value_at<std::uint64_t>(owner, 0x30) != lifetime.graphics_texture
@@ -773,21 +799,26 @@ bool ClimateD3D12Capture::retain(std::span<const std::uint64_t>& lists)
     return true;
 }
 
+bool ClimateD3D12Capture::expects_ordinal(std::uint64_t ordinal) const noexcept
+{
+    return !closed_ && events_.size() < max_capture_events && ordinal != 0
+        && (events_.empty() || (last_ordinal_ != std::numeric_limits<std::uint64_t>::max()
+                               && ordinal == last_ordinal_ + 1));
+}
+
 bool ClimateD3D12Capture::append(ClimateD3D12Event event)
 {
     if (closed_) {
         return false;
     }
-    if (event.valueless_by_exception() || events_.size() == max_capture_events) {
+    if (event.valueless_by_exception()) {
         closed_ = true;
         return false;
     }
 
     using Start = ClimateCaptured<NativeClimateD3D12UploadCall>;
     const auto ordinal = std::visit([](const auto& value) { return value.ordinal; }, event);
-    const bool next = events_.empty() ? std::holds_alternative<Start>(event) && ordinal != 0
-        : last_ordinal_ != std::numeric_limits<std::uint64_t>::max() && ordinal == last_ordinal_ + 1;
-    if (!next) {
+    if (!expects_ordinal(ordinal) || (events_.empty() && !std::holds_alternative<Start>(event))) {
         closed_ = true;
         return false;
     }
@@ -872,17 +903,11 @@ bool ClimateD3D12RequestCapture::begin(const ClimateCaptured<NativeClimateLoadRe
         || entry.image_base == 0 || entry.owner_argument == 0 || entry.return_rva != climate_worker_return) {
         return false;
     }
-    const auto copy_exactly = [=](std::uint64_t address, std::span<std::uint8_t> bytes) {
-        return address != 0 && address <= std::numeric_limits<std::uint64_t>::max() - bytes.size()
-            && read(context, address, bytes) == bytes.size();
-    };
+    const ClimateRangeCopy copy{read, context};
     std::array<std::uint8_t, 0xb> descriptor{};
-    std::array<std::uint8_t, 8> string_data{};
-    std::array<std::uint8_t, sizeof(climate_texture_path)> text{};
-    if (!copy_exactly(entry.descriptor_argument, descriptor)
-        || !copy_exactly(native_bytes::value_at<std::uint64_t>(descriptor, 0), string_data)
-        || !copy_exactly(native_bytes::value_at<std::uint64_t>(string_data, 0), text)
-        || !std::ranges::equal(text, climate_texture_path)) {
+    ClimatePathCopy path;
+    if (!copy(entry.descriptor_argument, descriptor)
+        || !path.capture(copy, native_bytes::value_at<std::uint64_t>(descriptor, 0))) {
         return false;
     }
     frame_ = entry.frame;
@@ -894,36 +919,103 @@ bool ClimateD3D12RequestCapture::begin(const ClimateCaptured<NativeClimateLoadRe
 }
 
 bool ClimateD3D12RequestCapture::observe_upload(
-    ClimateWorkerFrame frame, std::uint32_t factory_return_rva,
-    ClimateCaptured<NativeClimateD3D12UploadCall> upload)
+    const ClimateCaptured<NativeClimateInitialData>& observation, NativeRangeReader read, void* context)
 {
     constexpr std::uint32_t worker_factory_return = 0x3a4fca1;
-    const auto& call = upload.payload;
-    if (phase_ != Phase::requested || frame != frame_ || factory_return_rva != worker_factory_return
-        || upload.ordinal <= requested_at_ || upload.ordinal - requested_at_ >= max_capture_events
-        || call.image_base != image_base_ || !matches_upload_objects(texture_.owner, call)
-        || !capture_.append(upload)) {
+    const auto& entry = observation.payload;
+    if (phase_ != Phase::requested || entry.frame != frame_ || entry.factory_return_rva != worker_factory_return
+        || entry.return_rva != climate_initial_data_return || entry.generation == 0 || entry.upload_id == 0
+        || observation.ordinal <= requested_at_ || observation.ordinal - requested_at_ >= max_capture_events
+        || !capture_.expects_ordinal(observation.ordinal)) {
         return refuse();
     }
-    texture_.graphics_texture = call.receiver;
-    texture_.generation = call.generation;
+
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x38> owner{};
+    std::array<std::uint8_t, 0x18> graphics{};
+    std::array<std::uint8_t, 0x10> source{};
+    if (entry.receiver_argument == 0 || entry.source_argument == 0 || !copy(texture_.owner, owner)
+        || native_bytes::value_at<std::uint64_t>(owner, 0x30) != entry.receiver_argument
+        || !copy(entry.receiver_argument, graphics) || !copy(entry.source_argument, source)) {
+        return refuse();
+    }
+    const NativeClimateD3D12UploadCall upload{
+        image_base_, entry.generation, entry.upload_id, entry.return_rva, entry.receiver_argument, entry.source_argument,
+        {texture_.owner, owner}, {entry.receiver_argument, graphics}, {entry.source_argument, source}
+    };
+    if (!matches_upload_objects(texture_.owner, upload) || !capture_.append(ClimateCaptured{observation.ordinal, upload})) {
+        return refuse();
+    }
+    texture_.graphics_texture = entry.receiver_argument;
+    texture_.generation = entry.generation;
     phase_ = Phase::capturing;
     return true;
 }
 
 bool ClimateD3D12RequestCapture::observe_worker_return(
-    ClimateWorkerFrame frame, ClimateCaptured<ClimateTextureLoadResult> load)
+    const ClimateCaptured<NativeClimateWorkerReturn>& observation, NativeRangeReader read, void* context)
 {
-    const auto& result = load.payload;
-    if (phase_ != Phase::capturing || frame != frame_ || result.return_rva != climate_worker_return
-        || !result.succeeded || result.lifetime.owner != texture_.owner
-        || result.lifetime.graphics_texture != texture_.graphics_texture
-        || result.lifetime.generation != texture_.generation || result.lifetime.file_texture == 0
-        || !capture_.append(load)) {
+    const auto& returned = observation.payload;
+    if (phase_ != Phase::capturing || returned.frame != frame_ || returned.return_rva != climate_worker_return
+        || returned.result != 1 || !capture_.expects_ordinal(observation.ordinal)) {
         return refuse();
     }
-    texture_ = result.lifetime;
+
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x80> owner{};
+    if (!copy(texture_.owner, owner) || native_bytes::value_at<std::uint64_t>(owner, 0x30) != texture_.graphics_texture) {
+        return refuse();
+    }
+    auto lifetime = texture_;
+    lifetime.file_texture = native_bytes::value_at<std::uint64_t>(owner, 0x78);
+    const ClimateTextureLoadResult load{returned.return_rva, true, lifetime};
+    if (lifetime.file_texture == 0 || !capture_.append(ClimateCaptured{observation.ordinal, load})) {
+        return refuse();
+    }
+    texture_ = lifetime;
     phase_ = Phase::returned;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_name(
+    const ClimateCaptured<NativeClimateNameStore>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    constexpr std::uint32_t name_store_next_rva = 0x36515e2;
+    const auto& store = observation.payload;
+    if (phase_ != Phase::returned || store.next_rva != name_store_next_rva || store.owner_argument != texture_.owner
+        || store.reference == 0 || store.reference > std::numeric_limits<std::uint64_t>::max() - 0x30
+        || store.owner_slot != store.reference + 0x30 || !capture_.expects_ordinal(observation.ordinal)) {
+        return refuse();
+    }
+
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x38> reference{};
+    std::array<std::uint8_t, 0x80> owner{};
+    std::array<std::uint8_t, 0x30> file{};
+    std::array<std::uint8_t, 0x108> graphics{};
+    ClimatePathCopy path;
+    if (!copy(store.reference, reference) || value_at<std::uint64_t>(reference, 0) != image_base_ + climate_reference_table
+        || value_at<std::uint64_t>(reference, 0x30) != texture_.owner) {
+        return refuse();
+    }
+    const auto path_address = value_at<std::uint64_t>(reference, 0x28);
+    if (!path.capture(copy, path_address) || !copy(texture_.owner, owner)
+        || value_at<std::uint64_t>(owner, 0x30) != texture_.graphics_texture
+        || value_at<std::uint64_t>(owner, 0x78) != texture_.file_texture
+        || !copy(texture_.file_texture, file) || !copy(texture_.graphics_texture, graphics)) {
+        return refuse();
+    }
+    const NativeClimateTextureCopy named{
+        image_base_, texture_.generation, {store.reference, reference}, {path_address, path.string_data},
+        {path.text_address, path.text}, {texture_.owner, owner}, {texture_.file_texture, file},
+        {texture_.graphics_texture, graphics}
+    };
+    if (qualify_climate_texture_owner({climate_worker_return, true, texture_}, named) != texture_
+        || !capture_.append(ClimateCaptured{observation.ordinal, named})) {
+        return refuse();
+    }
+    phase_ = Phase::named;
     return true;
 }
 
@@ -932,15 +1024,10 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
     using Upload = ClimateCaptured<NativeClimateD3D12UploadCall>;
     using Result = ClimateCaptured<ClimateTextureLoadResult>;
     using Name = ClimateCaptured<NativeClimateTextureCopy>;
-    if ((phase_ != Phase::capturing && phase_ != Phase::returned)
-        || std::holds_alternative<Upload>(event) || std::holds_alternative<Result>(event)) {
+    if ((phase_ != Phase::capturing && phase_ != Phase::returned && phase_ != Phase::named)
+        || std::holds_alternative<Upload>(event) || std::holds_alternative<Result>(event)
+        || std::holds_alternative<Name>(event)) {
         return refuse();
-    }
-    if (const auto* name = std::get_if<Name>(&event)) {
-        if (phase_ != Phase::returned || name->payload.image_base != image_base_
-            || qualify_climate_texture_owner({climate_worker_return, true, texture_}, name->payload) != texture_) {
-            return refuse();
-        }
     }
     if (!capture_.append(std::move(event))) {
         return refuse();
@@ -951,7 +1038,7 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
 std::optional<OriginalClimateMap> ClimateD3D12RequestCapture::finish(
     std::span<const std::uint8_t> baseline, std::uint64_t captured_through, bool lossless)
 {
-    const bool can_replay = phase_ == Phase::returned;
+    const bool can_replay = phase_ == Phase::named;
     phase_ = Phase::closed;
     if (!can_replay || !lossless) {
         return std::nullopt;
