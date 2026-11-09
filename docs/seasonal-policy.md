@@ -356,17 +356,26 @@ results still require their own evidence.
 ### Navigation cache refresh
 
 The cache miss branch generates an 11-byte sample before the write
-at 0x217e6c3. The provider comes from image slot 0x70dbfe0. It receives
-voxel bounds and level parameters through slot +0x330 at 0x2179d8a.
-A separate slot +0x348 can add column data through 0x217a05a.
+at 0x217e6c3. The provider comes from image slot 0x70dbfe0. Setup
+constructs it at 0x3ce87b0 with the same table as the physics owner
+used for seasonal attachment cleanup. The table resolves the guarded
+voxel dispatch at 0x2179d8a to 0x3ce2390 and the separate column
+dispatch at 0x217a05a to 0x3ce6f90.
+
+The voxel method initializes the sample, then calls 0x3ce25b0 and
+0x3ce2dc0 on its ordinary geometry path. Both reach the collector
+at 0x3ce1160. Its shared query object can forward the bounds to a
+physics world +0x20 interface and gather shape data. The compact
+sample can combine results. The type and index of an individual
+contributor still need to be tied to a seasonal attachment.
 
 The write at 0x217db70 replaces nine sample bytes and merges
 classification bits at the cell indexed by the same coordinates.
 The native reader retries at 0x217e7b8. The independent matcher ties
-these three calls to one tile, level lifetime, cache block and cell.
-It accepts a classified sample only when the observed entry contains
-the written samples and the reader returned that entry's bytes.
-The adapter must supply copies from the same protected invocation.
-This records cache refresh for one navigation sample. The provider's
-geometry ownership and the player's physical water contact still
-need independent qualification.
+the generation, write and reread to one tile, level lifetime, cache
+block and cell. It requires both published owner slots to point to
+the observed provider, and the voxel dispatch and writer to share
+the same unchanged sample buffer. It accepts a classified sample
+when the stored and returned bytes agree. The adapter must supply
+copies from the same protected invocation. Individual shape
+ownership and physical player contact still need qualification.

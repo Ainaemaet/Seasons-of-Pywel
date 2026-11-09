@@ -32,6 +32,10 @@ constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
 constexpr std::uint32_t navigation_cache_write_return = 0x217e6c8;
 constexpr std::uint32_t navigation_cache_read_return = 0x217e7bd;
 constexpr std::uint64_t navigation_level_vtable = 0x5cbdf98;
+constexpr std::uint32_t navigation_generation_return = 0x217e599;
+constexpr std::uint32_t navigation_voxel_provider_return = 0x2179d8d;
+constexpr std::uint64_t navigation_provider_slot = 0x70dbfe0;
+constexpr std::uint64_t navigation_voxel_provider_target = 0x3ce2390;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
 constexpr std::uint64_t world_vtable = 0x60df460;
@@ -66,15 +70,20 @@ bool matches_weak_owner(std::uint64_t link, CopiedNativeBytes copied_link,
         && value_at<std::uint64_t>(copied_link.bytes, 8) == owner + 0x28;
 }
 
+bool matches_physics_owner(std::uint64_t image_base, CopiedNativeBytes published,
+                           CopiedNativeBytes owner) noexcept
+{
+    return image_base != 0 && image_base <= max_address - physics_owner_slot - 7
+        && present(published, 8) && present(owner, 8)
+        && published.address == image_base + physics_owner_slot
+        && value_at<std::uint64_t>(published.bytes, 0) == owner.address
+        && value_at<std::uint64_t>(owner.bytes, 0) == image_base + physics_owner_vtable;
+}
+
 bool matches_physics_queue(std::uint64_t image_base, const NativePhysicsQueueCopy& queue) noexcept
 {
-    return image_base != 0 && image_base <= max_address - physics_owner_slot
-        && queue.generation != 0 && queue.queue_argument != 0
-        && present(queue.published_owner_slot, 8) && present(queue.owner, 8)
-        && present(queue.owner_queue_link, 8)
-        && queue.published_owner_slot.address == image_base + physics_owner_slot
-        && value_at<std::uint64_t>(queue.published_owner_slot.bytes, 0) == queue.owner.address
-        && value_at<std::uint64_t>(queue.owner.bytes, 0) == image_base + physics_owner_vtable
+    return matches_physics_owner(image_base, queue.published_owner_slot, queue.owner)
+        && queue.generation != 0 && queue.queue_argument != 0 && present(queue.owner_queue_link, 8)
         && queue.owner.address <= max_address - physics_queue_offset
         && queue.owner_queue_link.address == queue.owner.address + physics_queue_offset
         && value_at<std::uint64_t>(queue.owner_queue_link.bytes, 0) == queue.queue_argument;
@@ -436,13 +445,32 @@ std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
             return std::nullopt;
         }
     }
-    return ObservedNavigationTileRead{copy.level.address, copy.level_generation, copy.tile.address,
-                                      copy.coordinates};
+    return ObservedNavigationTileRead{copy.image_base, copy.level.address, copy.level_generation,
+                                      copy.tile.address, copy.coordinates};
 }
 
 bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
                                              const NativeNavigationCacheRefreshCopy& copy) noexcept
 {
+    const auto& generation = copy.generation;
+    const auto sample_size = copy.returned.size();
+    if (!matches_physics_owner(tile.image_base, generation.published_owner_slot, generation.provider)
+        || generation.level_return_rva != navigation_generation_return
+        || generation.provider_return_rva != navigation_voxel_provider_return
+        || generation.level_argument != tile.level || generation.provider_receiver != generation.provider.address
+        || generation.provider_target != tile.image_base + navigation_voxel_provider_target
+        || !present(generation.provider_slot, 8)
+        || generation.provider_slot.address != tile.image_base + navigation_provider_slot
+        || value_at<std::uint64_t>(generation.provider_slot.bytes, 0) != generation.provider.address
+        || !present(generation.sample, sample_size) || !present(copy.generated, sample_size)
+        || generation.sample_argument != generation.sample.address
+        || generation.sample.address != copy.generated.address
+        || copy.write_sample_argument != copy.generated.address
+        || !std::ranges::equal(generation.sample.bytes.first(sample_size),
+                               copy.generated.bytes.first(sample_size))) {
+        return false;
+    }
+
     if (copy.miss.return_rva != navigation_cache_miss_return || copy.miss.result != 0
         || copy.write.return_rva != navigation_cache_write_return || copy.write.result != copy.cell.address
         || copy.read.return_rva != navigation_cache_read_return || copy.read.result != 1
@@ -455,7 +483,7 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
         || value_at<std::uint64_t>(copy.level.bytes, 0x148) != copy.geometry.address
         || !present(copy.block, 0x2a) || value_at<std::uint64_t>(copy.block.bytes, 0x10) != tile.tile
         || copy.block.bytes[0x28] != 0 || copy.block.bytes[0x29] != 0
-        || !present(copy.coordinates, 3) || !present(copy.cell, copy.generated.size())) {
+        || !present(copy.coordinates, 3) || !present(copy.cell, sample_size)) {
         return false;
     }
 
@@ -487,11 +515,11 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
     const auto block_table = value_at<std::uint64_t>(copy.tile.bytes, 0xa8);
     const auto cell_table = value_at<std::uint64_t>(copy.block.bytes, 0);
     const auto block_offset = static_cast<std::uint64_t>(block_index) * 0x30;
-    const auto cell_offset = static_cast<std::uint64_t>(cell_index) * copy.generated.size();
+    const auto cell_offset = static_cast<std::uint64_t>(cell_index) * sample_size;
     if (block_index >= value_at<std::uint32_t>(copy.geometry.bytes, 0x30)
         || cell_index >= value_at<std::uint32_t>(copy.geometry.bytes, 0x34)
         || block_table == 0 || block_table > max_address - block_offset - 0x29
-        || cell_table == 0 || cell_table > max_address - cell_offset - (copy.generated.size() - 1)
+        || cell_table == 0 || cell_table > max_address - cell_offset - (sample_size - 1)
         || copy.block.address != block_table + block_offset || copy.cell.address != cell_table + cell_offset) {
         return false;
     }
@@ -499,11 +527,10 @@ bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& t
     // The writer replaces the nine samples and merges the classification flags.
     constexpr std::size_t sample_count = 9;
     const auto flags = copy.cell.bytes[sample_count];
-    const auto generated_flags = copy.generated[sample_count];
+    const auto generated_flags = copy.generated.bytes[sample_count];
     return (generated_flags & 0x7f) != 0 && (flags & generated_flags) == generated_flags
-        && std::ranges::equal(copy.cell.bytes.first(sample_count),
-                              std::span{copy.generated}.first(sample_count))
-        && std::ranges::equal(copy.cell.bytes.first(copy.returned.size()), copy.returned);
+        && std::ranges::equal(copy.cell.bytes.first(sample_count), copy.generated.bytes.first(sample_count))
+        && std::ranges::equal(copy.cell.bytes.first(sample_size), copy.returned);
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(

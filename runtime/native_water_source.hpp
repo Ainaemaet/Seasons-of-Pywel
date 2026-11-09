@@ -190,6 +190,7 @@ struct NativeNavigationTileReadCopy {
 };
 
 struct ObservedNavigationTileRead {
+    std::uint64_t image_base;
     std::uint64_t level;
     std::uint64_t level_generation;
     std::uint64_t tile;
@@ -209,8 +210,23 @@ struct NativeNavigationCacheCall {
     std::uint64_t result;
 };
 
+struct NativeNavigationGenerationCopy {
+    std::uint32_t level_return_rva;
+    std::uint32_t provider_return_rva;
+    std::uint64_t level_argument;
+    std::uint64_t provider_receiver;
+    std::uint64_t provider_target;
+    std::uint64_t sample_argument;
+    CopiedNativeBytes provider_slot;
+    CopiedNativeBytes published_owner_slot;
+    CopiedNativeBytes provider;
+    CopiedNativeBytes sample;
+};
+
 struct NativeNavigationCacheRefreshCopy {
     std::uint64_t level_generation;
+    NativeNavigationGenerationCopy generation;
+    std::uint64_t write_sample_argument;
     NativeNavigationCacheCall miss;
     NativeNavigationCacheCall write;
     NativeNavigationCacheCall read;
@@ -220,12 +236,12 @@ struct NativeNavigationCacheRefreshCopy {
     CopiedNativeBytes block;
     CopiedNativeBytes coordinates;
     CopiedNativeBytes cell;
-    std::array<std::uint8_t, 11> generated;
+    CopiedNativeBytes generated;
     std::array<std::uint8_t, 11> returned;
 };
 
-// Match the writer and reader in one protected cache refresh. This concerns
-// a navigation sample and carries no physical water or player contact state.
+// Match the provider, writer and reader in one protected cache refresh.
+// This qualifies a navigation sample, independently of physical water contact.
 bool matches_native_navigation_cache_refresh(const ObservedNavigationTileRead& tile,
                                              const NativeNavigationCacheRefreshCopy& copy) noexcept;
 

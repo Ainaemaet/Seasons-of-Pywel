@@ -110,7 +110,16 @@ void verify_native_navigation_cache_refresh()
     constexpr std::uint64_t cell_table = 0x460000;
     constexpr std::uint64_t cell_address = cell_table + 23 * 11;
     constexpr std::uint64_t coordinates_address = 0x470000;
-    const ObservedNavigationTileRead selected{level_address, 23, tile_address, {-1, 4, 8}};
+    constexpr std::uint64_t sample_address = 0x480000;
+    constexpr std::uint64_t provider_address = 0x490000;
+    constexpr std::uint64_t image = 0x140000000;
+    const ObservedNavigationTileRead selected{image, level_address, 23, tile_address, {-1, 4, 8}};
+    std::array<std::uint8_t, 8> provider_type{};
+    std::array<std::uint8_t, 8> provider_slot{};
+    std::array<std::uint8_t, 8> owner_slot{};
+    put(provider_type, 0, image + 0x60e16a0);
+    put(provider_slot, 0, provider_address);
+    put(owner_slot, 0, provider_address);
     std::array<std::uint8_t, 0x150> level{};
     std::array<std::uint8_t, 0xb0> tile{};
     std::array<std::uint8_t, 0x38> geometry{};
@@ -132,15 +141,39 @@ void verify_native_navigation_cache_refresh()
     put(block, 0x1c, std::array<std::uint8_t, 3>{4, 8, 0});
     const NativeNavigationCacheRefreshCopy copy{
         selected.level_generation,
+        {0x217e599, 0x2179d8d, level_address, provider_address, image + 0x3ce2390, sample_address,
+         {image + 0x70dbfe0, provider_slot}, {image + 0x70ddac8, owner_slot},
+         {provider_address, provider_type}, {sample_address, generated}},
+        sample_address,
         {0x217e6a7, block_address, coordinates_address, 0},
         {0x217e6c8, block_address, coordinates_address, cell_address},
         {0x217e7bd, block_address, coordinates_address, 1},
         {level_address, level}, {tile_address, tile}, {geometry_address, geometry},
         {block_address, block}, {coordinates_address, coordinates}, {cell_address, stored},
-        generated, stored
+        {sample_address, generated}, stored
     };
     require(matches_native_navigation_cache_refresh(selected, copy), "matching navigation cache refresh refused");
     auto wrong = copy;
+    wrong.generation.provider_target = image + 0x3ce6f90;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "column provider admitted as voxel provider");
+    wrong = copy;
+    wrong.generation.level_argument++;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "different provider level admitted");
+    put(owner_slot, 0, provider_address + 8);
+    require(!matches_native_navigation_cache_refresh(selected, copy), "different published owner admitted");
+    put(owner_slot, 0, provider_address);
+    put(provider_slot, 0, provider_address + 8);
+    require(!matches_native_navigation_cache_refresh(selected, copy), "different published provider admitted");
+    put(provider_slot, 0, provider_address);
+    wrong = copy;
+    wrong.write_sample_argument++;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "different writer sample buffer admitted");
+    auto changed_sample = generated;
+    changed_sample[0]++;
+    wrong = copy;
+    wrong.generated.bytes = changed_sample;
+    require(!matches_native_navigation_cache_refresh(selected, wrong), "changed sample between calls admitted");
+    wrong = copy;
     wrong.miss.result = 1;
     require(!matches_native_navigation_cache_refresh(selected, wrong), "cache hit admitted as a refresh");
     wrong = copy;
@@ -157,7 +190,10 @@ void verify_native_navigation_cache_refresh()
     wrong.returned[0]++;
     require(!matches_native_navigation_cache_refresh(selected, wrong), "different returned sample admitted");
     wrong = copy;
-    wrong.generated[9] = 0x80;
+    changed_sample = generated;
+    changed_sample[9] = 0x80;
+    wrong.generation.sample.bytes = changed_sample;
+    wrong.generated.bytes = changed_sample;
     require(!matches_native_navigation_cache_refresh(selected, wrong), "unclassified generation admitted");
     put(geometry, 0x34, std::uint32_t{23});
     require(!matches_native_navigation_cache_refresh(selected, copy), "out-of-range cell admitted");
