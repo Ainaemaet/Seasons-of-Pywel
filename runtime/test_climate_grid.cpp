@@ -137,19 +137,83 @@ void check_native_owner()
     const auto named = qualify_climate_texture_owner(load, copy);
     require(named == load.lifetime, "matching named owner refused");
 
-    std::array<std::uint8_t, 8> source{};
+    std::array<std::uint8_t, 0x10> source{};
     put(source, 0, 0x180000);
     put(owner, 0, image_base + 0x6132cc0);
     put(graphics, 0, image_base + 0x6132b90);
     put(graphics, 0x10, copy.owner.address);
     const pywel::NativeClimateD3D12UploadCall upload{
-        image_base, named->generation, 0x416c631, copy.graphics_texture.address, 0x170000,
+        image_base, named->generation, 7, 0x416c631, copy.graphics_texture.address, 0x170000,
         copy.owner, copy.graphics_texture, {0x170000, source}
     };
     using pywel::matches_d3d12_climate_upload_call;
     graphics[0xae] = 0;
     require(matches_d3d12_climate_upload_call(*named, upload), "matching D3D12 initial-data call refused");
     graphics[0xae] = 1;
+
+    std::array<std::uint8_t, 0x7f8> context{};
+    std::array<std::uint8_t, 0x10> timeline{};
+    std::array<std::uint8_t, 0x50> slot_owner{};
+    std::array<std::uint8_t, 0x10> entry{};
+    constexpr std::uint64_t context_address = 0x190000;
+    constexpr std::uint64_t timeline_address = 0x1a0000;
+    constexpr std::uint64_t slot_owner_address = 0x1b0000;
+    constexpr std::uint64_t list_address = 0x1c0000;
+    put(context, 0x538, 0x1d0000);
+    put(context, 0x5b0, timeline_address);
+    put(context, 0x5b8, 17);
+    put(timeline, 8, slot_owner_address);
+    slot_owner[0x4c] = 1;
+    put(graphics, 0x20, list_address);
+    put(graphics, 0x28, 3);
+    graphics[0xaa] = 1;
+    put(entry, 0, timeline_address);
+    put(entry, 8, 21);
+    const auto previous_entry = entry;
+    const pywel::NativeClimateD3D12TimelineCopy linked{
+        upload.upload_id, 0x3c076f0, 0x3c0796f, 0x3c0798b, 0x3c07ad1, true,
+        context_address, context_address, copy.graphics_texture.address, context_address + 0x5b0, 32,
+        {context_address, context}, copy.graphics_texture, {timeline_address, timeline},
+        {slot_owner_address, slot_owner}, {list_address + 0x10, entry}, {list_address + 0x10, previous_entry}
+    };
+    using pywel::match_d3d12_climate_timeline_link;
+    const auto demand = match_d3d12_climate_timeline_link(*named, upload, linked);
+    require(demand && demand->texture == *named && demand->timeline == timeline_address
+            && demand->timeline_generation == 32 && demand->required_value == 21,
+            "matching merged native timeline demand was refused");
+    auto wrong_link = linked;
+    wrong_link.previous_entry = {};
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "unverified larger value accepted");
+    put(entry, 8, 17);
+    require(match_d3d12_climate_timeline_link(*named, upload, wrong_link).has_value(),
+            "exact native timeline demand should not need the earlier entry");
+    put(entry, 8, 21);
+    wrong_link = linked;
+    wrong_link.upload_id++;
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "other upload invocation accepted");
+    wrong_link = linked;
+    wrong_link.record_succeeded = false;
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "failed command path accepted");
+    wrong_link = linked;
+    wrong_link.record_receiver++;
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "unrelated record context accepted");
+    wrong_link = linked;
+    wrong_link.executed_index_store_rva = 0x3c07ad8;
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "bypassable continuation accepted");
+    wrong_link = linked;
+    wrong_link.entry.address -= 0x10;
+    require(!match_d3d12_climate_timeline_link(*named, upload, wrong_link), "wrong texture timeline slot accepted");
+    put(source, 8, context_address);
+    require(!match_d3d12_climate_timeline_link(*named, upload, linked), "borrowed context accepted as acquired");
+    put(source, 8, 0);
+    put(entry, 0, timeline_address + 8);
+    require(!match_d3d12_climate_timeline_link(*named, upload, linked), "different timeline in same slot accepted");
+    put(entry, 0, timeline_address);
+    put(entry, 8, 16);
+    require(!match_d3d12_climate_timeline_link(*named, upload, linked), "older timeline value accepted");
+    put(entry, 8, std::numeric_limits<std::uint64_t>::max() - 1);
+    require(!match_d3d12_climate_timeline_link(*named, upload, linked), "deferred timeline sentinel accepted");
+
     auto wrong_upload = upload;
     wrong_upload.return_rva = 0x3c059f7;
     require(!matches_d3d12_climate_upload_call(*named, wrong_upload), "backend readiness return accepted as upload");
@@ -298,7 +362,7 @@ try {
     const auto winter_high = pywel::sample_climate_day_high(*pywel::decode_climate_grid(winter), -10141, -4437);
     require(control_high && winter_high, "marked Nas River position refused");
     std::cout << "Verified 524288 native-layout words, 16 malformed DDS checks, "
-                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, "
+                 "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

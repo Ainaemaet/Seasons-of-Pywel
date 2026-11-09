@@ -58,6 +58,8 @@ std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(
 struct NativeClimateD3D12UploadCall {
     std::uint64_t image_base;
     std::uint64_t generation;
+    // Issued once for this native initial-data invocation.
+    std::uint64_t upload_id;
     std::uint32_t return_rva;
     std::uint64_t receiver;
     std::uint64_t source_argument;
@@ -70,6 +72,42 @@ struct NativeClimateD3D12UploadCall {
 // lifetime. This observes invocation before staging, submission or completion.
 bool matches_d3d12_climate_upload_call(
     const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& call) noexcept;
+
+struct NativeClimateD3D12TimelineCopy {
+    std::uint64_t upload_id;
+    std::uint32_t context_return_rva;
+    std::uint32_t staging_return_rva;
+    std::uint32_t record_return_rva;
+    std::uint32_t executed_index_store_rva;
+    bool record_succeeded;
+    std::uint64_t acquired_context;
+    std::uint64_t record_receiver;
+    std::uint64_t timeline_receiver;
+    std::uint64_t timeline_argument;
+    std::uint64_t timeline_generation;
+    CopiedNativeBytes context;
+    CopiedNativeBytes texture;
+    CopiedNativeBytes timeline;
+    CopiedNativeBytes slot_owner;
+    CopiedNativeBytes entry;
+    // Required for an entry retaining a larger value from before this call.
+    CopiedNativeBytes previous_entry;
+};
+
+struct ClimateD3D12TimelineLink {
+    ClimateTextureLifetime texture;
+    std::uint64_t upload_id;
+    std::uint64_t timeline;
+    std::uint64_t timeline_generation;
+    std::uint64_t required_value;
+};
+
+// Match the engine's retained timeline demand for this named texture and
+// upload invocation. The caller copies the pair before context retirement.
+// This does not prove command-list execution or completed GPU work.
+std::optional<ClimateD3D12TimelineLink> match_d3d12_climate_timeline_link(
+    const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& upload,
+    const NativeClimateD3D12TimelineCopy& copy) noexcept;
 
 enum class ClimateUploadFormat { unknown, rgba8 };
 

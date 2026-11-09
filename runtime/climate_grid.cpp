@@ -228,7 +228,7 @@ bool matches_d3d12_climate_upload_call(
     constexpr std::uint64_t owner_table = 0x6132cc0;
     constexpr std::uint64_t graphics_table = 0x6132b90;
 
-    return call.return_rva == initial_data_return && named.generation != 0
+    return call.return_rva == initial_data_return && named.generation != 0 && call.upload_id != 0
         && named.file_texture != 0 && named.generation == call.generation
         && call.image_base != 0 && call.image_base <= std::numeric_limits<std::uint64_t>::max() - owner_table
         && present(call.owner, 0x38) && present(call.graphics_texture, 0x18) && present(call.source, 8)
@@ -239,6 +239,69 @@ bool matches_d3d12_climate_upload_call(
         && value_at<std::uint64_t>(call.graphics_texture.bytes, 0) == call.image_base + graphics_table
         && value_at<std::uint64_t>(call.graphics_texture.bytes, 0x10) == named.owner
         && value_at<std::uint64_t>(call.source.bytes, 0) != 0;
+}
+
+std::optional<ClimateD3D12TimelineLink> match_d3d12_climate_timeline_link(
+    const ClimateTextureLifetime& named, const NativeClimateD3D12UploadCall& upload,
+    const NativeClimateD3D12TimelineCopy& copy) noexcept
+{
+    using native_bytes::present;
+    using native_bytes::value_at;
+    constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::uint64_t max_timeline_value = std::numeric_limits<std::int64_t>::max();
+    constexpr std::uint64_t graphics_table = 0x6132b90;
+    constexpr std::uint32_t owned_context_return = 0x3c076f0;
+    constexpr std::uint32_t staging_return = 0x3c0796f;
+    constexpr std::uint32_t record_return = 0x3c0798b;
+    constexpr std::uint32_t index_store = 0x3c07ad1;
+
+    if (!matches_d3d12_climate_upload_call(named, upload) || copy.upload_id != upload.upload_id
+        || copy.context_return_rva != owned_context_return || copy.staging_return_rva != staging_return
+        || copy.record_return_rva != record_return || !copy.record_succeeded
+        || copy.executed_index_store_rva != index_store || copy.timeline_generation == 0
+        || !present(upload.source, 0x10) || value_at<std::uint64_t>(upload.source.bytes, 8) != 0
+        || !present(copy.context, 0x7f8) || !present(copy.texture, 0xac)
+        || !present(copy.timeline, 0x10) || !present(copy.slot_owner, 0x4e)
+        || !present(copy.entry, 0x10) || copy.context.address > max_address - 0x5b0) {
+        return std::nullopt;
+    }
+
+    const auto context = copy.context.bytes;
+    const auto texture = copy.texture.bytes;
+    const auto required = value_at<std::uint64_t>(context, 0x5b8);
+    if (copy.context.address != copy.acquired_context || copy.context.address != copy.record_receiver
+        || context[0x10] != 0 || value_at<std::uint64_t>(context, 0x538) == 0
+        || value_at<std::uint64_t>(context, 0x7f0) != 0
+        || copy.timeline_argument != copy.context.address + 0x5b0
+        || copy.timeline.address != value_at<std::uint64_t>(context, 0x5b0)
+        || required == 0 || required > max_timeline_value
+        || copy.texture.address != named.graphics_texture || copy.timeline_receiver != named.graphics_texture
+        || value_at<std::uint64_t>(texture, 0) != upload.image_base + graphics_table
+        || value_at<std::uint64_t>(texture, 0x10) != named.owner
+        || value_at<std::uint64_t>(copy.timeline.bytes, 8) != copy.slot_owner.address) {
+        return std::nullopt;
+    }
+
+    const auto slot = value_at<std::uint16_t>(copy.slot_owner.bytes, 0x4c);
+    const auto list = value_at<std::uint64_t>(texture, 0x20);
+    const auto offset = static_cast<std::uint64_t>(slot) * 0x10;
+    const auto retained = value_at<std::uint64_t>(copy.entry.bytes, 8);
+    if (slot == 0xffff || slot >= value_at<std::uint32_t>(texture, 0x28)
+        || value_at<std::uint16_t>(texture, 0xaa) != slot
+        || list == 0 || list > max_address - offset - 0xf || copy.entry.address != list + offset
+        || value_at<std::uint64_t>(copy.entry.bytes, 0) != copy.timeline.address
+        || retained < required || retained > max_timeline_value) {
+        return std::nullopt;
+    }
+
+    if (retained > required
+        && (!present(copy.previous_entry, 0x10) || copy.previous_entry.address != copy.entry.address
+            || value_at<std::uint64_t>(copy.previous_entry.bytes, 0) != copy.timeline.address
+            || value_at<std::uint64_t>(copy.previous_entry.bytes, 8) != retained)) {
+        return std::nullopt;
+    }
+
+    return ClimateD3D12TimelineLink{named, copy.upload_id, copy.timeline.address, copy.timeline_generation, retained};
 }
 
 OriginalClimateMap::OriginalClimateMap(ClimateTextureLifetime texture, ClimateTransfer original)

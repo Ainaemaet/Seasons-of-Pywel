@@ -155,3 +155,23 @@ The routine can repack data through 0x3c05d50 and send it through
 separate command paths. Queue submission and completion for this same
 texture lifetime remain unqualified. This check cannot admit a completed
 upload or authorize publication of a new climate map.
+
+### Retained D3D12 timeline demand
+
+The initial-data handler has a path that acquires a command context
+at 0x3c076eb, stages through 0x3c0796c, and reaches the command-context
+wrapper at 0x3c07986. The initial handler discards the wrapper's result,
+so the copied matcher requires its positive return separately.
+
+When context +0x7f0 is empty, 0x3c07acc passes the current timeline pair
+at context +0x5b0 to the owning texture. The native helper selects
+a texture +0x20 entry using the nested timeline owner's +0x4c index.
+It can retain a larger value in the same slot. The matcher requires
+the pre-merge entry to identify the same timeline for that larger
+value. The caller stores the index in the texture at +0xaa. The
+matcher joins these copies for
+the same named texture generation and upload invocation.
+
+This establishes the retained timeline demand before the acquired
+context is returned. Command execution, a successful signal and a
+matching completed value still need their own observations.
