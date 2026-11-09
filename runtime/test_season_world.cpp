@@ -1443,10 +1443,10 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
     require(changed_high && *changed_high > 1.36f && *changed_high < 1.37f,
             "prepared winter field did not change the climate map");
 
-    const auto stale_time = time;
-    auto stale_frame = frame;
-    stale_frame.clock->record = stale_time;
+    const auto stale_frame = frame;
     time[0] = 65;
+    require(frame.clock->record[0] == 64, "the queued frame borrowed its source clock");
+    frame.clock->record = time;
     ++frame.sequence;
     const auto repeated = session.plan(frame, {}, *original, area);
     require(repeated && repeated->climate == winter->climate && repeated->world.calendar
@@ -1459,6 +1459,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             "a missing payload could not retry");
 
     time[0] = 124;
+    frame.clock->record = time;
     ++frame.sequence;
     const auto newer = session.plan(frame, {}, *original, area);
     require(newer && newer->climate && newer->climate != winter->climate
@@ -1494,7 +1495,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             && !session.revalidate_climate(*summer_payload, terminal, texture),
             "work survived the loss of the current climate request");
 
-    frame.clock = clock;
+    frame.clock = CopiedSeasonClock{native.clock, native.copy.time_producer.address, *selection, time};
     ++frame.sequence;
     const auto resumed = session.plan(frame, {}, *original, area);
     require(resumed && resumed->climate == newer->climate, "qualified clock could not restore the request");
@@ -1509,7 +1510,7 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             "reused index was not bound to fresh routed completion");
     auto next_water = water;
     next_water.front().source->registered_field = next->selection.identity;
-    CopiedSeasonFrame next_frame{terminal, terminal, *next, 1, clock, next_water, {}, feeds};
+    CopiedSeasonFrame next_frame{terminal, terminal, *next, 1, frame.clock, next_water, {}, feeds};
     require(!session.plan(next_frame, {}, *original, area), "the retired field's clock entered the current plan");
     next_frame.clock->selection = *next;
     ++next_frame.sequence;

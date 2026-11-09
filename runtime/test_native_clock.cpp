@@ -217,12 +217,17 @@ void check_field_route()
     constexpr std::uint64_t frame_context = 0x100000;
     std::array<std::uint8_t, 0x30> native_frame{};
     put(native_frame, 0x28, copy.frame_owner.address);
+    constexpr std::uint64_t getter_stack = 0x160000;
+    constexpr std::uint64_t registry_entry = 0x170000;
+    std::array<std::uint8_t, 0x1e0> stack_bytes{};
+    std::array<std::uint8_t, 0x6b> entry_bytes{};
     struct Memory {
-        std::array<CopiedNativeBytes, 6> ranges;
+        std::array<CopiedNativeBytes, 8> ranges;
         std::uint64_t short_read = 0, changed_address = 0, changed_value = 0;
         std::size_t hits = 0, reads = 0, bytes = 0;
     } memory{{CopiedNativeBytes{frame_context, native_frame}, copy.frame_owner, copy.controller,
-              copy.time_producer, copy.wrapper, copy.field}};
+              copy.time_producer, copy.wrapper, copy.field, CopiedNativeBytes{getter_stack, stack_bytes},
+              CopiedNativeBytes{registry_entry, entry_bytes}}};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
         auto& mem = *static_cast<Memory*>(context);
         ++mem.reads;
@@ -317,9 +322,61 @@ void check_field_route()
             "registered clock was not bound to its copy branch and producer");
     const auto phase = completed->phase(*selected);
     require(phase.has_value(), "valid completed selection lacked a phase");
-    const auto snapshot = collector.capture(*phase, *phase, clock);
-    require(snapshot && snapshot->registered_time.size() == native_field_time_bytes,
-            "the routed field and clock did not produce a qualified capture");
+
+    NativeRegisteredClockStore store{time.write_rva, getter_stack, getter_stack + 0xe0,
+                                    registry_entry, copy.field.address, getter_stack + 0xa0, record};
+    put(stack_bytes, 0x60, copy.time_producer.address);
+    put(stack_bytes, 0x68, copy.image_base + 0xb4091d);
+    put(stack_bytes, 0x70, selected->selection.identity.index);
+    put(stack_bytes, 0xe8, copy.image_base + 0xa2f4ad);
+    put(stack_bytes, 0x100, copy.frame_owner.address);
+    put(stack_bytes, 0x1d8, copy.image_base + 0xbdffef);
+    put(entry_bytes, 0x48, record);
+    entry_bytes[0x6a] = 1;
+
+    const auto copy_clock = [&] {
+        return completed->copy_registered_clock(copy.image_base, store, *selected, read, &memory);
+    };
+    const auto owned_clock = copy_clock();
+    require(owned_clock && owned_clock->site.return_rva == time.return_rva
+            && owned_clock->producer == copy.time_producer.address && owned_clock->selection == *selected,
+            "qualified native registered clock did not retain its owner and selection");
+    for (const auto offset : {0x60u, 0x68u, 0x70u, 0xe8u, 0x100u, 0x1d8u}) {
+        stack_bytes[offset] ^= 1;
+        require(!copy_clock(), "changed caller, owner or registry index admitted a registered clock");
+        stack_bytes[offset] ^= 1;
+    }
+    store.destination++;
+    require(!copy_clock(), "wrong producer stack destination admitted a registered clock");
+    store.destination--;
+    store.stack++;
+    require(!copy_clock(), "wrong getter stack admitted a registered clock");
+    store.stack--;
+    store.field++;
+    require(!copy_clock(), "foreign ClientField admitted a registered clock");
+    store.field--;
+    store.write_rva = 0x22a9c07;
+    require(!copy_clock(), "fallback getter branch admitted a registered clock");
+    store.write_rva = time.write_rva;
+    entry_bytes[0x6a] = 0;
+    require(!copy_clock(), "unregistered registry entry admitted a clock");
+    entry_bytes[0x6a] = 1;
+    entry_bytes[0x48]++;
+    require(!copy_clock(), "changed registry bytes admitted the old register snapshot");
+    entry_bytes[0x48]--;
+    memory.short_read = registry_entry + 0x48;
+    require(!copy_clock(), "short registry read admitted a clock");
+    memory.short_read = 0;
+    store.record[0] = 0;
+    put(entry_bytes, 0x48, store.record);
+    require(!copy_clock(), "invalid time in a matching register and registry record was admitted");
+
+    const auto clock_view = completed->time(owned_clock->site, owned_clock->producer, owned_clock->selection,
+                                            owned_clock->record);
+    const auto snapshot = collector.capture(*phase, *phase, clock_view);
+    const auto owned_reading = snapshot ? decode_native_field_time(snapshot->registered_time) : std::nullopt;
+    require(owned_reading && owned_reading->day == 64,
+            "recycled input changed the owned registered clock or its qualified field");
 
     put(field, 0x2b8, std::uint16_t{3});
     put(field, 0x2ba, std::uint16_t{0xffff});

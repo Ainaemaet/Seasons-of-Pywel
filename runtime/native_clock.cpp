@@ -19,6 +19,8 @@ constexpr std::uint32_t selection_return = 0x85724e;
 constexpr std::uint32_t clear_return = 0x85711c;
 constexpr std::uint32_t frame_transition_return = 0xbdffc2;
 constexpr std::uint32_t producer_time_return = 0xb4091d;
+constexpr std::uint32_t owner_producer_return = 0xa2f4ad;
+constexpr std::uint32_t frame_owner_update_return = 0xbdffef;
 constexpr std::uint64_t client_field_vtable = 0x594db40;
 constexpr std::uint32_t frame_transition_call = 0xbdffbd;
 constexpr std::uint32_t frame_owner_update_call = 0xbdffea;
@@ -264,6 +266,36 @@ std::optional<CopiedClientFieldPhase> ClientFieldFrame::phase(const RoutedClient
         return std::nullopt;
     }
     return CopiedClientFieldPhase{selected.selection, phase_};
+}
+
+std::optional<CopiedSeasonClock> ClientFieldFrame::copy_registered_clock(
+    std::uint64_t image_base, const NativeRegisteredClockStore& store, const RoutedClientFieldSelection& selected,
+    NativeRangeReader read, void* context) const noexcept
+{
+    const NativeFieldSite site{store.write_rva, producer_time_return, store.field};
+    if (image_base != 0x140000000 || selected.selection.identity.generation == 0 || store.producer_frame <= 0xe0
+        || store.stack != store.producer_frame - 0xe0 || store.destination != store.producer_frame - 0x40
+        || !time(site, route_.producer, selected, store.record) || !decode_native_field_time(store.record)) {
+        return std::nullopt;
+    }
+
+    const FieldRangeReader reader{read, context};
+    std::uint64_t producer = 0, owner = 0, return_address = 0;
+    std::uint16_t index = 0;
+    std::uint8_t registered = 0;
+    std::array<std::uint8_t, native_field_time_bytes> record{};
+    if (!reader.copy(store.stack, 0x60, producer) || producer != route_.producer
+        || !reader.copy(store.stack, 0x68, return_address) || return_address != image_base + producer_time_return
+        || !reader.copy(store.stack, 0x70, index) || index != selected.selection.identity.index
+        || !reader.copy(store.producer_frame, 8, return_address) || return_address != image_base + owner_producer_return
+        || !reader.copy(store.producer_frame, 0x20, owner) || owner != route_.frame_owner
+        || !reader.copy(store.producer_frame, 0xf8, return_address)
+        || return_address != image_base + frame_owner_update_return
+        || !reader.copy(store.entry, 0x6a, registered) || registered == 0
+        || !reader.copy(store.entry, 0x48, record) || record != store.record) {
+        return std::nullopt;
+    }
+    return CopiedSeasonClock{site, producer, selected, record};
 }
 
 std::optional<CopiedClientFieldTime> ClientFieldFrame::time(

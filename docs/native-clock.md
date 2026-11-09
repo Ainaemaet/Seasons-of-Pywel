@@ -169,11 +169,21 @@ serializes native lifecycle events. Two equal samples cannot detect a
 transition that changes and restores the same values between reads.
 This adapter adds no event subscription or native calls.
 
-For the registered day producer, 0xa2f4a8 calls the time producer with
-the owner +0x11a0 receiver. At 0x22a9bf2, RBX is the ClientField, RDI
-is the destination and YMM0 contains the record. The getter's RSP +0x60
-holds the producer's saved RDI and RSP +0x68 holds its return to
-0xb4091d. The destination is at the producer's RBP -0x40. That stack
-and the 0xa2f4ad return at producer RBP +8 can qualify a subsequent
-copied-day adapter. The independent field reader does not yet collect
-that record from those registers.
+## Registered day copy
+
+The owner update at 0xa2f4a8 calls the time producer with the owner
++0x11a0 receiver. At the registered store at 0x22a9bf2, RBX holds the
+ClientField, RDI holds the destination and YMM0 holds the record. The
+copy adapter checks the destination against the producer's RBP -0x40.
+
+The getter's RSP is producer RBP -0xe0. It holds the saved producer at
++0x60, return to 0xb4091d at +0x68 and sampled field index at +0x70.
+Producer RBP +8 returns to 0xa2f4ad, +0x20 holds the saved owner and
++0xf8 returns to the owner-update caller at 0xbdffef. These stack
+locations, the selected route and the registered branch must agree.
+
+The adapter checks that the entry is registered at +0x6a, that its
+32 bytes at +0x48 match the copied YMM0, and that the record decodes.
+The resulting clock record owns its bytes so queued frames can outlive
+the native buffer. The source of ordered register snapshots and safe
+read lifetimes must still be established before enabling observation.

@@ -2,12 +2,15 @@
 
 #include "native_bytes.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 
 namespace pywel {
+
+inline constexpr std::size_t native_field_time_bytes = 32;
 
 struct NativeClockReading {
     std::uint32_t day;
@@ -125,6 +128,20 @@ struct RoutedClientFieldSelection {
     bool operator==(const RoutedClientFieldSelection&) const = default;
 };
 
+struct NativeRegisteredClockStore {
+    std::uint32_t write_rva;
+    // RSP, RBP, RAX, RBX, RDI and YMM0 before the registered store.
+    std::uint64_t stack, producer_frame, entry, field, destination;
+    std::array<std::uint8_t, native_field_time_bytes> record;
+};
+
+struct CopiedSeasonClock {
+    NativeFieldSite site;
+    std::uint64_t producer;
+    RoutedClientFieldSelection selection;
+    std::array<std::uint8_t, native_field_time_bytes> record;
+};
+
 // Decode only supplied copies. The adapter takes them in native order from the
 // current frame owner and carries the original token with any deferred event.
 class ClientFieldFrame {
@@ -143,6 +160,9 @@ public:
     bool complete(ClientFieldCollector& collector, const NativeFieldSite& site,
                   const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) const noexcept;
     std::optional<CopiedClientFieldPhase> phase(const RoutedClientFieldSelection& selected) const noexcept;
+    std::optional<CopiedSeasonClock> copy_registered_clock(
+        std::uint64_t image_base, const NativeRegisteredClockStore& store, const RoutedClientFieldSelection& selected,
+        NativeRangeReader read, void* context) const noexcept;
     std::optional<CopiedClientFieldTime> time(
         const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
         std::span<const std::uint8_t> record) const noexcept;
@@ -159,8 +179,6 @@ private:
 
 // Takes a copied 2.04.08 world clock value whose owner has been qualified.
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept;
-
-inline constexpr std::size_t native_field_time_bytes = 32;
 
 // Decode a copied getCurrentFieldTime record. A structurally valid result
 // alone does not establish a loaded field or distinguish a native fallback.

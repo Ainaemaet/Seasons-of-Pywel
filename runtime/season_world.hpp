@@ -134,13 +134,6 @@ std::optional<ClimateTransfer> prepare_pending_field_climate(
     const SeasonalClimateRequest& requested, const std::optional<SeasonalClimateRequest>& current,
     const OriginalClimateMap& original, const std::optional<SeasonalClimateRequest>& available = {});
 
-struct CopiedSeasonClock {
-    NativeFieldSite site;
-    std::uint64_t producer;
-    RoutedClientFieldSelection selection;
-    std::span<const std::uint8_t> record;
-};
-
 struct CopiedSeasonFrame {
     ClientFieldFrame before;
     ClientFieldFrame after;
