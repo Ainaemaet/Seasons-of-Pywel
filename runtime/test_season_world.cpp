@@ -1029,8 +1029,13 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             "climate and water did not share the qualified winter reading");
 
     const auto prepared = session.prepare_climate(*winter->climate, *original);
-    require(prepared.has_value(), "first climate request did not prepare");
-    const auto changed_high = sample_climate_day_high(prepared->cpu_words, -10141, -4437);
+    require(prepared && prepared->request() == *winter->climate
+            && session.revalidate_climate(*prepared, terminal, texture),
+            "the prepared climate did not retain its request through publication preflight");
+    require(!session.revalidate_climate(*prepared, terminal, other_texture)
+            && !session.revalidate_climate(*prepared, terminal, std::nullopt),
+            "a replacement or missing texture passed climate publication preflight");
+    const auto changed_high = sample_climate_day_high(prepared->transfer().cpu_words, -10141, -4437);
     require(changed_high && *changed_high > 1.36f && *changed_high < 1.37f,
             "prepared winter field did not change the climate map");
 
@@ -1057,12 +1062,14 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             && newer->world.water[0] == WaterTarget{IceCover::open, 0}
             && newer->world.curtains[0] == CurtainCover::flowing,
             "the next summer did not replace both winter decisions");
-    require(!session.prepare_climate(*winter->climate, *original),
-            "a superseded climate request prepared its old payload");
+    require(!session.prepare_climate(*winter->climate, *original)
+            && !session.revalidate_climate(*prepared, terminal, texture),
+            "a superseded climate request prepared or retained its old payload");
     require(!session.plan(stale_frame, {}, *original, area)
             && !session.plan(frame, {}, *original, area),
             "late or duplicate frame from the same selection replaced the summer plan");
-    require(session.prepare_climate(*newer->climate, *original, winter->climate).has_value(),
+    const auto summer_payload = session.prepare_climate(*newer->climate, *original, winter->climate);
+    require(summer_payload && session.revalidate_climate(*summer_payload, terminal, texture),
             "a new climate request reused the wrong available payload");
 
     auto changed = *newer->climate;
@@ -1079,7 +1086,8 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
     require(fixed_ice && fixed_ice->field == identity && !fixed_ice->climate
             && fixed_ice->world.water[0] == WaterTarget{IceCover::open, 0},
             "unavailable calendar blocked an independent fixed water request");
-    require(!session.prepare_climate(*newer->climate, *original),
+    require(!session.prepare_climate(*newer->climate, *original)
+            && !session.revalidate_climate(*summer_payload, terminal, texture),
             "work survived the loss of the current climate request");
 
     frame.clock = clock;
@@ -1106,9 +1114,11 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
             && reloaded->world.water[0] == WaterTarget{IceCover::open, 0},
             "reused field did not produce its own climate and water plan");
     session.clear_field(cleared, native.clear, *selection);
+    const auto reloaded_payload = session.prepare_climate(*reloaded->climate, *original);
     require(!session.plan(frame, {}, *original, area) && !session.prepare_climate(*newer->climate, *original)
-            && session.prepare_climate(*reloaded->climate, *original).has_value(),
-            "retired frame or clear displaced the new field's work");
+            && !session.revalidate_climate(*summer_payload, terminal, texture)
+            && reloaded_payload && session.revalidate_climate(*reloaded_payload, terminal, texture),
+            "retired field payload passed or a stale clear displaced the new field's work");
 
     // Current copies are authoritative. Queued observations cannot retire a newer field.
     const auto owner_address = native.copy.frame_owner.address;
@@ -1120,8 +1130,8 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
     require(!session.plan(mixed, {}, *original, area)
             && session.prepare_climate(*reloaded->climate, *original).has_value(),
             "mismatched queued frame retired the current route");
-    session.observe_current_field(replaced);
-    require(!session.prepare_climate(*reloaded->climate, *original) && !session.plan(next_frame, {}, *original, area),
+    require(!session.revalidate_climate(*reloaded_payload, replaced, texture)
+            && !session.prepare_climate(*reloaded->climate, *original) && !session.plan(next_frame, {}, *original, area),
             "replaced owner left a climate or water plan eligible");
 
     native.copy.frame_owner.address = owner_address;

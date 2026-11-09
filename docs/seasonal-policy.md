@@ -94,6 +94,14 @@ mark. It supplies synthetic contacts, weather, feed links and clock records to
 verify the combined decision path. The game integration must still qualify
 actual field snapshots, upstream ownership, and publication.
 
+The session returns the paired CPU words and RGBA rows with the request
+that generated them. Before publication, it checks an authoritative
+current field and current texture lifetime against that prepared request.
+A missing texture, retired field or superseded request refuses the pair.
+Process any newer qualified frame before this check. The game adapter
+still needs to keep both observations valid while publishing the pair
+together. The offline check does not write game memory or graphics state.
+
 ## Authored placements and registered water
 
 In the base 2.04.08 archive, the known Nas River placement in sector

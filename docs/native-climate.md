@@ -348,6 +348,14 @@ lifetime code, unavailable ranges and short reads. The checked windows do
 not cover mutable game state or establish native callback coverage. The ASI
 build contains the passive startup check. Live startup remains pending.
 
+The local 9.7.4 winmm loader resolves and calls InitializeASI at 0x21894
+and 0x2189f. Its GetStartupInfoW and GetSystemTimeAsFileTime wrappers
+pass the caller and API name into the deferred dispatcher at 0x31260.
+The pinned game imports both APIs. Its image also has protected TLS
+callbacks and an entry stub in .tls$. The checked imports and call sites
+provide no ordering proof between loader dispatch and the first renderer
+queue birth. The ASI leaves startup capture unattached.
+
 ### Named worker capture
 
 The ordinary texture worker called at `0x3a4fa22` carries the path descriptor

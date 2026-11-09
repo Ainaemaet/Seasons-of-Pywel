@@ -277,14 +277,29 @@ std::optional<SeasonalFieldPlan> SeasonSession::plan(
     return plan;
 }
 
-std::optional<ClimateTransfer> SeasonSession::prepare_climate(
+std::optional<PreparedSeasonalClimate> SeasonSession::prepare_climate(
     const SeasonalClimateRequest& request, const OriginalClimateMap& original,
     const std::optional<SeasonalClimateRequest>& available) const
 {
     if (!fields_.is_current(request.field)) {
         return std::nullopt;
     }
-    return prepare_pending_field_climate(request, requested_climate_, original, available);
+    auto transfer = prepare_pending_field_climate(request, requested_climate_, original, available);
+    if (!transfer) {
+        return std::nullopt;
+    }
+    return PreparedSeasonalClimate{request, std::move(*transfer)};
+}
+
+bool SeasonSession::revalidate_climate(const PreparedSeasonalClimate& prepared,
+                                       const std::optional<ClientFieldFrame>& current_field,
+                                       const std::optional<ClimateTextureLifetime>& current_texture) noexcept
+{
+    observe_current_field(current_field);
+    const auto& request = prepared.request();
+    return fields_.is_current(request.field) && requested_climate_ == request && current_texture == request.texture
+        && prepared.transfer().cpu_words.size() == climate_texels
+        && prepared.transfer().rgba_rows.size() == climate_texels * 4;
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,

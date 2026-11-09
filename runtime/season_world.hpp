@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace pywel {
 
@@ -100,6 +101,20 @@ struct SeasonalClimateRequest {
     bool operator==(const SeasonalClimateRequest&) const = default;
 };
 
+class PreparedSeasonalClimate {
+public:
+    const SeasonalClimateRequest& request() const noexcept { return request_; }
+    const ClimateTransfer& transfer() const noexcept { return transfer_; }
+
+private:
+    friend class SeasonSession;
+    PreparedSeasonalClimate(SeasonalClimateRequest request, ClimateTransfer transfer)
+        : request_(request), transfer_(std::move(transfer)) {}
+
+    SeasonalClimateRequest request_;
+    ClimateTransfer transfer_;
+};
+
 struct SeasonalFieldPlan {
     NativeFieldIdentity field;
     SeasonWorldPlan world;
@@ -159,9 +174,16 @@ public:
         const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
         const OriginalClimateMap& original, ClimateTexelRect area);
 
-    std::optional<ClimateTransfer> prepare_climate(
+    std::optional<PreparedSeasonalClimate> prepare_climate(
         const SeasonalClimateRequest& request, const OriginalClimateMap& original,
         const std::optional<SeasonalClimateRequest>& available = {}) const;
+
+    // Compare with authoritative current copies immediately before an adapter
+    // publishes both representations. The adapter must keep the copies valid
+    // through that operation and plan any newer qualified frame first.
+    bool revalidate_climate(const PreparedSeasonalClimate& prepared,
+                            const std::optional<ClientFieldFrame>& current_field,
+                            const std::optional<ClimateTextureLifetime>& current_texture) noexcept;
 
 private:
     void discard_retired_field() noexcept;
