@@ -5,11 +5,12 @@ PUBLIC field_gateway_flags_begin
 PUBLIC field_gateway_template_end
 PUBLIC field_gateway_site_value
 PUBLIC field_gateway_callback_value
+PUBLIC field_gateway_context_value
 
 .code
 
 ; The generated image provides separate unwind metadata and replay.
-; The only relocations are the two immediate address values.
+; The three immediate slots carry the site and the bound callback.
 field_gateway_template_begin LABEL BYTE
     pushfq
     sub rsp, 2C0h
@@ -56,6 +57,9 @@ field_gateway_site_value LABEL BYTE
     vmovdqu ymmword ptr [rsp+280h], ymm14
     vmovdqu ymmword ptr [rsp+2A0h], ymm15
     lea rcx, [rsp+20h]
+    db 048h, 0BAh
+field_gateway_context_value LABEL BYTE
+    dq 0
     db 048h, 0B8h
 field_gateway_callback_value LABEL BYTE
     dq 0

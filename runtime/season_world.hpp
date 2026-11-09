@@ -312,6 +312,7 @@ public:
     void report_loss() noexcept;
     void close() noexcept;
     bool can_reclaim(bool relay_paths_drained) const noexcept;
+    std::uint64_t lifetime() const noexcept { return lifetime_; }
 
 private:
     class Admission {

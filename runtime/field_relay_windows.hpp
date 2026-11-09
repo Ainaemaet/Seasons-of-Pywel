@@ -6,6 +6,33 @@
 
 namespace pywel {
 
+// The sink may copy the frame for planning through the same observer. The
+// reference is valid only during delivery. Delivery alone permits no publication.
+using FieldFrameSink = void (*)(void*, std::uint64_t, const CallbackSeasonFrame&) noexcept;
+
+// Keep this address, its observer, and the reader/sink context alive until
+// retirement has drained both callbacks and relay paths.
+class WindowsFieldGatewayBinding {
+public:
+    WindowsFieldGatewayBinding(FieldObserverCallbacks& callbacks, NativeRangeReader read,
+                               FieldFrameSink deliver, void* context) noexcept
+        : callbacks_(callbacks), read_(read), deliver_(deliver), context_(context) {}
+    WindowsFieldGatewayBinding(const WindowsFieldGatewayBinding&) = delete;
+    WindowsFieldGatewayBinding& operator=(const WindowsFieldGatewayBinding&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+    std::uint64_t observer_lifetime() const noexcept { return callbacks_.lifetime(); }
+
+private:
+    friend class FieldGatewayRegistrations;
+    static void observe(const GatewaySnapshot* snapshot, void* context) noexcept;
+
+    FieldObserverCallbacks& callbacks_;
+    const NativeRangeReader read_;
+    const FieldFrameSink deliver_;
+    void* const context_;
+};
+
 struct WindowsFieldRelayPlacement {
     std::uint32_t site_rva;
     std::uint64_t gateway;
@@ -23,18 +50,22 @@ public:
     std::span<const WindowsFieldRelay, field_relay_count> relays() const noexcept { return relays_; }
 
 private:
+    friend class FieldGatewayRegistrations;
     friend std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
-        std::uint64_t, std::span<const WindowsFieldRelayPlacement>, std::uint64_t,
+        std::uint64_t, std::span<const WindowsFieldRelayPlacement>, WindowsFieldGatewayBinding&,
         NativeRangeReader, void*) noexcept;
 
-    WindowsFieldRelayPlan() = default;
+    explicit WindowsFieldRelayPlan(WindowsFieldGatewayBinding& binding) noexcept
+        : binding_address_(reinterpret_cast<std::uintptr_t>(&binding)), lifetime_(binding.observer_lifetime()) {}
+    std::uintptr_t binding_address_;
+    std::uint64_t lifetime_;
     std::array<WindowsFieldRelay, field_relay_count> relays_{};
 };
 
 // Builds the complete byte plan before any gateway or redirect is published.
 std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
-    std::uint64_t callback, NativeRangeReader read, void* context) noexcept;
+    WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept;
 
 struct FieldGatewayRegistry {
     void* context;
@@ -50,8 +81,8 @@ struct FieldGatewayRegistry {
 // establishes that redirects cannot be entered and old paths are drained.
 class FieldGatewayRegistrations {
 public:
-    FieldGatewayRegistrations(FieldObserverCallbacks& callbacks, FieldGatewayRegistry registry) noexcept
-        : callbacks_(callbacks), registry_(registry) {}
+    FieldGatewayRegistrations(WindowsFieldGatewayBinding& binding, FieldGatewayRegistry registry) noexcept
+        : binding_(binding), registry_(registry) {}
     FieldGatewayRegistrations(const FieldGatewayRegistrations&) = delete;
     FieldGatewayRegistrations& operator=(const FieldGatewayRegistrations&) = delete;
 
@@ -61,7 +92,7 @@ public:
     bool retire(bool relay_paths_drained) noexcept;
 
 private:
-    FieldObserverCallbacks& callbacks_;
+    WindowsFieldGatewayBinding& binding_;
     FieldGatewayRegistry registry_;
     std::size_t registered_ = 0;
     bool closing_ = false;

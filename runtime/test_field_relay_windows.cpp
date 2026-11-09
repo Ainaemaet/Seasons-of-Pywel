@@ -114,18 +114,18 @@ private:
     std::array<std::array<RUNTIME_FUNCTION, 3>, field_relay_count> functions_{};
 };
 
-void unused_observer(const GatewaySnapshot*) noexcept {}
+std::size_t unused_reader(void*, std::uint64_t, std::span<std::uint8_t>) noexcept { return 0; }
+void unused_sink(void*, std::uint64_t, const CallbackSeasonFrame&) noexcept {}
 
 WindowsFieldRelayPlan build_plan(const DetachedRegistry& host, std::span<const FieldRelayPlacement> placements,
-                                  NativeRangeReader read, void* context)
+                                  WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context)
 {
     std::array<WindowsFieldRelayPlacement, field_relay_count> layout{};
     for (std::size_t i = 0; i < layout.size(); ++i) {
         layout[i] = {placements[i].site_rva, host.address(i), page_bytes};
     }
 
-    const auto callback = reinterpret_cast<std::uintptr_t>(&unused_observer);
-    const auto plan = plan_windows_field_relays(image_base, layout, callback, read, context);
+    const auto plan = plan_windows_field_relays(image_base, layout, binding, read, context);
     require(plan.has_value(), "could not compose the exact twelve relay images");
     const auto relays = plan->relays();
     for (std::size_t i = 0; i < relays.size(); ++i) {
@@ -141,17 +141,26 @@ WindowsFieldRelayPlan build_plan(const DetachedRegistry& host, std::span<const F
     // Leave room for the replay and refuse the complete plan if its unwind bytes do not fit.
     const auto tail_end = relays.back().image.ranges.back().end;
     layout.back().capacity = tail_end;
-    require(!plan_windows_field_relays(image_base, layout, callback, read, context)
-            && !plan_windows_field_relays(image_base, layout, 0, read, context),
-            "incomplete gateway capacity or missing callback produced a plan");
+    require(!plan_windows_field_relays(image_base, layout, binding, read, context),
+            "incomplete gateway capacity produced a plan");
+    layout.back().capacity = page_bytes;
+    FieldObserverCallbacks unbound(std::nullopt, image_base, 1);
+    WindowsFieldGatewayBinding invalid(unbound, unused_reader, nullptr, nullptr);
+    require(!plan_windows_field_relays(image_base, layout, invalid, read, context),
+            "a binding without a frame sink produced a plan");
     return *plan;
 }
 
-void verify_retirement(DetachedRegistry& host, const WindowsFieldRelayPlan& plan)
+void verify_retirement(DetachedRegistry& host, const WindowsFieldRelayPlan& plan,
+                       WindowsFieldGatewayBinding& binding, FieldObserverCallbacks& callbacks)
 {
     constexpr std::uint64_t frame_thread = 1;
-    FieldObserverCallbacks callbacks(std::nullopt, image_base, frame_thread);
-    FieldGatewayRegistrations registrations(callbacks, host.callbacks());
+    FieldObserverCallbacks other_callbacks(std::nullopt, image_base, frame_thread);
+    WindowsFieldGatewayBinding other(other_callbacks, unused_reader, unused_sink, nullptr);
+    FieldGatewayRegistrations mismatched(other, host.callbacks());
+    require(!mismatched.prepare(plan) && host.added == 0,
+            "a plan was registered under the wrong callback lifetime");
+    FieldGatewayRegistrations registrations(binding, host.callbacks());
     require(!registrations.unwind_ready() && registrations.prepare(plan) && registrations.unwind_ready(),
             "registration was not ready only after all twelve gateways");
     require(!registrations.prepare(plan) && registrations.unwind_ready(), "duplicate preparation changed live metadata");
@@ -202,18 +211,33 @@ void verify_windows_relay_registrations(std::span<const pywel::FieldRelayPlaceme
 {
     {
         DetachedRegistry host;
-        const auto plan = build_plan(host, placements, read, context);
-        verify_retirement(host, plan);
+        FieldObserverCallbacks callbacks(std::nullopt, image_base, 1);
+        WindowsFieldGatewayBinding binding(callbacks, unused_reader, unused_sink, nullptr);
+        const auto plan = build_plan(host, placements, binding, read, context);
+        verify_retirement(host, plan, binding, callbacks);
+    }
+
+    {
+        DetachedRegistry host;
+        FieldObserverCallbacks before(std::nullopt, image_base, 1);
+        FieldObserverCallbacks after(std::nullopt, image_base, 1);
+        std::optional<WindowsFieldGatewayBinding> reused(std::in_place, before, unused_reader, unused_sink, nullptr);
+        const auto plan = build_plan(host, placements, *reused, read, context);
+        reused.emplace(after, unused_reader, unused_sink, nullptr);
+        FieldGatewayRegistrations registrations(*reused, host.callbacks());
+        require(!registrations.prepare(plan) && host.added == 0,
+                "a reused binding address admitted a plan from a previous observer lifetime");
     }
 
     for (std::size_t failed = 0; failed < field_relay_count; ++failed) {
         DetachedRegistry host;
-        const auto plan = build_plan(host, placements, read, context);
+        FieldObserverCallbacks callbacks(std::nullopt, image_base, 1);
+        WindowsFieldGatewayBinding binding(callbacks, unused_reader, unused_sink, nullptr);
+        const auto plan = build_plan(host, placements, binding, read, context);
         host.fail_add = failed;
         // Fail partway through the reverse rollback, then retry the retained prefix.
         host.fail_remove = failed > 1 ? failed - 2 : no_failure;
-        FieldObserverCallbacks callbacks(std::nullopt, image_base, 1);
-        FieldGatewayRegistrations registrations(callbacks, host.callbacks());
+        FieldGatewayRegistrations registrations(binding, host.callbacks());
         const bool prepared = registrations.prepare(plan);
         const auto retained = failed > 1 ? failed - 1 : 0;
         const bool rolled_back = !prepared && !registrations.unwind_ready() && host.added == failed

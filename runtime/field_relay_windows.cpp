@@ -1,13 +1,38 @@
 #include "field_relay_windows.hpp"
+#include "field_context_windows.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 namespace pywel {
 
+FieldGatewayTarget WindowsFieldGatewayBinding::target() noexcept
+{
+    return read_ && deliver_ && observer_lifetime() != 0 ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsFieldGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
+{
+    auto& binding = *static_cast<WindowsFieldGatewayBinding*>(context);
+    const auto copy = snapshot ? copy_windows_field_context(*snapshot) : std::nullopt;
+    if (!copy) {
+        binding.callbacks_.report_loss();
+        return;
+    }
+
+    const auto thread = GetCurrentThreadId();
+    if (const auto frame = binding.callbacks_.observe(thread, *copy, binding.read_, binding.context_)) {
+        binding.deliver_(binding.context_, thread, *frame);
+    }
+}
+
 std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
-    std::uint64_t callback, NativeRangeReader read, void* context) noexcept
+    WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept
 {
     const auto replay_offset = windows_field_gateway_replay_offset();
-    if (placements.size() != field_relay_count || callback == 0 || replay_offset == 0) {
+    const auto target = binding.target();
+    if (placements.size() != field_relay_count || !target.observe || replay_offset == 0) {
         return std::nullopt;
     }
 
@@ -21,11 +46,11 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
         return std::nullopt;
     }
 
-    WindowsFieldRelayPlan plan{};
+    WindowsFieldRelayPlan plan(binding);
     for (std::size_t i = 0; i < plan.relays_.size(); ++i) {
         const auto& relay = (*code)[i];
         const auto& place = placements[i];
-        const auto image = generate_windows_field_gateway(relay.site, callback,
+        const auto image = generate_windows_field_gateway(relay.site, target,
             std::span(relay.resume).first(relay.replay_size));
         if (!image || image->used > place.capacity || image->ranges.back().begin != replay_offset) {
             return std::nullopt;
@@ -37,7 +62,8 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
 
 bool FieldGatewayRegistrations::prepare(const WindowsFieldRelayPlan& plan) noexcept
 {
-    if (closing_ || registered_ != 0 || !registry_.add || !registry_.remove) {
+    if (closing_ || registered_ != 0 || plan.binding_address_ != reinterpret_cast<std::uintptr_t>(&binding_)
+        || plan.lifetime_ != binding_.observer_lifetime() || !registry_.add || !registry_.remove) {
         return false;
     }
     for (const auto& relay : plan.relays()) {
@@ -54,8 +80,8 @@ bool FieldGatewayRegistrations::prepare(const WindowsFieldRelayPlan& plan) noexc
 bool FieldGatewayRegistrations::retire(bool relay_paths_drained) noexcept
 {
     closing_ = true;
-    callbacks_.close();
-    if (!callbacks_.can_reclaim(relay_paths_drained)) {
+    binding_.callbacks_.close();
+    if (!binding_.callbacks_.can_reclaim(relay_paths_drained)) {
         return false;
     }
     while (registered_ != 0) {

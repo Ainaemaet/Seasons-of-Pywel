@@ -21,6 +21,11 @@ static_assert(offsetof(GatewaySnapshot, mxcsr) == 0x90);
 static_assert(offsetof(GatewaySnapshot, ymm) == 0xa0);
 static_assert(sizeof(GatewaySnapshot) == 0x2a0);
 
+struct FieldGatewayTarget {
+    void (*observe)(const GatewaySnapshot*, void*) noexcept = nullptr;
+    void* context = nullptr;
+};
+
 struct GatewayUnwindRange {
     std::uint32_t begin, end, unwind;
 };
@@ -36,6 +41,6 @@ std::uint32_t windows_field_gateway_replay_offset() noexcept;
 
 // The caller supplies the audited replay bytes. This only produces data.
 std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
-    std::uint64_t original_site, std::uint64_t callback, std::span<const std::uint8_t> replay) noexcept;
+    std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay) noexcept;
 
 }  // namespace pywel

@@ -165,6 +165,7 @@ body:
     mov qword ptr [gateway_unwind_pcs+28h], rax
 
     lea rcx, [rsp+20h]
+    xor edx, edx
     call fixture_observer
     load_ymm rsp, 20h
     ldmxcsr dword ptr [rsp+0B0h]

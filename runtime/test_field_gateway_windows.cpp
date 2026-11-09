@@ -1,5 +1,5 @@
 #include "field_context_windows.hpp"
-#include "field_gateway_windows.hpp"
+#include "field_relay_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -12,6 +12,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 using pywel::GatewaySnapshot;
 
@@ -25,7 +26,7 @@ std::uint64_t gateway_native_rsp{}, gateway_native_return{}, gateway_expected_fl
 std::uint32_t gateway_expected_mxcsr{}, gateway_replayed{};
 void run_gateway_call();
 void run_gateway_inline();
-void fixture_observer();
+void fixture_observer(const GatewaySnapshot*, void*) noexcept;
 void call_resume();
 void run_generated_call();
 void run_generated_inline();
@@ -41,6 +42,8 @@ unsigned callbacks = 0;
 unsigned unwind_passes = 0;
 bool backtrace_includes_native_return = false;
 bool virtual_walk_includes_native_return = false;
+int gateway_cookie = 0;
+bool cookie_matches = false;
 
 bool unwinds_to_native_return(std::uint64_t pc, std::uint64_t rsp) noexcept
 {
@@ -93,10 +96,11 @@ void require(bool ok, const char* text)
 
 }  // namespace
 
-extern "C" void copy_gateway_snapshot(const GatewaySnapshot* snapshot) noexcept
+extern "C" void copy_gateway_snapshot(const GatewaySnapshot* snapshot, void* cookie) noexcept
 {
     ++callbacks;
     captured = *snapshot;
+    cookie_matches = cookie == &gateway_cookie;
     constexpr std::array<std::uint64_t, 6> stack_depths{8, 16, 0x2d0, 0x2d0, 16, 8};
     for (std::size_t i = 0; i < stack_depths.size(); ++i) {
         if (unwinds_to_native_return(gateway_unwind_pcs[i], snapshot->rsp - stack_depths[i])) {
@@ -109,21 +113,7 @@ extern "C" void copy_gateway_snapshot(const GatewaySnapshot* snapshot) noexcept
     backtrace_includes_native_return = std::find(frames.begin(), frames.begin() + count,
         reinterpret_cast<void*>(gateway_expected_return)) != frames.begin() + count;
 
-    CONTEXT context{};
-    context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT | CONTEXT_XSTATE;
-    context.Rip = snapshot->rip;
-    context.Rsp = snapshot->rsp;
-    context.EFlags = static_cast<DWORD>(snapshot->flags);
-    context.Rax = snapshot->gpr[0];
-    context.Rbx = snapshot->gpr[1];
-    context.Rcx = snapshot->gpr[2];
-    context.Rbp = snapshot->gpr[4];
-    context.Rdi = snapshot->gpr[6];
-    context.R13 = snapshot->gpr[12];
-    context.R14 = snapshot->gpr[13];
-    std::memcpy(&context.Xmm0, snapshot->ymm[0].data(), sizeof(context.Xmm0));
-    copied = pywel::copy_windows_field_context(context, std::uint64_t{1} << XSTATE_AVX,
-                                               std::span(snapshot->ymm[0]).subspan(16));
+    copied = pywel::copy_windows_field_context(*snapshot);
 }
 
 namespace {
@@ -134,6 +124,7 @@ void verify_gateway(void (*run)(), bool call_entry, bool generated = false)
     gateway_after = {};
     copied.reset();
     callbacks = 0;
+    cookie_matches = false;
     unwind_passes = 0;
     backtrace_includes_native_return = false;
     virtual_walk_includes_native_return = false;
@@ -142,9 +133,13 @@ void verify_gateway(void (*run)(), bool call_entry, bool generated = false)
     run();
     const bool generated_inline = generated && !call_entry;
     const auto expected_replay = generated_inline ? 0x101u : 1u;
-    require(callbacks == 1 && copied && gateway_replayed == expected_replay, "gateway lost its callback or replay");
+    require(callbacks == 1 && copied && (!generated || cookie_matches)
+            && gateway_replayed == expected_replay, "gateway lost its callback, binding or replay");
     require(captured.rip == gateway_expected_site && captured.rsp == gateway_expected_rsp
             && copied->rip == captured.rip && copied->rsp == captured.rsp
+            && copied->rax == captured.gpr[0] && copied->rbx == captured.gpr[1]
+            && copied->rcx == captured.gpr[2] && copied->rbp == captured.gpr[4]
+            && copied->rdi == captured.gpr[6]
             && copied->r13 == captured.gpr[12] && copied->r14 == captured.gpr[13]
             && gateway_after.rip == gateway_expected_resume && gateway_after.rsp == gateway_expected_rsp,
             "gateway copied the wrong native RIP or pre-call RSP");
@@ -228,7 +223,7 @@ private:
 void verify_generated_gateway(bool call_entry)
 {
     const auto site = reinterpret_cast<std::uintptr_t>(call_entry ? generated_call_site : generated_inline_site);
-    const auto observer = reinterpret_cast<std::uintptr_t>(&fixture_observer);
+    const pywel::FieldGatewayTarget observer{fixture_observer, &gateway_cookie};
     std::array<std::uint8_t, 14> replay{};
     std::size_t replay_length = 0;
     if (call_entry) {
@@ -264,6 +259,50 @@ void verify_generated_gateway(bool call_entry)
             "the removed dynamic gateway still has an unwind function");
 }
 
+void verify_bound_gateway()
+{
+    constexpr std::uint64_t base = 0x140000000;
+    pywel::FieldObserverCallbacks bound_callbacks(std::nullopt, base, GetCurrentThreadId());
+    struct Capture {
+        std::uint64_t address = 0;
+        std::size_t size = 0;
+        unsigned reads = 0;
+        unsigned frames = 0;
+    } capture;
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> dest) noexcept -> std::size_t {
+        auto& state = *static_cast<Capture*>(context);
+        state.address = address;
+        state.size = dest.size();
+        ++state.reads;
+        return 0;
+    };
+    const auto deliver = [](void* context, std::uint64_t, const pywel::CallbackSeasonFrame&) noexcept {
+        ++static_cast<Capture*>(context)->frames;
+    };
+    pywel::WindowsFieldGatewayBinding binding(bound_callbacks, read, deliver, &capture);
+
+    const std::array<std::uint8_t, 1> replay{0xc3};
+    const auto image = pywel::generate_windows_field_gateway(base + pywel::native_field_transition_call,
+                                                            binding.target(), replay);
+    require(image.has_value(), "could not generate the synthetic bound gateway");
+    SyntheticGateway memory;
+    gateway_dynamic_entry = memory.install(*image);
+
+    std::jthread foreign(run_generated_inline);
+    foreign.join();
+    require(capture.reads == 0, "a foreign thread reached the owner read through the gateway");
+    run_generated_inline();
+    require(capture.reads == 1 && capture.address == 0x10d + 0x28 && capture.size == sizeof(std::uint64_t)
+            && capture.frames == 0 && gateway_after.rsp == gateway_expected_rsp,
+            "the bound gateway did not pass the copied owner context into its reader");
+
+    bound_callbacks.close();
+    run_generated_inline();
+    gateway_dynamic_entry = 0;
+    require(capture.reads == 1 && capture.frames == 0 && !bound_callbacks.can_reclaim(false) && bound_callbacks.can_reclaim(true)
+            && memory.unregister(), "a late gateway bypassed closed admission or retirement failed");
+}
+
 }  // namespace
 
 int main()
@@ -280,13 +319,16 @@ try {
     verify_gateway(run_gateway_call, true);
     verify_gateway(run_gateway_inline, false);
     const std::array<std::uint8_t, 17> oversized{};
-    require(!pywel::generate_windows_field_gateway(0, 1, std::span(oversized).first(1))
-            && !pywel::generate_windows_field_gateway(1, 0, std::span(oversized).first(1))
-            && !pywel::generate_windows_field_gateway(1, 1, {})
-            && !pywel::generate_windows_field_gateway(1, 1, oversized),
+    const pywel::FieldGatewayTarget observer{fixture_observer, &gateway_cookie};
+    require(!pywel::generate_windows_field_gateway(0, observer, std::span(oversized).first(1))
+            && !pywel::generate_windows_field_gateway(1, {}, std::span(oversized).first(1))
+            && !pywel::generate_windows_field_gateway(1, observer, {})
+            && !pywel::generate_windows_field_gateway(1, observer, oversized),
             "invalid gateway inputs passed the byte generator");
     verify_generated_gateway(true);
     verify_generated_gateway(false);
+    verify_bound_gateway();
+    std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';
     std::cout << "Static and generated gateways preserved machine state and unwound to their native returns.\n";
 }
 catch (const std::exception& error) {

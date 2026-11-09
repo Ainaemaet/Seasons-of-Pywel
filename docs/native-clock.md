@@ -411,9 +411,9 @@ fresh lifetime check.
 ## Generated gateway image
 
 The Windows generator copies the independent assembler template,
-fills the original site and callback address slots, and appends the
+fills the site, callback and callback context slots, and appends the
 caller-supplied replay. It checks the frame prologue, frame release,
-flags restore and both empty address slots before emitting an image.
+flags restore and all three empty address slots before emitting an image.
 The image contains unwind records for the frame body, the carried
 flags slot and the zero-allocation replay.
 
@@ -452,5 +452,28 @@ that Windows lookup can no longer find them.
 The composed images are data in this test. The earlier synthetic gateways
 cover execution of both replay shapes. The test backend does not redirect
 sites or execute the audited game instructions. An in-game adapter still
-needs a stable callback binding, a verified redirect transaction and proof
-that old relay paths have drained.
+needs a verified redirect transaction and proof that old relay paths have
+drained.
+
+## Bound Windows gateway observation
+
+The generated frame passes its copied snapshot in RCX and the stable binding
+address in RDX. The binding copies the original site, stack, required integer
+registers and YMM0, and obtains the calling thread ID from Windows. It sends
+that packet to the existing callback lifetime gate and delivers qualified
+frames synchronously to the caller's sink. A sink that retains a frame must
+plan through the same observer and revalidate before any publication.
+
+Registration ties the byte plan to both the binding address and the
+observer lifetime. The detached fixture refuses a different binding and
+also refuses a replacement observer constructed at the same binding
+address. The bound executable fixture sees the owner perform the exact
+bounded synthetic read. A foreign call and a call after closure perform no
+read. This fixture deliberately stops at that read. The field stream's
+separate tests cover complete field and clock frames.
+
+Synthetic call and inline replay preserve the tested machine state and
+unwind to their original returns. All gateway registration and execution
+in this round used standalone processes. Redirect installation, actual
+game-site execution, broader machine-state qualification and native
+publication remain gated.

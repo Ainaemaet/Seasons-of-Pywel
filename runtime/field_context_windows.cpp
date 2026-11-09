@@ -1,4 +1,5 @@
 #include "field_context_windows.hpp"
+#include "field_gateway_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -27,6 +28,16 @@ std::optional<CopiedFieldContext> copy_windows_field_context(
         std::memcpy(ymm0.data() + lane_bytes, avx_state.data(), lane_bytes);
     }
     return copy;
+}
+
+std::optional<CopiedFieldContext> copy_windows_field_context(const GatewaySnapshot& snapshot) noexcept
+{
+    if (snapshot.rip == 0 || snapshot.rsp == 0) {
+        return std::nullopt;
+    }
+    const auto& registers = snapshot.gpr;
+    return CopiedFieldContext{snapshot.rip, snapshot.rsp, registers[0], registers[1], registers[2],
+                              registers[4], registers[6], registers[12], registers[13], snapshot.ymm[0]};
 }
 
 }  // namespace pywel
