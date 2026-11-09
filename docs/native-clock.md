@@ -147,3 +147,33 @@ loss. Planning frames can be delayed and cannot report loss on their own.
 The Windows replay reads its settings through the exact bootstrap disk
 check and profile parser. Its field events are copied fixtures. The ASI
 does not subscribe to these events or publish native state.
+
+## Bounded frame reader
+
+The copied-register adapter accepts the transition call at 0xbdffbd
+and the owner update call at 0xbdffea. At both sites R13 +0x28 points
+to the current frame owner. RCX identifies the controller for the first
+call and the owner for the second. The adapter checks that relationship
+before following the owner links.
+
+It reads only the verified pointers, field vtable, previous and current
+indices, and transition phase. Two full sparse samples must agree,
+including all links and state fields. The resulting frame owns those
+values. It shares route checks with the bulk-copy decoder. The CPU
+fixture covers both sites, 154 bytes of reads for one accepted frame,
+and refusals for short reads, foreign callers, receiver swaps, address
+overflow and changes across the samples.
+
+A caller still supplies the authoritative register snapshots and
+serializes native lifecycle events. Two equal samples cannot detect a
+transition that changes and restores the same values between reads.
+This adapter adds no event subscription or native calls.
+
+For the registered day producer, 0xa2f4a8 calls the time producer with
+the owner +0x11a0 receiver. At 0x22a9bf2, RBX is the ClientField, RDI
+is the destination and YMM0 contains the record. The getter's RSP +0x60
+holds the producer's saved RDI and RSP +0x68 holds its return to
+0xb4091d. The destination is at the producer's RBP -0x40. That stack
+and the 0xa2f4ad return at producer RBP +8 can qualify a subsequent
+copied-day adapter. The independent field reader does not yet collect
+that record from those registers.

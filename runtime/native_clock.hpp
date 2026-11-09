@@ -101,6 +101,13 @@ struct NativeFieldSite {
     std::uint64_t receiver;
 };
 
+struct NativeClientFrameCall {
+    std::uint32_t call_rva;
+    // R13 and RCX at the transition or owner update call.
+    std::uint64_t frame_context;
+    std::uint64_t receiver;
+};
+
 struct ClientFieldOwnerRoute {
     std::uint64_t frame_owner;
     std::uint64_t controller;
@@ -123,6 +130,11 @@ struct RoutedClientFieldSelection {
 class ClientFieldFrame {
 public:
     static std::optional<ClientFieldFrame> admit(const NativeClientFieldCopy& copy) noexcept;
+    // The caller supplies the pinned frame registers in native order and a
+    // bounded reader. Two matching samples do not replace lifetime tracking.
+    static std::optional<ClientFieldFrame> copy_from_call(
+        std::uint64_t image_base, const NativeClientFrameCall& call,
+        NativeRangeReader read, void* context) noexcept;
 
     std::optional<RoutedClientFieldSelection> select(ClientFieldCollector& collector,
                                                      const NativeFieldSite& site) const noexcept;

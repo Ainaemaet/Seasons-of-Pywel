@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -213,13 +214,78 @@ void check_field_route()
     require(!ClientFieldFrame::admit(copy), "unqualified field type admitted");
     put(field, 0, copy.image_base + 0x594db40);
 
+    constexpr std::uint64_t frame_context = 0x100000;
+    std::array<std::uint8_t, 0x30> native_frame{};
+    put(native_frame, 0x28, copy.frame_owner.address);
+    struct Memory {
+        std::array<CopiedNativeBytes, 6> ranges;
+        std::uint64_t short_read = 0, changed_address = 0, changed_value = 0;
+        std::size_t hits = 0, reads = 0, bytes = 0;
+    } memory{{CopiedNativeBytes{frame_context, native_frame}, copy.frame_owner, copy.controller,
+              copy.time_producer, copy.wrapper, copy.field}};
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+        auto& mem = *static_cast<Memory*>(context);
+        ++mem.reads;
+        mem.bytes += out.size();
+        if (address == mem.short_read) {
+            return out.size() - 1;
+        }
+        for (const auto& range : mem.ranges) {
+            if (address < range.address) {
+                continue;
+            }
+            const auto offset = address - range.address;
+            if (offset > range.bytes.size() || out.size() > range.bytes.size() - offset) {
+                continue;
+            }
+            std::memcpy(out.data(), range.bytes.data() + offset, out.size());
+            if (address == mem.changed_address && ++mem.hits == 2 && out.size() <= sizeof(mem.changed_value)) {
+                std::memcpy(out.data(), &mem.changed_value, out.size());
+            }
+            return out.size();
+        }
+        return std::size_t{0};
+    };
+    const NativeClientFrameCall transition_call{0xbdffbd, frame_context, copy.controller.address};
+    const NativeClientFrameCall update_call{0xbdffea, frame_context, copy.frame_owner.address};
+    const auto copied = [&](const NativeClientFrameCall& call) {
+        return ClientFieldFrame::copy_from_call(copy.image_base, call, read, &memory);
+    };
+    require(!copied({0xbdffc2, frame_context, copy.controller.address})
+            && !ClientFieldFrame::copy_from_call(copy.image_base + 0x1000, update_call, read, &memory)
+            && !copied({update_call.call_rva, std::numeric_limits<std::uint64_t>::max() - 0x25, update_call.receiver})
+            && memory.reads == 0, "unverified frame site, image base or overflowing range reached the reader");
+    require(!copied({transition_call.call_rva, frame_context, copy.frame_owner.address})
+            && !copied({update_call.call_rva, frame_context, copy.controller.address}),
+            "swapped call receivers admitted a field snapshot");
+    require(!ClientFieldFrame::copy_from_call(copy.image_base, update_call, nullptr, nullptr),
+            "missing native reader admitted a field snapshot");
+
+    memory.short_read = copy.controller.address + 0xc0;
+    require(!copied(update_call), "short controller link admitted a field snapshot");
+    memory.short_read = 0;
+    for (const auto& [address, value] : std::array{
+             std::pair{frame_context + 0x28, copy.frame_owner.address + 8},
+             std::pair{copy.wrapper.address, copy.field.address + 8},
+             std::pair{copy.field.address + 0x2ba, std::uint64_t{5}},
+             std::pair{copy.controller.address + 0x15c, std::uint64_t{0x18}}
+         }) {
+        memory.changed_address = address;
+        memory.changed_value = value;
+        memory.hits = 0;
+        require(!copied(update_call) && memory.hits == 2, "changing route, index or phase survived the reread");
+    }
+    memory.changed_address = 0;
+    memory.reads = memory.bytes = 0;
+    const auto selecting = copied(transition_call);
+    require(selecting && memory.reads == 24 && memory.bytes == 154,
+            "verified transition call did not produce a bounded sparse field snapshot");
+
     ClientFieldCollector collector;
     const NativeFieldSite select{0xaaae2f, 0x85724e, copy.field.address};
     const NativeFieldSite terminal{0x8565ed, 0xbdffc2, copy.controller.address};
     const NativeFieldSite time{0x22a9bf2, 0xb4091d, copy.field.address};
     const NativeFieldSite clear{0x98308df, 0x85711c, copy.field.address};
-    const auto selecting = ClientFieldFrame::admit(copy);
-    require(selecting.has_value(), "valid selection route refused");
     require(!selecting->select(collector, {select.write_rva, select.return_rva, copy.controller.address})
             && !selecting->select(collector, {select.write_rva, 0, select.receiver}),
             "unrelated receiver or caller selected the field");
@@ -227,8 +293,8 @@ void check_field_route()
     require(selected && selected->selection.identity.index == 4, "selection did not copy its written index");
 
     controller[0x15c] = 0x18;
-    const auto completed = ClientFieldFrame::admit(copy);
-    require(completed.has_value(), "valid completed route refused");
+    const auto completed = copied(update_call);
+    require(completed && ClientFieldFrame::admit(copy), "valid completed route refused");
     wrong = copy;
     wrong.frame_owner.address++;
     const auto other_owner = ClientFieldFrame::admit(wrong);

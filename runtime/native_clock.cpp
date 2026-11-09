@@ -20,6 +20,68 @@ constexpr std::uint32_t clear_return = 0x85711c;
 constexpr std::uint32_t frame_transition_return = 0xbdffc2;
 constexpr std::uint32_t producer_time_return = 0xb4091d;
 constexpr std::uint64_t client_field_vtable = 0x594db40;
+constexpr std::uint32_t frame_transition_call = 0xbdffbd;
+constexpr std::uint32_t frame_owner_update_call = 0xbdffea;
+
+struct FieldRouteSample {
+    ClientFieldOwnerRoute route{};
+    std::uint64_t controller_wrapper = 0, producer_controller = 0, producer_wrapper = 0, field_table = 0;
+    std::uint16_t previous_index = 0, index = 0;
+    std::uint8_t phase = 0;
+
+    bool matches(std::uint64_t image_base) const noexcept
+    {
+        return route.frame_owner != 0 && route.controller != 0 && route.producer != 0
+            && route.wrapper != 0 && route.field != 0 && controller_wrapper == route.wrapper
+            && producer_controller == route.controller && producer_wrapper == route.wrapper
+            && image_base != 0 && image_base <= std::numeric_limits<std::uint64_t>::max() - client_field_vtable
+            && field_table == image_base + client_field_vtable;
+    }
+
+    bool operator==(const FieldRouteSample&) const = default;
+};
+
+struct FieldRangeReader {
+    NativeRangeReader read;
+    void* context;
+
+    template<class T>
+    bool copy(std::uint64_t object, std::uint64_t offset, T& value) const noexcept
+    {
+        std::array<std::uint8_t, sizeof(T)> bytes{};
+        if (!read || object == 0 || object > std::numeric_limits<std::uint64_t>::max() - offset - (sizeof(T) - 1)
+            || read(context, object + offset, bytes) != bytes.size()) {
+            return false;
+        }
+        value = native_bytes::value_at<T>(bytes, 0);
+        return true;
+    }
+};
+
+std::optional<FieldRouteSample> copy_field_route(
+    std::uint64_t image_base, const NativeClientFrameCall& call, const FieldRangeReader& reader) noexcept
+{
+    FieldRouteSample sample;
+    auto& route = sample.route;
+    if (!reader.copy(call.frame_context, 0x28, route.frame_owner)
+        || (call.call_rva == frame_owner_update_call && route.frame_owner != call.receiver)
+        || !reader.copy(route.frame_owner, 0x11c0, route.controller)
+        || (call.call_rva == frame_transition_call && route.controller != call.receiver)
+        || !reader.copy(route.frame_owner, 0x11a0, route.producer)
+        || !reader.copy(route.frame_owner, 0x1260, route.wrapper)
+        || !reader.copy(route.controller, 0xc0, sample.controller_wrapper)
+        || !reader.copy(route.producer, 0x18, sample.producer_controller)
+        || !reader.copy(route.producer, 0x20, sample.producer_wrapper)
+        || !reader.copy(route.wrapper, 0, route.field)
+        || !reader.copy(route.field, 0, sample.field_table)
+        || !sample.matches(image_base)
+        || !reader.copy(route.field, 0x2b8, sample.previous_index)
+        || !reader.copy(route.field, 0x2ba, sample.index)
+        || !reader.copy(route.controller, 0x15c, sample.phase)) {
+        return std::nullopt;
+    }
+    return sample;
+}
 
 }  // namespace
 
@@ -128,28 +190,41 @@ std::optional<ClientFieldFrame> ClientFieldFrame::admit(const NativeClientFieldC
     using native_bytes::present;
     using native_bytes::value_at;
     if (!present(copy.frame_owner, 0x1268) || !present(copy.controller, 0x15d)
-        || !present(copy.time_producer, 0x28) || !present(copy.wrapper, 8) || !present(copy.field, 0x2bc)
-        || copy.image_base == 0 || copy.image_base > std::numeric_limits<std::uint64_t>::max() - client_field_vtable) {
+        || !present(copy.time_producer, 0x28) || !present(copy.wrapper, 8) || !present(copy.field, 0x2bc)) {
         return std::nullopt;
     }
     const auto owner = copy.frame_owner.bytes;
     const auto controller = copy.controller.bytes;
     const auto producer = copy.time_producer.bytes;
     const auto field = copy.field.bytes;
-    if (value_at<std::uint64_t>(owner, 0x11a0) != copy.time_producer.address
-        || value_at<std::uint64_t>(owner, 0x11c0) != copy.controller.address
-        || value_at<std::uint64_t>(owner, 0x1260) != copy.wrapper.address
-        || value_at<std::uint64_t>(controller, 0xc0) != copy.wrapper.address
-        || value_at<std::uint64_t>(producer, 0x18) != copy.controller.address
-        || value_at<std::uint64_t>(producer, 0x20) != copy.wrapper.address
-        || value_at<std::uint64_t>(copy.wrapper.bytes, 0) != copy.field.address
-        || value_at<std::uint64_t>(field, 0) != copy.image_base + client_field_vtable) {
+    const FieldRouteSample sample{
+        {copy.frame_owner.address, value_at<std::uint64_t>(owner, 0x11c0), value_at<std::uint64_t>(owner, 0x11a0),
+         value_at<std::uint64_t>(owner, 0x1260), value_at<std::uint64_t>(copy.wrapper.bytes, 0)},
+        value_at<std::uint64_t>(controller, 0xc0), value_at<std::uint64_t>(producer, 0x18),
+        value_at<std::uint64_t>(producer, 0x20), value_at<std::uint64_t>(field, 0),
+        value_at<std::uint16_t>(field, 0x2b8), value_at<std::uint16_t>(field, 0x2ba), controller[0x15c]
+    };
+    const ClientFieldOwnerRoute expected{copy.frame_owner.address, copy.controller.address, copy.time_producer.address,
+                                         copy.wrapper.address, copy.field.address};
+    if (sample.route != expected || !sample.matches(copy.image_base)) {
         return std::nullopt;
     }
-    return ClientFieldFrame({copy.frame_owner.address, copy.controller.address, copy.time_producer.address,
-                             copy.wrapper.address, copy.field.address},
-                            value_at<std::uint16_t>(field, 0x2b8), value_at<std::uint16_t>(field, 0x2ba),
-                            controller[0x15c]);
+    return ClientFieldFrame(sample.route, sample.previous_index, sample.index, sample.phase);
+}
+
+std::optional<ClientFieldFrame> ClientFieldFrame::copy_from_call(
+    std::uint64_t image_base, const NativeClientFrameCall& call, NativeRangeReader read, void* context) noexcept
+{
+    if (image_base != 0x140000000 || call.receiver == 0
+        || (call.call_rva != frame_transition_call && call.call_rva != frame_owner_update_call)) {
+        return std::nullopt;
+    }
+    const FieldRangeReader reader{read, context};
+    const auto before = copy_field_route(image_base, call, reader);
+    if (!before || copy_field_route(image_base, call, reader) != before) {
+        return std::nullopt;
+    }
+    return ClientFieldFrame(before->route, before->previous_index, before->index, before->phase);
 }
 
 std::optional<RoutedClientFieldSelection> ClientFieldFrame::select(ClientFieldCollector& collector,
