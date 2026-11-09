@@ -8,6 +8,11 @@
 #include <limits>
 #include <stdexcept>
 
+#ifdef PYWEL_TEST_WINDOWS_RELAY_REGISTRATION
+void verify_windows_relay_registrations(std::span<const pywel::FieldRelayPlacement> placements,
+                                       pywel::NativeRangeReader read, void* context);
+#endif
+
 namespace {
 
 using namespace pywel;
@@ -119,6 +124,10 @@ void verify(const char* path)
                     "position-independent replay changed an original instruction");
         }
     }
+
+#ifdef PYWEL_TEST_WINDOWS_RELAY_REGISTRATION
+    verify_windows_relay_registrations(placements, read_fixture, &fixture);
+#endif
 
     for (auto& range : fixture.ranges) {
         for (auto& byte : std::span(range.bytes).first(range.length)) {

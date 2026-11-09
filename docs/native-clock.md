@@ -430,3 +430,27 @@ finds it before releasing the allocation.
 This qualifies the generated image in the standalone process. Native
 site placement, verified patch transactions, broader extended state,
 and draining all relay execution before unregistration remain separate.
+
+## Detached Windows relay registration
+
+The Windows planner derives the replay offset from the generated template.
+It validates the complete twelve-site plan against the audited instruction
+fixture, including capacity for unwind data, before the backend can register
+any gateways.
+
+The standalone Windows backend copies and seals its own gateway pages and
+registers three unwind ranges per page. Lookup finds each range. The registry
+becomes unwind-ready once all twelve registrations succeed. A failed add
+rolls back earlier registrations in reverse order. A failed removal retains
+the remaining prefix for a later retry.
+
+Retirement first closes callback admission. The fixture keeps all registrations
+while an admitted callback is active, and again while relay-path drain is
+unproven. After both conditions clear, it removes the registrations and checks
+that Windows lookup can no longer find them.
+
+The composed images are data in this test. The earlier synthetic gateways
+cover execution of both replay shapes. The test backend does not redirect
+sites or execute the audited game instructions. An in-game adapter still
+needs a stable callback binding, a verified redirect transaction and proof
+that old relay paths have drained.
