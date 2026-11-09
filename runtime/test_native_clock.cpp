@@ -221,13 +221,15 @@ void check_field_route()
     constexpr std::uint64_t registry_entry = 0x170000;
     std::array<std::uint8_t, 0x1e0> stack_bytes{};
     std::array<std::uint8_t, 0x6b> entry_bytes{};
+    constexpr std::uint64_t select_stack = 0x180000;
+    std::array<std::uint8_t, 0xbd0> transition_bytes{};
     struct Memory {
-        std::array<CopiedNativeBytes, 8> ranges;
+        std::array<CopiedNativeBytes, 9> ranges;
         std::uint64_t short_read = 0, changed_address = 0, changed_value = 0;
         std::size_t hits = 0, reads = 0, bytes = 0;
     } memory{{CopiedNativeBytes{frame_context, native_frame}, copy.frame_owner, copy.controller,
               copy.time_producer, copy.wrapper, copy.field, CopiedNativeBytes{getter_stack, stack_bytes},
-              CopiedNativeBytes{registry_entry, entry_bytes}}};
+              CopiedNativeBytes{registry_entry, entry_bytes}, CopiedNativeBytes{select_stack, transition_bytes}}};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
         auto& mem = *static_cast<Memory*>(context);
         ++mem.reads;
@@ -399,6 +401,103 @@ void check_field_route()
     require(!completed->complete(collector, {0x859754, 0x965263e, copy.controller.address}, *next, 1)
             && !collector.is_current(next->selection.identity),
             "alternate completion failed to retire the routed selection");
+
+    constexpr auto transition_caller_stack = select_stack + 0xbd0;
+    const auto bind = [&](const NativeFieldStoreRegisters& registers) {
+        return TransitionStoreObservation::capture(copy.image_base, transition_call, transition_caller_stack,
+                                                    registers, read, &memory);
+    };
+    const auto finish = [&](const TransitionStoreObservation& event, const NativeFieldStoreRegisters& registers,
+                            std::uint32_t bytes) {
+        return event.finish(registers.write_rva + bytes, registers.stack, read, &memory);
+    };
+    put(transition_bytes, 0x900, copy.controller.address);
+    put(transition_bytes, 0x908, copy.image_base + select.return_rva);
+    put(transition_bytes, 0x920, std::uint16_t{4});
+    put(transition_bytes, 0x9b0, copy.controller.address);
+    put(transition_bytes, 0x9d8, copy.image_base + 0x8560fe);
+    put(transition_bytes, 0xba0, transition_call.frame_context);
+    put(transition_bytes, 0xbc8, copy.image_base + terminal.return_rva);
+    controller[0x15c] = 9;
+    NativeFieldStoreRegisters select_regs{select.write_rva, select_stack, 0, select_stack + 0x100, 4,
+                                          0, copy.field.address};
+    const auto select_event = bind(select_regs);
+    require(select_event && select_event->site().receiver == copy.field.address
+            && select_event->site().return_rva == select.return_rva && !finish(*select_event, select_regs, 8),
+            "selection was not bound to its store or accepted before the index was written");
+    for (const auto offset : {0x900u, 0x908u, 0x920u, 0x9b0u, 0x9d8u, 0xba0u, 0xbc8u}) {
+        transition_bytes[offset] ^= 1;
+        require(!bind(select_regs), "selection accepted a changed native parent or register witness");
+        transition_bytes[offset] ^= 1;
+    }
+    auto invalid_regs = select_regs;
+    invalid_regs.r14++;
+    require(!bind(invalid_regs), "wrong R14 admitted a selection store");
+    invalid_regs = select_regs;
+    invalid_regs.rbp++;
+    require(!bind(invalid_regs), "wrong RBP admitted a selection store");
+    invalid_regs = select_regs;
+    invalid_regs.stack++;
+    require(!bind(invalid_regs), "selection admitted a mismatched outer stack");
+    put(field, 0x2ba, std::uint16_t{4});
+    const auto after_select = finish(*select_event, select_regs, 8);
+    require(after_select && !finish(*select_event, select_regs, 9)
+            && !select_event->finish(select.write_rva + 8, select_stack + 8, read, &memory),
+            "selection accepted an unrelated continuation or refused its exact result");
+    controller[0x15c]++;
+    require(!finish(*select_event, select_regs, 8), "selection ignored a concurrent phase change");
+    const auto observed_selection = after_select->select(collector, select_event->site());
+    require(observed_selection && observed_selection->selection.identity.index == 4,
+            "captured selection did not feed the existing collector");
+
+    const NativeFieldStoreRegisters completion_regs{terminal.write_rva, transition_caller_stack - 0x1f0,
+                                                     0, 0, 0, copy.controller.address, 0};
+    require(!bind(completion_regs), "ordinary store accepted an earlier phase");
+    controller[0x15c] = 0x17;
+    const auto completion_event = bind(completion_regs);
+    require(completion_event && !finish(*completion_event, completion_regs, 8),
+            "ordinary observation admitted a terminal phase before its store");
+    controller[0x15c] = 0x18;
+    const auto before_completion = completion_event->before().phase(*observed_selection);
+    const auto after_completion = finish(*completion_event, completion_regs, 8);
+    require(before_completion && before_completion->phase == 0x17 && after_completion
+            && after_completion->complete(collector, completion_event->site(), *observed_selection,
+                                          before_completion->phase)
+            && collector.is_current(observed_selection->selection.identity),
+            "observed ordinary edge did not complete its active selection");
+    put(field, 0x2b8, std::uint16_t{3});
+    require(!finish(*completion_event, completion_regs, 8), "terminal store ignored a changed field index history");
+
+    constexpr auto clear_offset = 0xbd0 - 0x320;
+    const NativeFieldStoreRegisters clear_regs{clear.write_rva, select_stack + clear_offset, 4,
+                                                copy.field.address, 0, 0, 0};
+    put(transition_bytes, clear_offset + 0x70, copy.controller.address);
+    put(transition_bytes, clear_offset + 0x88, copy.image_base + clear.return_rva);
+    put(transition_bytes, clear_offset + 0xf8, copy.controller.address);
+    put(transition_bytes, clear_offset + 0x128, copy.image_base + 0x85606e);
+    require(!bind(clear_regs), "clear admitted an inconsistent saved previous index");
+    put(field, 0x2b8, std::uint16_t{4});
+    invalid_regs = clear_regs;
+    invalid_regs.rax++;
+    require(!bind(invalid_regs), "clear admitted an inconsistent AX copy");
+    const auto clear_event = bind(clear_regs);
+    require(clear_event && !finish(*clear_event, clear_regs, 9), "clear completed before the native index write");
+    put(field, 0x2ba, std::uint16_t{0xffff});
+    const auto after_clear = finish(*clear_event, clear_regs, 9);
+    require(after_clear.has_value(), "clear did not recognize the unselected result");
+    after_clear->clear(collector, clear_event->site(), *observed_selection);
+    require(!collector.is_current(observed_selection->selection.identity), "captured clear left the field active");
+
+    const NativeFieldStoreRegisters alternate{native_field_alternate_store, select_stack, 0, 0,
+                                               copy.controller.address, 0, 0};
+    require(!bind(alternate), "alternate store entered the ordinary transition adapter");
+    put(transition_bytes, 0x58, copy.image_base + 0x965263e);
+    const auto alternate_site = copy_alternate_field_store(copy.image_base, alternate, read, &memory);
+    require(alternate_site && alternate_site->receiver == copy.controller.address
+            && alternate_site->return_rva == 0x965263e, "known alternate finalization caller was not identified");
+    transition_bytes[0x58] ^= 1;
+    require(!copy_alternate_field_store(copy.image_base, alternate, read, &memory),
+            "unqualified alternate caller produced a scoped event");
 }
 
 }  // namespace

@@ -18,6 +18,8 @@ constexpr std::uint32_t producer_time_return = 0xb4091d;
 constexpr std::uint32_t owner_producer_return = 0xa2f4ad;
 constexpr std::uint64_t client_field_vtable = 0x594db40;
 constexpr std::uint32_t frame_transition_call = 0xbdffbd;
+constexpr std::uint32_t alternate_return = 0x965263e;
+constexpr std::uint64_t pinned_image_base = 0x140000000;
 
 struct FieldRouteSample {
     ClientFieldOwnerRoute route{};
@@ -211,7 +213,7 @@ std::optional<ClientFieldFrame> ClientFieldFrame::admit(const NativeClientFieldC
 std::optional<ClientFieldFrame> ClientFieldFrame::copy_from_call(
     std::uint64_t image_base, const NativeClientFrameCall& call, NativeRangeReader read, void* context) noexcept
 {
-    if (image_base != 0x140000000 || call.receiver == 0
+    if (image_base != pinned_image_base || call.receiver == 0
         || (call.call_rva != frame_transition_call && call.call_rva != native_field_owner_update_call)) {
         return std::nullopt;
     }
@@ -267,7 +269,7 @@ std::optional<CopiedSeasonClock> ClientFieldFrame::copy_registered_clock(
     NativeRangeReader read, void* context) const noexcept
 {
     const NativeFieldSite site{store.write_rva, producer_time_return, store.field};
-    if (image_base != 0x140000000 || selected.selection.identity.generation == 0 || store.producer_frame <= 0xe0
+    if (image_base != pinned_image_base || selected.selection.identity.generation == 0 || store.producer_frame <= 0xe0
         || store.stack != store.producer_frame - 0xe0 || store.destination != store.producer_frame - 0x40
         || !time(site, route_.producer, selected, store.record) || !decode_native_field_time(store.record)) {
         return std::nullopt;
@@ -301,6 +303,124 @@ std::optional<CopiedClientFieldTime> ClientFieldFrame::time(
         return std::nullopt;
     }
     return CopiedClientFieldTime{selected.selection, site.write_rva, record};
+}
+
+TransitionStoreObservation::TransitionStoreObservation(
+    std::uint64_t image_base, NativeClientFrameCall transition, NativeFieldSite site, std::uint64_t stack,
+    std::uint32_t next_rva, ClientFieldFrame before, ClientFieldFrame expected) noexcept
+    : image_base_(image_base), transition_(transition), site_(site), stack_(stack), next_rva_(next_rva),
+      before_(before), expected_(expected)
+{
+}
+
+std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
+    std::uint64_t image_base, const NativeClientFrameCall& transition, std::uint64_t transition_caller_stack,
+    const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept
+{
+    if (image_base != pinned_image_base || transition.call_rva != frame_transition_call
+        || store.stack == 0 || transition_caller_stack <= store.stack) {
+        return std::nullopt;
+    }
+
+    const FieldRangeReader reader{read, context};
+    const auto has_return = [&](std::uint64_t offset, std::uint32_t rva) {
+        std::uint64_t address = 0;
+        return reader.copy(store.stack, offset, address) && address == image_base + rva;
+    };
+    const auto saved_controller = [&](std::uint64_t offset) {
+        std::uint64_t controller = 0;
+        return reader.copy(store.stack, offset, controller) && controller == transition.receiver;
+    };
+    const auto caller_depth = transition_caller_stack - store.stack;
+    std::uint64_t transition_offset = 0;
+    NativeFieldSite site{store.write_rva, frame_transition_return, store.r13};
+    std::uint32_t write_bytes = 8;
+    std::uint16_t selected_index = 0;
+    switch (store.write_rva) {
+    case native_field_selection_store:
+        transition_offset = 0x9e0;
+        site = {store.write_rva, selection_return, store.r14};
+        if (caller_depth != 0xbd0 || store.rbp != store.stack + 0x100
+            || !has_return(0x908, selection_return) || !has_return(0x9d8, 0x8560fe)
+            || !saved_controller(0x900) || !saved_controller(0x9b0)
+            || !reader.copy(store.rbp, 0x820, selected_index)
+            || selected_index == unselected_index || selected_index != static_cast<std::uint16_t>(store.rdi)) {
+            return std::nullopt;
+        }
+        break;
+    case native_field_clear_store:
+        transition_offset = 0x130;
+        site = {store.write_rva, clear_return, store.rbp};
+        write_bytes = 9;
+        if (caller_depth != 0x320 || !has_return(0x88, clear_return) || !has_return(0x128, 0x85606e)
+            || !saved_controller(0x70) || !saved_controller(0xf8)) {
+            return std::nullopt;
+        }
+        break;
+    case native_field_completion_store:
+        if (caller_depth != 0x1f0 || store.r13 != transition.receiver) {
+            return std::nullopt;
+        }
+        break;
+    default:
+        return std::nullopt;
+    }
+
+    std::uint64_t frame_context = 0;
+    if (!has_return(transition_offset + 0x1e8, frame_transition_return)
+        || !reader.copy(store.stack, transition_offset + 0x1c0, frame_context)
+        || frame_context != transition.frame_context) {
+        return std::nullopt;
+    }
+    const auto before = ClientFieldFrame::copy_from_call(image_base, transition, read, context);
+    if (!before) {
+        return std::nullopt;
+    }
+    auto expected = *before;
+    if (site.write_rva == native_field_completion_store) {
+        if (before->phase_ != 0x17) {
+            return std::nullopt;
+        }
+        expected.phase_ = terminal_phase;
+    } else {
+        if (site.receiver != before->route_.field) {
+            return std::nullopt;
+        }
+        if (site.write_rva == native_field_clear_store) {
+            // The preceding instruction has already saved the current index.
+            if (before->previous_index_ != before->index_
+                || before->index_ != static_cast<std::uint16_t>(store.rax)) {
+                return std::nullopt;
+            }
+            expected.index_ = unselected_index;
+        } else {
+            expected.index_ = selected_index;
+        }
+    }
+    return TransitionStoreObservation{image_base, transition, site, store.stack, site.write_rva + write_bytes,
+                                      *before, expected};
+}
+
+std::optional<ClientFieldFrame> TransitionStoreObservation::finish(
+    std::uint32_t next_rva, std::uint64_t stack, NativeRangeReader read, void* context) const noexcept
+{
+    if (next_rva != next_rva_ || stack != stack_) {
+        return std::nullopt;
+    }
+    const auto after = ClientFieldFrame::copy_from_call(image_base_, transition_, read, context);
+    return after && *after == expected_ ? after : std::nullopt;
+}
+
+std::optional<NativeFieldSite> copy_alternate_field_store(
+    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept
+{
+    const FieldRangeReader reader{read, context};
+    std::uint64_t address = 0;
+    if (image_base != pinned_image_base || store.write_rva != native_field_alternate_store || store.rdi == 0
+        || !reader.copy(store.stack, 0x58, address) || address != image_base + alternate_return) {
+        return std::nullopt;
+    }
+    return NativeFieldSite{store.write_rva, alternate_return, store.rdi};
 }
 
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept

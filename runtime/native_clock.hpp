@@ -134,6 +134,11 @@ struct RoutedClientFieldSelection {
     bool operator==(const RoutedClientFieldSelection&) const = default;
 };
 
+struct NativeFieldStoreRegisters {
+    std::uint32_t write_rva;
+    std::uint64_t stack, rax, rbp, rdi, r13, r14;
+};
+
 struct NativeRegisteredClockStore {
     std::uint32_t write_rva;
     // RSP, RBP, RAX, RBX, RDI and YMM0 before the registered store.
@@ -174,6 +179,9 @@ public:
         std::span<const std::uint8_t> record) const noexcept;
 
 private:
+    friend class TransitionStoreObservation;
+    bool operator==(const ClientFieldFrame&) const = default;
+
     ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,
                      std::uint16_t index, std::uint8_t phase) noexcept;
 
@@ -182,6 +190,38 @@ private:
     std::uint16_t index_;
     std::uint8_t phase_;
 };
+
+// A pre-store observation bound to the current transition call. A second
+// sample at the next instruction must confirm the exact store result.
+class TransitionStoreObservation {
+public:
+    static std::optional<TransitionStoreObservation> capture(
+        std::uint64_t image_base, const NativeClientFrameCall& transition, std::uint64_t transition_caller_stack,
+        const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept;
+
+    const NativeFieldSite& site() const noexcept { return site_; }
+    const ClientFieldFrame& before() const noexcept { return before_; }
+    std::optional<ClientFieldFrame> finish(
+        std::uint32_t next_rva, std::uint64_t stack, NativeRangeReader read, void* context) const noexcept;
+
+private:
+    TransitionStoreObservation(std::uint64_t image_base, NativeClientFrameCall transition, NativeFieldSite site,
+                               std::uint64_t stack, std::uint32_t next_rva, ClientFieldFrame before,
+                               ClientFieldFrame expected) noexcept;
+
+    std::uint64_t image_base_;
+    NativeClientFrameCall transition_;
+    NativeFieldSite site_;
+    std::uint64_t stack_;
+    std::uint32_t next_rva_;
+    ClientFieldFrame before_;
+    ClientFieldFrame expected_;
+};
+
+// The known alternate path can only invalidate. A provider reports a gap
+// for a relevant alternate store it cannot scope to the ordered stream.
+std::optional<NativeFieldSite> copy_alternate_field_store(
+    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept;
 
 // Takes a copied 2.04.08 world clock value whose owner has been qualified.
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept;

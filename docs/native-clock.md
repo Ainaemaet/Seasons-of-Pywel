@@ -214,3 +214,34 @@ relevant event is lost or occurs outside the bound stream, the provider
 must report a gap on the frame thread before admitting further work.
 The offline replay supplies these observations. The ASI has no live
 subscription or publication path for this stream.
+
+## Native transition store copies
+
+The capture adapter takes the current frame's transition call at
+0xbdffbd, including the pre-call RSP. The transition prologue saves
+the frame context R13 and moves the controller into R13. At the
+ordinary store, RSP is the outer pre-call RSP minus 0x1f0, the
+return is at RSP +0x1e8 and the saved context is at RSP +0x1c0.
+
+Selection and clear have two additional frames. Their store RSPs
+are the outer pre-call RSP minus 0xbd0 and 0x320 respectively.
+Selection keeps the field in R14 and the new index in DI, loaded
+from RBP +0x820. Clear keeps the field in RBP and the old index in
+AX. Before clearing +0x2ba it writes that old index to +0x2b8.
+Both paths verify all three returns, the saved controller in each
+nested frame and the saved frame context. The clear entry jumps
+to 0x98307c0 without creating another frame.
+
+The pre-store sample records the route and the expected single
+change. A sample at the next instruction must match that result
+with the same RSP. For ordinary completion the phase must move
+from 0x17 to 0x18. Changes to unrelated route, phase or index
+fields refuse the observation. A provider can submit the accepted
+before and after copies to the ordered stream.
+
+Alternate finalization at 0x859754 uses RDI for its controller.
+The known caller returns to 0x965263e, read at RSP +0x58. This
+path can invalidate work only. It does not have the verified
+ordinary frame parent. The code does not infer its running thread.
+A provider must report potentially relevant unscoped writes as a
+gap on the frame thread before admitting more work.
