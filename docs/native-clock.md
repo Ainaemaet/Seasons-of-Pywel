@@ -340,3 +340,27 @@ The producer only copies state it is given. The relay still needs
 proof of branch reach, original-instruction replay, machine-state
 restoration, stack and unwind behavior, and callback lifetime in a
 synthetic host. No native relay has been installed.
+
+## Offline relay byte plan
+
+The planner takes the twelve gateway placements in the audited order.
+It verifies the fixed base and all 85 source bytes, rejects overlapping
+gateway allocations or allocations that intersect the native image,
+and checks reach and capacity for each branch and replay. The result
+contains the original bytes, site redirection, and replay tail. It
+never installs them.
+
+The two native call sites remain calls to the relay. After its callback
+the relay tail jumps to the original callee, leaving the native return
+where the original call placed it. The plan records the eight-byte
+adjustment from relay-entry RSP to the original pre-call RSP. Ordinary
+sites replay their whole original spans and jump to the first untouched
+instruction. The owner-return comparison relocates its operand to the
+same native byte.
+
+The CPU fixture decodes the emitted relative instructions and checks
+their destinations, stack adjustment, original bytes and padding. It
+mutates each source byte independently and covers short reads, overlap,
+arithmetic overflow and reach failures. It does not execute a gateway.
+The state-saving body, unwind metadata and callback teardown still
+require a synthetic execution fixture before native attachment.

@@ -1,0 +1,159 @@
+#include "field_relay.hpp"
+#include "native_clock.hpp"
+
+#include <algorithm>
+#include <limits>
+
+namespace pywel {
+namespace {
+
+constexpr std::uint64_t image_base_pinned = 0x140000000;
+constexpr std::uint64_t image_end_pinned = image_base_pinned + 0x13cc4000;
+constexpr std::size_t branch_size = 5;
+
+enum class ReplayKind { plain, call, rip_data };
+
+struct Site {
+    std::uint32_t rva;
+    std::uint8_t size;
+    std::array<std::uint8_t, 9> bytes;
+    ReplayKind kind = ReplayKind::plain;
+    std::uint32_t target_rva = 0;
+};
+
+constexpr std::array<Site, field_relay_count> sites{{
+    {native_field_transition_call, 5, {0xe8, 0x8e, 0x5c, 0xc7, 0xff}, ReplayKind::call, 0x855c50},
+    {native_field_transition_return, 9, {0x49, 0x8b, 0x45, 0x68, 0xc5, 0xfa, 0x10, 0x50, 0x74}},
+    {native_field_owner_update_call, 5, {0xe8, 0x71, 0xf4, 0xe4, 0xff}, ReplayKind::call, 0xa2f460},
+    {native_field_owner_update_return, 7, {0x80, 0x3d, 0x32, 0x14, 0x53, 0x06, 0x00},
+        ReplayKind::rip_data, 0x7111428},
+    {native_field_selection_store, 8, {0x66, 0x41, 0x89, 0xbe, 0xba, 0x02, 0x00, 0x00}},
+    {native_field_selection_next, 8, {0x41, 0x83, 0xbd, 0xa4, 0x00, 0x00, 0x00, 0x00}},
+    {native_field_clear_store, 9, {0x66, 0xc7, 0x85, 0xba, 0x02, 0x00, 0x00, 0xff, 0xff}},
+    {native_field_clear_next, 7, {0x4c, 0x89, 0xb5, 0xc0, 0x02, 0x00, 0x00}},
+    {native_field_completion_store, 8, {0x41, 0xc6, 0x85, 0x5c, 0x01, 0x00, 0x00, 0x18}},
+    {native_field_completion_next, 5, {0x41, 0x83, 0x7d, 0x78, 0x00}},
+    {native_field_alternate_store, 7, {0xc6, 0x87, 0x5c, 0x01, 0x00, 0x00, 0x18}},
+    {native_field_clock_store, 7, {0xc5, 0xfc, 0x11, 0x07, 0x48, 0x8b, 0xc7}},
+}};
+
+constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
+                        std::uint64_t other_begin, std::uint64_t other_end) noexcept
+{
+    return begin < other_end && other_begin < end;
+}
+
+static_assert([] {
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto& site = sites[i];
+        if (site.size < branch_size || site.size > site.bytes.size()
+            || image_base_pinned + site.rva + site.size > image_end_pinned) {
+            return false;
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            if (overlaps(site.rva, site.rva + site.size, sites[j].rva, sites[j].rva + sites[j].size)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}());
+
+bool put_relative(std::span<std::uint8_t, 4> bytes, std::uint64_t next, std::uint64_t target) noexcept
+{
+    constexpr std::uint64_t max_forward = 0x7fffffff;
+    constexpr std::uint64_t max_backward = 0x80000000;
+    const bool forward = target >= next;
+    const auto distance = forward ? target - next : next - target;
+    if (distance > (forward ? max_forward : max_backward)) {
+        return false;
+    }
+    const auto bits = static_cast<std::uint32_t>(distance);
+    const auto displacement = forward ? bits : std::uint32_t{0} - bits;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::uint8_t>(displacement >> (i * 8));
+    }
+    return true;
+}
+
+bool encode_branch(std::span<std::uint8_t, branch_size> bytes, std::uint8_t opcode,
+                   std::uint64_t address, std::uint64_t target) noexcept
+{
+    bytes[0] = opcode;
+    return put_relative(bytes.subspan<1, 4>(), address + branch_size, target);
+}
+
+bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldRelayCode& code) noexcept
+{
+    const bool call = site.kind == ReplayKind::call;
+    const auto replay_prefix = call ? std::size_t{0} : site.size;
+    const auto resume_size = replay_prefix + branch_size;
+    if (placement.site_rva != site.rva || placement.replay_offset == 0
+        || placement.replay_offset > placement.capacity
+        || resume_size > placement.capacity - placement.replay_offset) {
+        return false;
+    }
+    code.site = image_base_pinned + site.rva;
+    code.replay = placement.gateway + placement.replay_offset;
+    code.site_size = site.size;
+    code.replay_size = static_cast<std::uint8_t>(resume_size);
+    code.context_stack_bias = call ? 8 : 0;
+    std::fill_n(code.redirect.begin(), site.size, std::uint8_t{0x90});
+    if (!encode_branch(std::span(code.redirect).first<branch_size>(), call ? 0xe8 : 0xe9,
+                       code.site, placement.gateway)) {
+        return false;
+    }
+
+    std::copy_n(site.bytes.begin(), replay_prefix, code.resume.begin());
+    auto resume = std::span(code.resume);
+    if (site.kind == ReplayKind::rip_data
+        && !put_relative(resume.subspan<2, 4>(), code.replay + site.size, image_base_pinned + site.target_rva)) {
+        return false;
+    }
+    const auto target = call ? image_base_pinned + site.target_rva : code.site + site.size;
+    return encode_branch(resume.subspan(replay_prefix).first<branch_size>(), 0xe9,
+                         code.replay + replay_prefix, target);
+}
+
+}  // namespace
+
+std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (image_base != image_base_pinned || placements.size() != sites.size() || !read) {
+        return std::nullopt;
+    }
+
+    std::array<FieldRelayCode, field_relay_count> plan{};
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto& place = placements[i];
+        if (place.gateway == 0 || place.gateway > std::numeric_limits<std::uint64_t>::max() - place.capacity) {
+            return std::nullopt;
+        }
+        const auto end = place.gateway + place.capacity;
+        if (overlaps(place.gateway, end, image_base_pinned, image_end_pinned)) {
+            return std::nullopt;
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& other = placements[j];
+            if (overlaps(place.gateway, end, other.gateway, other.gateway + other.capacity)) {
+                return std::nullopt;
+            }
+        }
+        if (!encode_relay(sites[i], place, plan[i])) {
+            return std::nullopt;
+        }
+    }
+
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        auto original = std::span(plan[i].original).first(sites[i].size);
+        if (read(context, plan[i].site, original) != original.size()
+            || !std::ranges::equal(original, std::span(sites[i].bytes).first(sites[i].size))) {
+            return std::nullopt;
+        }
+    }
+    return plan;
+}
+
+}  // namespace pywel

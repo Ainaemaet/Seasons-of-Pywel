@@ -1,0 +1,39 @@
+#pragma once
+
+#include "native_bytes.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace pywel {
+
+inline constexpr std::size_t field_relay_count = 12;
+
+struct FieldRelayPlacement {
+    std::uint32_t site_rva;
+    std::uint64_t gateway;
+    std::uint32_t capacity;
+    std::uint32_t replay_offset;
+};
+
+struct FieldRelayCode {
+    std::uint64_t site = 0;
+    std::uint64_t replay = 0;
+    std::uint8_t site_size = 0;
+    std::uint8_t replay_size = 0;
+    // Add to the gateway-entry RSP when copying the original call context.
+    std::uint8_t context_stack_bias = 0;
+    std::array<std::uint8_t, 9> original{};
+    std::array<std::uint8_t, 9> redirect{};
+    std::array<std::uint8_t, 14> resume{};
+};
+
+// Plans bytes only. Placements use the audited site order. No image or
+// executable memory is changed, and the caller supplies the gateway body.
+std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+}  // namespace pywel
