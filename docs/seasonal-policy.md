@@ -319,8 +319,9 @@ The matcher checks the active predicate, returned body and shape, and
 the exact dispatch entry from one owned invocation. Indirect tokens
 require the body accessor's separate resolution at 0x3ccfe92 to match
 the full packed handle, including its generation. A recycled index can
-otherwise select the same body address. The caller uses the signed output to select a fallback, then
-stores a scalar in its per-token property array. The same dispatch and
+otherwise select the same body address. The caller uses the signed
+output to select a fallback, then stores a scalar in its per-token
+property array. The same dispatch and
 fallback fill the source record for a converter that writes the typed
 hknpShapeMassProperties property. This is a shape-property consumer.
 Player contact and swimming require separate evidence.
@@ -334,3 +335,20 @@ compares its scalar output against two thresholds. This route gives a
 separate swimability anchor. The records' relationship to Cold and
 Summer tokens, player movement and native lifetime synchronization
 still need qualification.
+
+### Navigation tile selection
+
+The position query at 0x20b3a80 visits copied candidate records with
+a 0xb0-byte stride. The selected receiver at 0x20b3c17 reads a
+NavigationVoxelLevel under its own guard. The level's +0x198 table
+holds tile pointers. The lookup returns at 0x217c9dc and checks the
+tile's stored coordinates before sampling it at 0x217ca32. The tile
+also links back to the level at +0xa0.
+
+The independent matcher requires the exact table slot observed in
+that invocation, the matching tile coordinates and level ownership,
+and the same tile at the sample call. The query path merges compact
+voxel samples and later derives a scalar from their heights. This
+evidence qualifies the source of one navigation sample. Seasonal
+attachment ownership and the player's physical water and footing
+results still require their own evidence.

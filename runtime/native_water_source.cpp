@@ -26,6 +26,9 @@ constexpr std::uint32_t shape_body_return = 0x3cbcd8d;
 constexpr std::uint32_t shape_dispatch_call = 0x3cbcdb1;
 constexpr std::uint32_t body_resolver_return = 0x3ccfe92;
 constexpr std::uint64_t shape_dispatch_table_slot = 0x704f550;
+constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
+constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
+constexpr std::uint64_t navigation_level_vtable = 0x5cbdf98;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
 constexpr std::uint64_t world_vtable = 0x60df460;
@@ -395,6 +398,43 @@ std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_disp
     }
     return ObservedWaterShapeMassDispatch{token, handle, copy.returned_body, copy.shape.address,
                                       shape_type, copy.dispatch_target};
+}
+
+std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
+    const NativeNavigationTileReadCopy& copy) noexcept
+{
+    if (copy.lookup_return_rva != navigation_tile_return || copy.sample_call_rva != navigation_tile_sample_call
+        || copy.image_base == 0 || copy.image_base > max_address - navigation_level_vtable
+        || copy.level_generation == 0 || !present(copy.level, 0x1a4)
+        || copy.level.address > max_address - 0x1a3 || copy.lookup_receiver != copy.level.address
+        || value_at<std::uint64_t>(copy.level.bytes, 0) != copy.image_base + navigation_level_vtable
+        || copy.level.bytes[0x15] != 0 || !present(copy.tile, 0xa8)
+        || copy.tile.address > max_address - 0xa7 || copy.lookup_result != copy.tile.address
+        || copy.sample_receiver != copy.tile.address
+        || value_at<std::uint64_t>(copy.tile.bytes, 0xa0) != copy.level.address) {
+        return std::nullopt;
+    }
+
+    const auto count = value_at<std::uint32_t>(copy.level.bytes, 0x1a0);
+    const auto table = value_at<std::uint64_t>(copy.level.bytes, 0x198);
+    const auto slot_offset = static_cast<std::uint64_t>(copy.lookup_index) * sizeof(std::uint64_t);
+    if (copy.lookup_index >= count || table == 0 || table > max_address - slot_offset - 7
+        || !present(copy.tile_slot, 8) || copy.tile_slot.address != table + slot_offset
+        || value_at<std::uint64_t>(copy.tile_slot.bytes, 0) != copy.tile.address) {
+        return std::nullopt;
+    }
+
+    for (std::size_t axis = 0; axis < copy.coordinates.size(); ++axis) {
+        const auto offset = axis * sizeof(std::int32_t);
+        const auto coordinate = copy.coordinates[axis];
+        if (coordinate < value_at<std::int32_t>(copy.level.bytes, 0x170 + offset)
+            || coordinate > value_at<std::int32_t>(copy.level.bytes, 0x17c + offset)
+            || coordinate != value_at<std::int32_t>(copy.tile.bytes, 0x90 + offset)) {
+            return std::nullopt;
+        }
+    }
+    return ObservedNavigationTileRead{copy.level.address, copy.level_generation, copy.tile.address,
+                                      copy.coordinates};
 }
 
 std::optional<ObservedWaterRetirementRequest> match_native_water_retirement_request(

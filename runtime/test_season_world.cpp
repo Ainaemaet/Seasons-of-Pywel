@@ -46,6 +46,60 @@ void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, const T& value)
     std::memcpy(bytes.data() + offset, &value, sizeof(T));
 }
 
+void verify_native_navigation_tile()
+{
+    constexpr std::uint64_t image_base = 0x140000000;
+    constexpr std::uint64_t level_address = 0x410000;
+    constexpr std::uint64_t table_address = 0x420000;
+    constexpr std::uint64_t tile_address = 0x430000;
+    constexpr std::array<std::int32_t, 3> coordinates{-1, 4, 8};
+    std::array<std::uint8_t, 0x1a4> level{};
+    std::array<std::uint8_t, 8> slot{};
+    std::array<std::uint8_t, 0xa8> tile{};
+    put(level, 0, image_base + 0x5cbdf98);
+    put(level, 0x170, std::array<std::int32_t, 3>{-1, 3, 7});
+    put(level, 0x17c, std::array<std::int32_t, 3>{0, 4, 9});
+    put(level, 0x18c, std::int32_t{2});
+    put(level, 0x190, std::int32_t{3});
+    put(level, 0x198, table_address);
+    put(level, 0x1a0, std::uint32_t{12});
+    put(slot, 0, tile_address);
+    put(tile, 0x90, coordinates);
+    put(tile, 0xa0, level_address);
+    const NativeNavigationTileReadCopy copy{
+        image_base, 23, 0x217c9dc, 0x217ca32, 4, level_address, tile_address, tile_address, coordinates,
+        {level_address, level}, {table_address + 32, slot}, {tile_address, tile}
+    };
+    const auto observed = match_native_navigation_tile_read(copy);
+    require(observed && observed->level == level_address && observed->level_generation == 23
+            && observed->tile == tile_address && observed->coordinates == coordinates,
+            "exact navigation tile dispatch refused");
+    auto wrong = copy;
+    wrong.sample_call_rva++;
+    require(!match_native_navigation_tile_read(wrong), "unrelated navigation sample site admitted");
+    wrong = copy;
+    wrong.lookup_index = 12;
+    wrong.tile_slot.address = table_address + 96;
+    require(!match_native_navigation_tile_read(wrong), "navigation slot beyond live table admitted");
+    wrong = copy;
+    wrong.tile_slot.address += 8;
+    require(!match_native_navigation_tile_read(wrong), "unrelated navigation slot admitted");
+    wrong = copy;
+    wrong.sample_receiver += 8;
+    require(!match_native_navigation_tile_read(wrong), "unrelated navigation sample receiver admitted");
+    wrong = copy;
+    wrong.coordinates[0] = -2;
+    put(tile, 0x90, wrong.coordinates);
+    require(!match_native_navigation_tile_read(wrong), "out-of-bounds navigation tile admitted");
+    require(!match_native_navigation_tile_read(copy), "reused navigation slot coordinates admitted");
+    put(tile, 0x90, coordinates);
+    put(tile, 0xa0, level_address + 8);
+    require(!match_native_navigation_tile_read(copy), "navigation tile owned by a different level admitted");
+    put(tile, 0xa0, level_address);
+    level[0x15] = 1;
+    require(!match_native_navigation_tile_read(copy), "retired navigation level admitted");
+}
+
 struct WaterSourceFixture {
     std::array<std::uint8_t, 0x21c> scene{};
     std::array<std::uint8_t, 16> list{};
@@ -1450,6 +1504,7 @@ try {
     const auto grid = pywel::decode_climate_grid(baseline);
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
+    verify_native_navigation_tile();
     verify_seasonal_climate(baseline);
     verify_shared_field_plan(baseline, profiles);
     std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication and source checks "

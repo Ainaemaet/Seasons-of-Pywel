@@ -173,6 +173,34 @@ std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_disp
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeNavigationTileReadCopy {
+    std::uint64_t image_base;
+    std::uint64_t level_generation;
+    std::uint32_t lookup_return_rva;
+    std::uint32_t sample_call_rva;
+    // R11 from the native table lookup, captured in this invocation.
+    std::uint32_t lookup_index;
+    std::uint64_t lookup_receiver;
+    std::uint64_t lookup_result;
+    std::uint64_t sample_receiver;
+    std::array<std::int32_t, 3> coordinates;
+    CopiedNativeBytes level;
+    CopiedNativeBytes tile_slot;
+    CopiedNativeBytes tile;
+};
+
+struct ObservedNavigationTileRead {
+    std::uint64_t level;
+    std::uint64_t level_generation;
+    std::uint64_t tile;
+    std::array<std::int32_t, 3> coordinates;
+};
+
+// The caller supplies a single protected lookup and its immediately following
+// sample dispatch. The tile identity only qualifies the navigation read.
+std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
+    const NativeNavigationTileReadCopy& copy) noexcept;
+
 struct NativeWaterRetirementRequestCopy {
     std::uint32_t cleanup_call_rva;
     std::uint64_t attachment_generation;
