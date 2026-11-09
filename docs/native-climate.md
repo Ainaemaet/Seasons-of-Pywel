@@ -236,8 +236,27 @@ texel, including inter-row padding. Replay checks that the copied span
 lies inside the reservation and compares each row to the archive fixture.
 The paired return at `0x3b7f722` must be observed on the same worker
 and native stack before any later candidate submission event is accepted.
-This is a void COM call. Native Close, Execute, Signal and fence evidence
-are still supplied by the offline replay fixture.
+This is a void COM call.
+
+### Observed direct submission
+
+The bounded submission adapter accepts Close at 0x3b76d25 only from the
+ordinary upload's dispatch. The two caller return addresses and the
+typed context must lead to the retained holder, base list and COM
+receiver. The matching 0x3b76d28 return must have a nonnegative HRESULT.
+
+At 0x3b80ef4 it verifies direct lane 2, the exact context and recording,
+the engine queue and native receiver, and the actual list-array header
+and count. It copies at most 64 base-list pointers from the verified
+inline or grown array. The recording's base list must occur exactly
+once, at the end. The paired 0x3b80ef7 void return is required before
+Signal. An intervening reset of that holder invalidates the recording.
+
+At 0x3b80844 it matches the native queue, fence and value to the same
+typed timeline and checks the lane 2 caller. The 0x3b80847 return must
+have a nonnegative HRESULT. The fixture supplies copied observations
+for these stages. The retained timeline and fence query still use
+fixture events. Signal submission alone does not establish completion.
 
 ### Startup capture profile
 

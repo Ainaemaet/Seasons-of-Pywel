@@ -9,6 +9,7 @@
 #include <limits>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -107,7 +108,9 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
                           std::span<const pywel::ClimateD3D12Event> events,
                           const pywel::NativeClimateTextureCopy& name,
                           const pywel::NativeClimateD3D12StagingAllocation& staging,
-                          const pywel::ClimateCopyRecorded& recorded)
+                          const pywel::ClimateCopyRecorded& recorded,
+                          const pywel::NativeClimateD3D12DirectSubmission& submit,
+                          pywel::CopiedNativeBytes native_timeline)
 {
     using namespace pywel;
     using Request = ClimateCaptured<NativeClimateLoadRequest>;
@@ -116,6 +119,14 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     using Name = ClimateCaptured<NativeClimateTextureCopy>;
     using Recorded = ClimateCaptured<ClimateCopyRecorded>;
     const auto command_context = recorded.context;
+    constexpr std::uint64_t close_stack = 0x710000;
+    constexpr std::uint64_t execute_stack = 0x720000;
+    constexpr std::uint64_t signal_stack = 0x730000;
+    constexpr std::uint64_t queue_methods = 0x740000;
+    constexpr std::uint64_t close_target = 0x750000;
+    constexpr std::uint64_t execute_target = 0x760000;
+    constexpr std::uint64_t signal_target = 0x770000;
+    constexpr std::uint64_t array_address = execute_stack + 0x30;
     constexpr ClimateWorkerFrame frame{12, 19};
     constexpr std::uint64_t descriptor_address = 0x270000;
     constexpr std::uint32_t factory_return = 0x3a4fca1;
@@ -126,7 +137,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         request_range, string_range, text_range, owner_range, file_range, graphics_range, reference_bytes, source_range,
         reserve_frame_range, cursor_range, context_range, descriptor_range, pool_range, slot_range, buffer_owner_range,
         buffer_range, footprint_range, layout_range, validation_stack_range, copy_stack_range,
-        list_range, receiver_range, list_table_range, pixels_range, range_count
+        list_range, receiver_range, list_table_range, pixels_range, close_stack_range, execute_stack_range,
+        signal_stack_range, queue_range, native_queue_range, native_queue_table_range, timeline_range, range_count
     };
     struct RequestMemory {
         std::array<CopiedNativeBytes, range_count> ranges;
@@ -134,6 +146,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         std::size_t pixel_reads = 0;
         std::uint64_t pixel_address = 0;
         std::size_t pixel_bytes = 0;
+        std::size_t list_reads = 0;
+        bool short_list = false;
     };
     constexpr std::uint64_t reserve_frame = 0x280000;
     constexpr std::uint64_t validation_stack = 0x290000;
@@ -166,15 +180,47 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     write_u64(list_table_bytes, 0x80, copy_target);
     Bytes transient_pixels(recorded.copy.staging_bytes.begin(), recorded.copy.staging_bytes.end());
 
+    std::array<std::uint8_t, 0xa0> close_stack_bytes{};
+    std::array<std::uint8_t, 0xc0> execute_stack_bytes{};
+    std::array<std::uint8_t, 0x30> signal_stack_bytes{};
+    std::array<std::uint8_t, 0x8d4> context_bytes{};
+    std::array<std::uint8_t, 0x3f0> queue_bytes{};
+    std::array<std::uint8_t, 8> native_queue_bytes{};
+    std::array<std::uint8_t, 0x78> queue_table_bytes{};
+    const auto count = static_cast<std::uint32_t>(submit.executed_lists.size());
+    require(count == 2, "submission fixture needs a candidate and an auxiliary list");
+    std::ranges::copy(command_context.bytes, context_bytes.begin());
+    std::ranges::copy(submit.queue.bytes, queue_bytes.begin());
+    write_u64(context_bytes, 0x8c8, 0x780000);
+    const std::uint32_t auxiliary_count = count - 1;
+    std::memcpy(context_bytes.data() + 0x8d0, &auxiliary_count, sizeof(auxiliary_count));
+    write_u64(queue_bytes, 0x3e8, submit.execute.receiver);
+    write_u64(close_stack_bytes, 0x38, name.image_base + 0x3ba6435);
+    write_u64(close_stack_bytes, 0x98, name.image_base + 0x3c07aed);
+    write_u64(execute_stack_bytes, 0xb8, name.image_base + submit.execute_dispatch_return_rva);
+    write_u64(execute_stack_bytes, 0x20, array_address);
+    write_u64(execute_stack_bytes, 0x28, (std::uint64_t{8} << 32) | count);
+    for (std::size_t i = 0; i < count; ++i) {
+        write_u64(execute_stack_bytes, 0x30 + i * 8, submit.executed_lists[i]);
+    }
+    write_u64(signal_stack_bytes, 0x28, name.image_base + submit.signal_dispatch_return_rva);
+    write_u64(native_queue_bytes, 0, queue_methods);
+    write_u64(list_table_bytes, 0x48, close_target);
+    write_u64(queue_table_bytes, 0x50, execute_target);
+    write_u64(queue_table_bytes, 0x70, signal_target);
+
     RequestMemory memory{{
         CopiedNativeBytes{descriptor_address, descriptor}, name.path_string, name.path_text,
         name.owner, name.file_texture, name.graphics_texture, name.named_reference, {},
-        {reserve_frame, reserve_frame_bytes}, {staging.reserve.cursor_owner, cursor_bytes}, command_context,
+        {reserve_frame, reserve_frame_bytes}, {staging.reserve.cursor_owner, cursor_bytes},
+        {command_context.address, context_bytes},
         staging.allocated.descriptor, staging.validated.pool, staging.validated.selected_slot,
         staging.validated.buffer_owner, staging.validated.buffer, staging.validated.footprint_group,
         staging.validated.layout, {validation_stack, validation_stack_bytes}, {copy_stack, copy_stack_bytes},
         recorded.list, {recorded.receiver, receiver_bytes}, {list_table, list_table_bytes},
-        {recorded.copy.staging_capture_address, transient_pixels}
+        {recorded.copy.staging_capture_address, transient_pixels}, {close_stack, close_stack_bytes},
+        {execute_stack, execute_stack_bytes}, {signal_stack, signal_stack_bytes}, {submit.queue.address, queue_bytes},
+        {submit.execute.receiver, native_queue_bytes}, {queue_methods, queue_table_bytes}, native_timeline
     }};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept {
         auto& fixture = *static_cast<RequestMemory*>(context);
@@ -192,9 +238,15 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             fixture.pixel_bytes = destination.size();
         }
         const auto available = range->bytes.subspan(static_cast<std::size_t>(address - range->address));
-        const auto count = std::min(available.size(), destination.size());
-        std::copy_n(available.begin(), count, destination.begin());
-        return count;
+        auto length = std::min(available.size(), destination.size());
+        if (address == array_address) {
+            ++fixture.list_reads;
+            if (fixture.short_list) {
+                --length;
+            }
+        }
+        std::copy_n(available.begin(), length, destination.begin());
+        return length;
     };
     const auto open = [&](ClimateD3D12RequestCapture& bridge, const Request& entry) {
         return bridge.begin(entry, read, &memory);
@@ -265,6 +317,26 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     const ClimateCaptured copy_return{copy_call.ordinal + 1, NativeClimateCopyReturn{
         frame, recorded.return_rva, command_context.address, copy_stack
     }};
+    const ClimateCaptured close_call{submit.close.ordinal, NativeClimateCloseCall{
+        frame, 0x3b76d25, command_context.address, close_stack, recorded.receiver, list_table
+    }};
+    const ClimateCaptured close_return{close_call.ordinal + 1, NativeClimateSubmissionReturn{
+        frame, submit.close.return_rva, close_stack, command_context.address, submit.close_result
+    }};
+    const ClimateCaptured execute_call{submit.execute.ordinal, NativeClimateExecuteCall{
+        frame, 0x3b80ef4, command_context.address, execute_stack, submit.queue.address, submit.execute.receiver,
+        execute_target, array_address, count, submit.execute_generation
+    }};
+    const ClimateCaptured execute_return{execute_call.ordinal + 1, NativeClimateSubmissionReturn{
+        frame, submit.execute.return_rva, execute_stack, command_context.address, 0
+    }};
+    const ClimateCaptured signal_call{submit.signal.ordinal, NativeClimateSignalCall{
+        frame, 0x3b80844, signal_stack, submit.queue.address, native_timeline.address, submit.signal.receiver,
+        submit.signal_fence, signal_target, submit.signal_value
+    }};
+    const ClimateCaptured signal_return{signal_call.ordinal + 1, NativeClimateSubmissionReturn{
+        frame, submit.signal.return_rva, signal_stack, submit.queue.address, submit.signal_result
+    }};
     const auto ordinal_of = [](const ClimateD3D12Event& event) {
         return std::visit([](const auto& captured) { return captured.ordinal; }, event);
     };
@@ -296,11 +368,27 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             require(std::holds_alternative<Recorded>(event), "copy return fixture is missing");
             return bridge.observe_copy_return(copy_return);
         }
+        if (ordinal == close_call.ordinal) {
+            return bridge.observe_close_call(close_call, read, &memory);
+        }
+        if (ordinal == execute_call.ordinal) {
+            return bridge.observe_execute_call(execute_call, read, &memory);
+        }
+        if (ordinal == signal_call.ordinal) {
+            return bridge.observe_signal_call(signal_call, read, &memory);
+        }
+        for (const auto& returned : {close_return, execute_return, signal_return}) {
+            if (ordinal == returned.ordinal) {
+                return bridge.observe_submission_return(returned);
+            }
+        }
         return bridge.append(event);
     };
     const auto feed = [&](ClimateD3D12RequestCapture& bridge, std::span<const ClimateD3D12Event> tail) {
         for (const auto& event : tail) {
-            require(feed_one(bridge, event), "candidate observation refused");
+            if (!feed_one(bridge, event)) {
+                throw std::runtime_error("candidate observation refused at ordinal " + std::to_string(ordinal_of(event)));
+            }
         }
     };
 
@@ -333,6 +421,8 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
             && memory.pixel_address == recorded.copy.staging_capture_address + used_offset
             && memory.pixel_bytes == transient_pixels.size() - used_offset, "copy read the wrong mapped row span");
     std::ranges::fill(transient_pixels, std::uint8_t{0});
+    require(memory.list_reads == 1, "Execute did not copy the exact array once");
+    write_u64(execute_stack_bytes, 0x38, 0);
     require(bridge.observe_worker_return(return_regs, read, &memory), "successful worker return refused");
     feed(bridge, before_name);
     require(bridge.observe_name(name_regs, read, &memory), "same named texture refused");
@@ -342,6 +432,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     require(map && map->texture() == result.payload.lifetime && decoded
             && std::ranges::equal(map->cpu_words(), *decoded), "named request failed to replay the admitted upload");
     std::ranges::copy(recorded.copy.staging_bytes, transient_pixels.begin());
+    write_u64(execute_stack_bytes, 0x38, submit.executed_lists.back());
 
     const auto refuses_upload = [&](const ClimateCaptured<NativeClimateInitialData>& observation,
                                     std::size_t expected_reads) {
@@ -392,6 +483,7 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
         }
         memory.reads = 0;
         memory.pixel_reads = 0;
+        memory.list_reads = 0;
     };
 
     ClimateD3D12RequestCapture foreign_reserve;
@@ -581,6 +673,125 @@ void check_request_bridge(std::span<const std::uint8_t> baseline,
     require(reused_at_return.observe_copy_call(copy_call, read, &memory)
             && !reused_at_return.append(ClimateCaptured{reuse_during_call.ordinal, reuse_during_call})
             && !reused_at_return.observe_copy_return(copy_return), "staging reuse during the COM call survived");
+
+    ClimateD3D12RequestCapture wrong_close_path;
+    reach_staging(wrong_close_path, close_call.ordinal);
+    close_stack_bytes[0x98] ^= 1;
+    require(!wrong_close_path.observe_close_call(close_call, read, &memory) && memory.reads == 2,
+            "unrelated Close reached the command list");
+    close_stack_bytes[0x98] ^= 1;
+
+    const auto refuses_return = [&](const ClimateCaptured<NativeClimateSubmissionReturn>& returned) {
+        ClimateD3D12RequestCapture candidate;
+        reach_staging(candidate, returned.ordinal);
+        return !candidate.observe_submission_return(returned)
+            && !candidate.observe_worker_return(return_regs, read, &memory) && memory.reads == 0;
+    };
+    auto failed_return = close_return;
+    failed_return.payload.result = -1;
+    require(refuses_return(failed_return), "failed Close advanced to Execute");
+    failed_return = execute_return;
+    ++failed_return.payload.stack_pointer;
+    require(refuses_return(failed_return), "another Execute frame advanced to Signal");
+    failed_return = signal_return;
+    failed_return.payload.result = -1;
+    require(refuses_return(failed_return), "failed Signal advanced to worker success");
+
+    const auto refuses_execute = [&](const ClimateCaptured<NativeClimateExecuteCall>& call, std::size_t reads,
+                                     std::size_t list_reads) {
+        ClimateD3D12RequestCapture candidate;
+        reach_staging(candidate, call.ordinal);
+        return !candidate.observe_execute_call(call, read, &memory)
+            && memory.reads == reads && memory.list_reads == list_reads;
+    };
+    auto wrong_execute = execute_call;
+    wrong_execute.payload.count = 65;
+    require(refuses_execute(wrong_execute, 0, 0), "oversized Execute reached the reader");
+    wrong_execute = execute_call;
+    ++wrong_execute.payload.recording_generation;
+    require(refuses_execute(wrong_execute, 0, 0), "replaced list generation reached the reader");
+    wrong_execute = execute_call;
+    ++wrong_execute.payload.queue;
+    require(refuses_execute(wrong_execute, 0, 0), "foreign queue reached the reader");
+    execute_stack_bytes[0xb8] ^= 1;
+    require(refuses_execute(execute_call, 1, 0), "another dispatch reached the list header");
+    execute_stack_bytes[0xb8] ^= 1;
+    execute_stack_bytes[0x28] ^= 1;
+    require(refuses_execute(execute_call, 2, 0), "another array count reached native objects");
+    execute_stack_bytes[0x28] ^= 1;
+    context_bytes[0x8d0] ^= 1;
+    require(refuses_execute(execute_call, 3, 0), "a mismatched auxiliary count reached the queue");
+    context_bytes[0x8d0] ^= 1;
+    queue_bytes[0x4e] = 1;
+    require(refuses_execute(execute_call, 4, 0), "non-direct queue reached the native array");
+    queue_bytes[0x4e] = 2;
+    queue_table_bytes[0x50] ^= 1;
+    require(refuses_execute(execute_call, 6, 0), "different Execute method reached the native array");
+    queue_table_bytes[0x50] ^= 1;
+    write_u64(execute_stack_bytes, 0x30, submit.executed_lists.back());
+    require(refuses_execute(execute_call, 8, 1), "duplicate candidate list admitted");
+    write_u64(execute_stack_bytes, 0x30, submit.executed_lists.front());
+    memory.short_list = true;
+    require(refuses_execute(execute_call, 8, 1), "partial Execute array admitted");
+    memory.short_list = false;
+
+    ClimateD3D12RequestCapture grown_array;
+    reach_staging(grown_array, execute_call.ordinal);
+    auto heap_call = execute_call;
+    heap_call.payload.count = 9;
+    heap_call.payload.lists = 0x790000;
+    std::array<std::uint8_t, 9 * 8> heap_lists{};
+    for (std::size_t i = 0; i + 1 < heap_call.payload.count; ++i) {
+        write_u64(heap_lists, i * 8, 0x7a0000 + i * 0x100);
+    }
+    write_u64(heap_lists, (heap_call.payload.count - 1) * 8, submit.executed_lists.back());
+    const auto original_stack_range = memory.ranges[reserve_frame_range];
+    memory.ranges[reserve_frame_range] = {heap_call.payload.lists, heap_lists};
+    write_u64(execute_stack_bytes, 0x20, heap_call.payload.lists);
+    write_u64(execute_stack_bytes, 0x28, (std::uint64_t{16} << 32) | heap_call.payload.count);
+    context_bytes[0x8d0] = 8;
+    require(grown_array.observe_execute_call(heap_call, read, &memory)
+            && grown_array.observe_submission_return(execute_return), "qualified heap-backed Execute refused");
+    memory.ranges[reserve_frame_range] = original_stack_range;
+    write_u64(execute_stack_bytes, 0x20, array_address);
+    write_u64(execute_stack_bytes, 0x28, (std::uint64_t{8} << 32) | count);
+    context_bytes[0x8d0] = static_cast<std::uint8_t>(auxiliary_count);
+
+    ClimateD3D12RequestCapture reset_while_executing;
+    reach_staging(reset_while_executing, execute_return.ordinal);
+    const ClimateCaptureInvalidation reset{
+        execute_return.ordinal, ClimateCaptureChange::command_list_reset, submit.record_list.address
+    };
+    require(!reset_while_executing.append(ClimateCaptured{reset.ordinal, reset})
+            && !reset_while_executing.observe_submission_return(execute_return), "list reset survived Execute");
+
+    const auto refuses_signal = [&](const ClimateCaptured<NativeClimateSignalCall>& call, std::size_t reads) {
+        ClimateD3D12RequestCapture candidate;
+        reach_staging(candidate, call.ordinal);
+        return !candidate.observe_signal_call(call, read, &memory) && memory.reads == reads;
+    };
+    auto wrong_signal = signal_call;
+    ++wrong_signal.payload.value;
+    require(refuses_signal(wrong_signal, 0), "unrelated fence value reached the reader");
+    wrong_signal = signal_call;
+    ++wrong_signal.payload.fence;
+    require(refuses_signal(wrong_signal, 6), "unrelated native fence admitted");
+    signal_stack_bytes[0x28] ^= 1;
+    require(refuses_signal(signal_call, 1), "another Signal dispatch reached the queue");
+    signal_stack_bytes[0x28] ^= 1;
+
+    for (const auto ordinal : {close_call.ordinal, execute_call.ordinal, signal_call.ordinal}) {
+        ClimateD3D12RequestCapture bypass_submission;
+        reach_staging(bypass_submission, ordinal);
+        const auto prebuilt = std::ranges::find_if(shifted, [=](const auto& event) {
+            return ordinal_of(event) == ordinal + 1;
+        });
+        require(prebuilt != shifted.end(), "submission fixture is missing");
+        auto bypass = *prebuilt;
+        std::visit([ordinal](auto& item) { item.ordinal = ordinal; }, bypass);
+        require(!bypass_submission.append(bypass) && memory.reads == 0,
+                "prebuilt submission record bypassed its scoped reader");
+    }
 
     const auto start = [&](ClimateD3D12RequestCapture& candidate) {
         require(open(candidate, request) && candidate.observe_upload(upload_regs, read, &memory),
@@ -982,7 +1193,8 @@ void check_native_owner(std::span<const std::uint8_t> baseline)
             && std::ranges::equal(collected->cpu_words(), *decoded),
             "contiguous capture with post-record layout disposal and post-fence retirement refused");
     check_request_bridge(baseline, events, copy, replay.staging,
-                         std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]).payload);
+                         std::get<ClimateCaptured<ClimateCopyRecorded>>(events[submit.record.ordinal - 1]).payload,
+                         submit, poll.timeline);
     require(!collect(false), "producer-reported loss accepted");
     require(!OriginalClimateMap::replay_d3d12_capture(baseline, std::span(events).first(events.size() - 1),
                                                      replay.captured_through, true), "truncated window accepted");
@@ -1431,7 +1643,7 @@ try {
                  "the paired climate payload, 12 named-owner refusals, 9 D3D12 call refusals, 10 timeline refusals, "
                  "9 fence-poll refusals, 11 direct submission refusals, 25 replay refusals, "
                  "17 ordered capture refusals, owned transient input and 7 owned capture refusal cases, "
-                 "24 request and register bridge refusal cases, 12 staging and 19 copy observation refusal cases, "
+                 "24 request and register bridge refusal cases, 12 staging, 19 copy and 21 submission refusals, "
                  "10 upload or candidate refusals and 14 sampler cases\n"
               << "Nas River daily high in the supplied fixtures: "
               << *control_high << " / " << *winter_high << " C\n";

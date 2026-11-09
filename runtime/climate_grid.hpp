@@ -473,6 +473,38 @@ struct NativeClimateCopyReturn {
     std::uint64_t command_context, stack_pointer;
 };
 
+struct NativeClimateCloseCall {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RBX, RSP, RCX and RDX at the COM call.
+    std::uint64_t command_context, stack_pointer, receiver, table;
+};
+
+struct NativeClimateExecuteCall {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RDI, RSP, R13, RCX, R9, R8 and EDX at the COM call.
+    std::uint64_t command_context, stack_pointer, queue, receiver, target, lists;
+    std::uint32_t count;
+    std::uint64_t recording_generation;
+};
+
+struct NativeClimateSignalCall {
+    ClimateWorkerFrame frame;
+    std::uint32_t instruction_rva;
+    // RSP, RDI, RSI, RCX, RDX, R9 and R8 at the COM call.
+    std::uint64_t stack_pointer, queue, timeline, receiver, fence, target, value;
+};
+
+struct NativeClimateSubmissionReturn {
+    ClimateWorkerFrame frame;
+    std::uint32_t return_rva;
+    // RSP and the saved context or queue register at the post-call site.
+    // EAX is the HRESULT for Close and Signal. Execute returns void.
+    std::uint64_t stack_pointer, owner;
+    std::int32_t result;
+};
+
 struct NativeClimateWorkerReturn {
     ClimateWorkerFrame frame;
     std::uint32_t return_rva;
@@ -506,6 +538,13 @@ public:
     bool observe_copy_call(const ClimateCaptured<NativeClimateCopyCall>& observation,
                            NativeRangeReader read, void* context);
     bool observe_copy_return(const ClimateCaptured<NativeClimateCopyReturn>& observation);
+    bool observe_close_call(const ClimateCaptured<NativeClimateCloseCall>& observation,
+                            NativeRangeReader read, void* context);
+    bool observe_execute_call(const ClimateCaptured<NativeClimateExecuteCall>& observation,
+                              NativeRangeReader read, void* context);
+    bool observe_signal_call(const ClimateCaptured<NativeClimateSignalCall>& observation,
+                             NativeRangeReader read, void* context);
+    bool observe_submission_return(const ClimateCaptured<NativeClimateSubmissionReturn>& observation);
     bool observe_worker_return(const ClimateCaptured<NativeClimateWorkerReturn>& observation,
                                NativeRangeReader read, void* context);
     bool observe_name(const ClimateCaptured<NativeClimateNameStore>& observation,
@@ -520,8 +559,12 @@ private:
     enum class Phase { idle, requested, capturing, returned, named, closed };
     enum class StagingPhase { pending, reserved, advanced, allocated, mapped, validated, calling, recorded };
 
+    enum class SubmissionPhase { awaiting_close, closing, closed, executing, executed, signalling, signalled };
+
     bool refuse() noexcept;
     bool expects_staging(StagingPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
+
+    bool expects_submission(SubmissionPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept;
 
     ClimateD3D12Capture capture_;
     Phase phase_ = Phase::idle;
@@ -543,6 +586,11 @@ private:
     std::uint64_t staging_slot_ = 0;
     std::uint64_t staging_mapped_base_ = 0;
     std::uint32_t staging_slot_index_ = 0;
+
+    SubmissionPhase submission_phase_ = SubmissionPhase::awaiting_close;
+    std::uint64_t list_holder_ = 0, base_list_ = 0, graphics_list_ = 0, recording_generation_ = 0;
+    std::uint64_t queue_ = 0, native_queue_ = 0, timeline_ = 0, timeline_value_ = 0, native_fence_ = 0;
+    std::uint64_t submission_stack_ = 0;
 };
 
 // Generate both representations from the same admitted baseline. The caller

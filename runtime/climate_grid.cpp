@@ -30,6 +30,18 @@ constexpr std::uint32_t staging_validation_return = 0x3ba4856;
 constexpr std::uint32_t copy_call_rva = 0x3b7f71f;
 constexpr std::uint32_t copy_return_rva = 0x3b7f722;
 constexpr std::uint32_t copy_dispatch_return_rva = 0x3ba490d;
+constexpr std::uint32_t close_call_rva = 0x3b76d25;
+constexpr std::uint32_t close_return_rva = 0x3b76d28;
+constexpr std::uint32_t close_dispatch_return_rva = 0x3ba6435;
+constexpr std::uint32_t upload_close_return_rva = 0x3c07aed;
+constexpr std::uint32_t execute_call_rva = 0x3b80ef4;
+constexpr std::uint32_t execute_return_rva = 0x3b80ef7;
+constexpr std::uint32_t execute_dispatch_return_rva = 0x33bd953;
+constexpr std::uint32_t signal_call_rva = 0x3b80844;
+constexpr std::uint32_t signal_return_rva = 0x3b80847;
+constexpr std::uint32_t signal_dispatch_return_rva = 0x33bd98d;
+constexpr std::uint64_t queue_table = 0x60be910;
+constexpr std::uint64_t fence_table = 0x60be980;
 constexpr std::uint64_t context_table = 0x60be188;
 constexpr std::uint64_t graphics_table = 0x6132b90;
 constexpr char climate_texture_path[] = "texture/climate_texture_1.dds";
@@ -55,6 +67,12 @@ std::uint64_t copy_pointer(const ClimateRangeCopy& copy, std::uint64_t address, 
 {
     std::array<std::uint8_t, 8> bytes{};
     return copy(native_offset(address, offset), bytes) ? native_bytes::value_at<std::uint64_t>(bytes, 0) : 0;
+}
+
+bool matches_com_call(const ClimateRangeCopy& copy, std::uint64_t receiver,
+                      std::uint64_t slot, std::uint64_t target) noexcept
+{
+    return target != 0 && copy_pointer(copy, copy_pointer(copy, receiver, 0), slot) == target;
 }
 
 struct ClimatePathCopy {
@@ -605,7 +623,6 @@ bool matches_d3d12_climate_fence_poll(
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint64_t fence_table = 0x60be980;
     constexpr std::uint32_t texture_poll_return = 0x3c07a66;
     constexpr std::uint32_t timeline_getter_return = 0x33ba094;
     constexpr std::uint32_t native_fence_return = 0x3b74dd3;
@@ -641,15 +658,14 @@ bool matches_d3d12_climate_direct_completion(
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    constexpr std::uint64_t queue_table = 0x60be910;
 
     if (submit.upload_id != link.upload_id || submit.record_generation == 0
         || submit.record_generation != submit.execute_generation
         || submit.record_dispatch_return_rva != copy_dispatch_return_rva
-        || submit.execute_dispatch_return_rva != 0x33bd953
-        || submit.signal_dispatch_return_rva != 0x33bd98d
-        || submit.record.return_rva != copy_return_rva || submit.close.return_rva != 0x3b76d28
-        || submit.execute.return_rva != 0x3b80ef7 || submit.signal.return_rva != 0x3b80847
+        || submit.execute_dispatch_return_rva != execute_dispatch_return_rva
+        || submit.signal_dispatch_return_rva != signal_dispatch_return_rva
+        || submit.record.return_rva != copy_return_rva || submit.close.return_rva != close_return_rva
+        || submit.execute.return_rva != execute_return_rva || submit.signal.return_rva != signal_return_rva
         || submit.record.ordinal == 0 || submit.record.ordinal >= submit.close.ordinal
         || submit.close.ordinal >= submit.execute.ordinal || submit.execute.ordinal >= submit.signal.ordinal
         || submit.signal.ordinal >= poll.native_return_ordinal || submit.close_result < 0 || submit.signal_result < 0
@@ -1229,8 +1245,7 @@ bool ClimateD3D12RequestCapture::observe_copy_call(
         || value_at<std::uint64_t>(list, 8) != call.list_receiver) {
         return refuse();
     }
-    const auto table = copy_pointer(copy, call.list_receiver, 0);
-    if (copy_pointer(copy, table, 0x80) != call.target) {
+    if (!matches_com_call(copy, call.list_receiver, 0x80, call.target)) {
         return refuse();
     }
 
@@ -1284,6 +1299,13 @@ bool ClimateD3D12RequestCapture::observe_copy_call(
         return refuse();
     }
     copy_stack_pointer_ = call.stack_pointer;
+    list_holder_ = list_address;
+    base_list_ = value_at<std::uint64_t>(list, 0);
+    graphics_list_ = call.list_receiver;
+    recording_generation_ = call.recording_generation;
+    queue_ = value_at<std::uint64_t>(command_context, 0x20);
+    timeline_ = value_at<std::uint64_t>(command_context, 0x5b0);
+    timeline_value_ = value_at<std::uint64_t>(command_context, 0x5b8);
     staging_phase_ = StagingPhase::calling;
     return true;
 }
@@ -1301,11 +1323,173 @@ bool ClimateD3D12RequestCapture::observe_copy_return(const ClimateCaptured<Nativ
     return true;
 }
 
+bool ClimateD3D12RequestCapture::expects_submission(
+    SubmissionPhase phase, ClimateWorkerFrame frame, std::uint64_t ordinal) const noexcept
+{
+    return submission_phase_ == phase && expects_staging(StagingPhase::recorded, frame, ordinal);
+}
+
+bool ClimateD3D12RequestCapture::observe_close_call(
+    const ClimateCaptured<NativeClimateCloseCall>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    const auto& call = observation.payload;
+    if (!expects_submission(SubmissionPhase::awaiting_close, call.frame, observation.ordinal)
+        || call.instruction_rva != close_call_rva || call.command_context != staging_context_
+        || call.receiver != graphics_list_ || call.table == 0) {
+        return refuse();
+    }
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x10> list{};
+    if (copy_pointer(copy, call.stack_pointer, 0x38) != image_base_ + close_dispatch_return_rva
+        || copy_pointer(copy, call.stack_pointer, 0x98) != image_base_ + upload_close_return_rva
+        || copy_pointer(copy, staging_context_, 0) != image_base_ + context_table
+        || copy_pointer(copy, staging_context_, 0x8c0) != list_holder_
+        || !copy(list_holder_, list) || value_at<std::uint64_t>(list, 0) != base_list_
+        || value_at<std::uint64_t>(list, 8) != graphics_list_
+        || copy_pointer(copy, call.receiver, 0) != call.table || copy_pointer(copy, call.table, 0x48) == 0
+        || !capture_.append(ClimateCaptured{observation.ordinal, std::monostate{}})) {
+        return refuse();
+    }
+    submission_stack_ = call.stack_pointer;
+    submission_phase_ = SubmissionPhase::closing;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_execute_call(
+    const ClimateCaptured<NativeClimateExecuteCall>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    constexpr std::uint32_t list_limit = 64;
+    constexpr std::uint32_t inline_lists = 8;
+    const auto& call = observation.payload;
+    if (!expects_submission(SubmissionPhase::closed, call.frame, observation.ordinal)
+        || call.instruction_rva != execute_call_rva || call.command_context != staging_context_
+        || call.queue == 0 || call.queue != queue_ || call.receiver == 0 || call.target == 0
+        || call.recording_generation != recording_generation_
+        || call.lists == 0 || call.count == 0 || call.count > list_limit || timeline_ == 0
+        || timeline_value_ == 0 || timeline_value_ > std::uint64_t{std::numeric_limits<std::int64_t>::max()}) {
+        return refuse();
+    }
+    const ClimateRangeCopy copy{read, context};
+    if (copy_pointer(copy, call.stack_pointer, 0xb8) != image_base_ + execute_dispatch_return_rva) {
+        return refuse();
+    }
+
+    std::array<std::uint8_t, 0x10> list_header{};
+    std::array<std::uint8_t, 0x8d4> command_context{};
+    if (!copy(native_offset(call.stack_pointer, 0x20), list_header)
+        || value_at<std::uint64_t>(list_header, 0) != call.lists
+        || value_at<std::uint32_t>(list_header, 8) != call.count
+        || value_at<std::uint32_t>(list_header, 0xc) < call.count
+        || (call.count <= inline_lists) != (call.lists == native_offset(call.stack_pointer, 0x30))
+        || !copy(staging_context_, command_context) || value_at<std::uint64_t>(command_context, 0) != image_base_ + context_table
+        || value_at<std::uint64_t>(command_context, 0x20) != queue_
+        || value_at<std::uint64_t>(command_context, 0x5b0) != timeline_
+        || value_at<std::uint64_t>(command_context, 0x5b8) != timeline_value_
+        || value_at<std::uint64_t>(command_context, 0x7f0) != 0
+        || value_at<std::uint64_t>(command_context, 0x8c0) != list_holder_
+        || value_at<std::uint32_t>(command_context, 0x8d0) != call.count - 1) {
+        return refuse();
+    }
+
+    std::array<std::uint8_t, 0x3f0> queue{};
+    std::array<std::uint8_t, 0x10> list{};
+    if (!copy(queue_, queue) || value_at<std::uint64_t>(queue, 0) != image_base_ + queue_table
+        || queue[0x4e] != 2 || value_at<std::uint64_t>(queue, 0x118) != timeline_
+        || value_at<std::uint64_t>(queue, 0x3e8) != call.receiver
+        || !matches_com_call(copy, call.receiver, 0x50, call.target)
+        || !copy(list_holder_, list) || value_at<std::uint64_t>(list, 0) != base_list_
+        || value_at<std::uint64_t>(list, 8) != graphics_list_) {
+        return refuse();
+    }
+    std::array<std::uint8_t, list_limit * 8> list_bytes{};
+    if (!copy(call.lists, std::span(list_bytes).first(call.count * 8))) {
+        return refuse();
+    }
+    std::array<std::uint64_t, list_limit> lists{};
+    for (std::size_t i = 0; i < call.count; ++i) {
+        lists[i] = value_at<std::uint64_t>(list_bytes, i * 8);
+        if (lists[i] == 0 || (lists[i] == base_list_) != (i + 1 == call.count)) {
+            return refuse();
+        }
+    }
+    const ClimateListsExecuted executed{
+        execute_return_rva, execute_dispatch_return_rva, call.receiver, call.recording_generation,
+        {queue_, queue}, {list_holder_, list}, std::span(lists).first(call.count)
+    };
+    if (!capture_.append(ClimateCaptured{observation.ordinal, executed})) {
+        return refuse();
+    }
+    native_queue_ = call.receiver;
+    submission_stack_ = call.stack_pointer;
+    submission_phase_ = SubmissionPhase::executing;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_signal_call(
+    const ClimateCaptured<NativeClimateSignalCall>& observation, NativeRangeReader read, void* context)
+{
+    using native_bytes::value_at;
+    const auto& call = observation.payload;
+    if (!expects_submission(SubmissionPhase::executed, call.frame, observation.ordinal)
+        || call.instruction_rva != signal_call_rva || call.queue != queue_ || call.timeline != timeline_
+        || call.receiver != native_queue_ || call.fence == 0 || call.value != timeline_value_) {
+        return refuse();
+    }
+    const ClimateRangeCopy copy{read, context};
+    std::array<std::uint8_t, 0x40> timeline{};
+    if (copy_pointer(copy, call.stack_pointer, 0x28) != image_base_ + signal_dispatch_return_rva
+        || copy_pointer(copy, queue_, 0x118) != timeline_
+        || copy_pointer(copy, queue_, 0x3e8) != native_queue_
+        || !matches_com_call(copy, call.receiver, 0x70, call.target)
+        || !copy(timeline_, timeline) || value_at<std::uint64_t>(timeline, 0) != image_base_ + fence_table
+        || value_at<std::uint64_t>(timeline, 8) != queue_ || value_at<std::uint64_t>(timeline, 0x38) != call.fence
+        || !capture_.append(ClimateCaptured{observation.ordinal, std::monostate{}})) {
+        return refuse();
+    }
+    native_fence_ = call.fence;
+    submission_stack_ = call.stack_pointer;
+    submission_phase_ = SubmissionPhase::signalling;
+    return true;
+}
+
+bool ClimateD3D12RequestCapture::observe_submission_return(
+    const ClimateCaptured<NativeClimateSubmissionReturn>& observation)
+{
+    const auto& result = observation.payload;
+    if (!expects_staging(StagingPhase::recorded, result.frame, observation.ordinal)
+        || result.stack_pointer != submission_stack_) {
+        return refuse();
+    }
+    if (submission_phase_ == SubmissionPhase::closing && result.return_rva == close_return_rva
+        && result.owner == staging_context_ && result.result >= 0
+        && capture_.append(ClimateCaptured{observation.ordinal,
+            ClimateListClosed{result.return_rva, graphics_list_, result.result}})) {
+        submission_phase_ = SubmissionPhase::closed;
+        return true;
+    }
+    if (submission_phase_ == SubmissionPhase::executing && result.return_rva == execute_return_rva
+        && result.owner == staging_context_ && capture_.append(ClimateCaptured{observation.ordinal, std::monostate{}})) {
+        submission_phase_ = SubmissionPhase::executed;
+        return true;
+    }
+    if (submission_phase_ == SubmissionPhase::signalling && result.return_rva == signal_return_rva
+        && result.owner == queue_ && result.result >= 0
+        && capture_.append(ClimateCaptured{observation.ordinal, ClimateFenceSignalled{
+            result.return_rva, signal_dispatch_return_rva, native_queue_, native_fence_, timeline_value_, result.result
+        }})) {
+        submission_phase_ = SubmissionPhase::signalled;
+        return true;
+    }
+    return refuse();
+}
+
 bool ClimateD3D12RequestCapture::observe_worker_return(
     const ClimateCaptured<NativeClimateWorkerReturn>& observation, NativeRangeReader read, void* context)
 {
     const auto& returned = observation.payload;
-    if (phase_ != Phase::capturing || staging_phase_ != StagingPhase::recorded
+    if (phase_ != Phase::capturing || submission_phase_ != SubmissionPhase::signalled
         || returned.frame != frame_ || returned.return_rva != climate_worker_return
         || returned.result != 1 || !capture_.expects_ordinal(observation.ordinal)) {
         return refuse();
@@ -1380,12 +1564,24 @@ bool ClimateD3D12RequestCapture::append(ClimateD3D12Event event)
         || std::holds_alternative<ClimateCaptured<ClimateStagingAdvance>>(event)
         || std::holds_alternative<ClimateCaptured<ClimateStagingAllocated>>(event)
         || std::holds_alternative<ClimateCaptured<ClimateStagingValidated>>(event)
-        || std::holds_alternative<ClimateCaptured<ClimateCopyRecorded>>(event)) {
+        || std::holds_alternative<ClimateCaptured<ClimateCopyRecorded>>(event)
+        || std::holds_alternative<ClimateCaptured<ClimateListClosed>>(event)
+        || std::holds_alternative<ClimateCaptured<ClimateListsExecuted>>(event)
+        || std::holds_alternative<ClimateCaptured<ClimateFenceSignalled>>(event)) {
         return refuse();
     }
     const auto* invalidation = std::get_if<ClimateCaptured<ClimateCaptureInvalidation>>(&event);
-    if (staging_phase_ == StagingPhase::calling
-        && !invalidation && !std::holds_alternative<ClimateCaptured<std::monostate>>(event)) {
+    const bool awaiting_return = staging_phase_ == StagingPhase::calling
+        || submission_phase_ == SubmissionPhase::closing || submission_phase_ == SubmissionPhase::executing
+        || submission_phase_ == SubmissionPhase::signalling;
+    if (awaiting_return && !invalidation && !std::holds_alternative<ClimateCaptured<std::monostate>>(event)) {
+        return refuse();
+    }
+    if (invalidation && list_holder_ != 0
+        && submission_phase_ != SubmissionPhase::executed && submission_phase_ != SubmissionPhase::signalling
+        && submission_phase_ != SubmissionPhase::signalled
+        && invalidation->payload.change == ClimateCaptureChange::command_list_reset
+        && invalidation->payload.object == list_holder_) {
         return refuse();
     }
     if (invalidation && phase_ == Phase::capturing && staging_phase_ != StagingPhase::recorded
