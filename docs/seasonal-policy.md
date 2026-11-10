@@ -460,11 +460,25 @@ shape allocation. Body membership, Scene ownership and the hit's
 origin still need independent lifetime evidence. The caller classifies
 the hit after the converter releases the reference.
 
-A live collector must establish an outer native owner scope that
-covers the selected operations, or separately prove their lifetimes
-and reject changes before joining the copies. Scope entry on a
-conditional branch and a retained shape are insufficient to admit
-an opening.
+The physics owner update releases its pre-drain scope at 0x3cec4c2,
+then drains queued bodies at 0x3cec4ce. It enters a separate 0x60
+scope at 0x3cec57a and releases it at 0x3ceca96. The return from the
+drain is outside both of those scopes. Scene streaming dispatches
+through another receiver at 0x719cb28 around its consumer. A second
+writer at 0x40ee822 and 0x40ee909 uses the same Scene receiver. The
+checked paths provide no shared owner interval for the Scene, body
+and hit.
+
+The actor status fallback at 0x5bb39d calls 0x7d5bf0 after releasing
+its local object scope. One branch then tail-calls 0x7d5c90, which
+can enter the classified water query at 0x7d62ef. The actor update
+at 0x7e0eb9 reaches the same helper through 0x7d6660. These paths
+identify actor consumers of the query. Player ownership, a common
+writer barrier and the timing of an in-game observation remain open.
+
+A live collector needs a proven owner interval or separately held
+lifetimes with checks for intervening changes. A shape reference
+and a callback return are insufficient to admit an opening.
 
 ### Navigation tile selection
 
