@@ -190,6 +190,14 @@ native input ownership still need evidence. The separate Almanac
 image verifier checks the pinned wrapper, queue, creation, Present and
 resize byte windows before any future attachment.
 
+The Windows message source uses SetWindowSubclass on the supplied HWND's
+owning thread, after checking its process and thread identity. It retains
+the sink until callback removal is confirmed, and routes retirement back
+to the window thread. Its native backend pins callback code until process
+exit. Failed posting or removal keeps retirement pending. The CPU replay
+uses an API double, with no real window registered. Connecting this
+source to the admitted swap chain and typed input sink is still pending.
+
 The pinned executable has a Windows callback that forwards HWND,
 message, WPARAM and LPARAM to a shared handler. Its dispatch tables
 separate focus, key down, key up and character messages. This route
