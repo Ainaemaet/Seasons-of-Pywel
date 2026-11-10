@@ -62,7 +62,11 @@ AlmanacFrameResult NativeAlmanacFrameResources::draw(
         || last_fence_ == max_fence) {
         return AlmanacFrameResult::skipped;
     }
-    if (!backend_.record(buffer_index)) {
+    const auto recording = backend_.record(buffer_index);
+    if (recording == AlmanacRecordResult::deferred) {
+        return AlmanacFrameResult::skipped;
+    }
+    if (recording != AlmanacRecordResult::recorded) {
         state_ = State::stopped;
         return AlmanacFrameResult::skipped;
     }

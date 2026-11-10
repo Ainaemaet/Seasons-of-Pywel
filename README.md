@@ -197,10 +197,12 @@ core at commit 3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c. Include
 its MIT license with any distribution containing that core.
 
 The CPU draw sink verifies the frame output without a graphics device.
-The DX12 renderer must keep font uploads outside Present. The upstream
-example renderer can wait for a texture upload from its draw function.
-The live frame and input adapter and actual pixel output still need
-verification.
+Texture requests are handed to a nonblocking observer. Draws that reference
+pending textures skip submission and retry on a later frame. The draw sink
+receives only ready texture references and cannot see the original request
+list. This keeps the upstream example renderer's synchronous texture
+updates out of Present. Actual upload and draw resources, the live frame
+and input adapter, and pixel output still need verification.
 
 ## Optional ReShade Field Almanac preview
 

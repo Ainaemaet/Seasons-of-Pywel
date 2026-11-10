@@ -11,17 +11,19 @@ struct AlmanacFrameCompletion {
     bool device_lost;
 };
 
+enum class AlmanacRecordResult { deferred, recorded, failed };
+
 enum class AlmanacFrameResult { skipped, submitted, submitted_without_fence };
 
 // Each preparation starts a private fence at zero on the bound direct queue.
-// A failed preparation releases its partial resources. A failed recording
-// submits nothing. Device loss is reported only once the backend confirms it.
+// A failed preparation releases its partial resources. A deferred or failed
+// recording submits nothing. Device loss is reported only after confirmation.
 class AlmanacFrameBackend {
 public:
     virtual ~AlmanacFrameBackend() = default;
     virtual bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept = 0;
     virtual AlmanacFrameCompletion completion() noexcept = 0;
-    virtual bool record(std::uint32_t buffer_index) noexcept = 0;
+    virtual AlmanacRecordResult record(std::uint32_t buffer_index) noexcept = 0;
     virtual void execute(std::uint32_t buffer_index) noexcept = 0;
     virtual bool signal(std::uint64_t value) noexcept = 0;
     virtual void release() noexcept = 0;

@@ -72,7 +72,7 @@ struct GraphicsDouble {
     D3D12_COMMAND_LIST_TYPE queue_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     bool wrong_device = false;
     bool valid = true;
-    bool draw_succeeds = true;
+    AlmanacRecordResult draw_result = AlmanacRecordResult::recorded;
     bool signal_succeeds = true;
     bool device_lost = false;
     int fail_buffer = -1;
@@ -271,13 +271,13 @@ struct GraphicsDouble {
         };
     }
 
-    static bool draw(void* context, const AlmanacD3D12Target& target) noexcept
+    static AlmanacRecordResult draw(void* context, const AlmanacD3D12Target& target) noexcept
     {
         auto& d = *static_cast<GraphicsDouble*>(context);
         d.valid &= target.commands == &d.commands.api && target.buffer_index == d.frame_index
             && target.width == 1920 && target.height == 1080 && target.dxgi_format == DXGI_FORMAT_R10G10B10A2_UNORM;
         d.log(Step::draw);
-        return d.draw_succeeds;
+        return d.draw_result;
     }
 
     bool prepare(AlmanacD3D12Backend& backend, std::uint32_t count = 2) noexcept
@@ -295,8 +295,8 @@ void check_bound_backend()
             && graphics.queue.references == 2 && graphics.chain.references == 1, "wrong prepared D3D12 objects");
     require(!graphics.prepare(backend), "second preparation replaced the active resources");
     graphics.step_count = 0;
-    require(!backend.record(2) && graphics.step_count == 0, "out-of-range buffer was recorded");
-    require(backend.record(1), "buffer 1 was not recorded");
+    require(backend.record(2) == AlmanacRecordResult::failed && graphics.step_count == 0, "out-of-range buffer was recorded");
+    require(backend.record(1) == AlmanacRecordResult::recorded, "buffer 1 was not recorded");
     backend.execute(0);
     require(graphics.step_count == 7, "recorded list executed against another buffer");
     backend.execute(1);
@@ -332,9 +332,17 @@ void check_recording_and_loss()
     GraphicsDouble graphics;
     AlmanacD3D12Backend backend{GraphicsDouble::draw, &graphics};
     require(graphics.prepare(backend), "recording failure fixture could not prepare");
-    graphics.draw_succeeds = false;
+    graphics.draw_result = AlmanacRecordResult::deferred;
     graphics.step_count = 0;
-    require(!backend.record(0) && graphics.step_count == 7, "failed draw did not close the unsubmitted list");
+    require(backend.record(0) == AlmanacRecordResult::deferred && graphics.step_count == 7,
+            "deferred draw did not close the unsubmitted list");
+    backend.execute(0);
+    require(graphics.step_count == 7, "deferred draw submitted an unready list");
+
+    graphics.draw_result = AlmanacRecordResult::failed;
+    graphics.step_count = 0;
+    require(backend.record(0) == AlmanacRecordResult::failed && graphics.step_count == 7,
+            "failed draw did not close the unsubmitted list");
     backend.execute(0);
     require(graphics.step_count == 7, "failed drawing was submitted");
     graphics.signal_succeeds = false;

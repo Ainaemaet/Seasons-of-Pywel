@@ -16,7 +16,7 @@ struct AlmanacD3D12Target {
     std::uint32_t dxgi_format;
 };
 
-using AlmanacD3D12Draw = bool (*)(void*, const AlmanacD3D12Target&) noexcept;
+using AlmanacD3D12Draw = AlmanacRecordResult (*)(void*, const AlmanacD3D12Target&) noexcept;
 
 // Uses the queue and swap chain supplied by the qualified frame owner.
 // The caller must finish retirement before destroying a prepared backend.
@@ -27,7 +27,7 @@ public:
 
     bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept override;
     AlmanacFrameCompletion completion() noexcept override;
-    bool record(std::uint32_t buffer_index) noexcept override;
+    AlmanacRecordResult record(std::uint32_t buffer_index) noexcept override;
     void execute(std::uint32_t buffer_index) noexcept override;
     bool signal(std::uint64_t value) noexcept override;
     void release() noexcept override;

@@ -181,10 +181,10 @@ AlmanacFrameCompletion AlmanacD3D12Backend::completion() noexcept
     return {value, lost};
 }
 
-bool AlmanacD3D12Backend::record(std::uint32_t index) noexcept
+AlmanacRecordResult AlmanacD3D12Backend::record(std::uint32_t index) noexcept
 {
     if (!resources_ || index >= resources_->desc.BufferCount || resources_->recorded) {
-        return false;
+        return AlmanacRecordResult::failed;
     }
     const auto& desc = resources_->desc;
     const auto& buffer = resources_->buffers[index];
@@ -192,7 +192,7 @@ bool AlmanacD3D12Backend::record(std::uint32_t index) noexcept
     auto* commands = resources_->commands.get();
     if (FAILED(allocator->lpVtbl->Reset(allocator))
         || FAILED(commands->lpVtbl->Reset(commands, allocator, nullptr))) {
-        return false;
+        return AlmanacRecordResult::failed;
     }
 
     D3D12_RESOURCE_BARRIER barrier{};
@@ -202,15 +202,18 @@ bool AlmanacD3D12Backend::record(std::uint32_t index) noexcept
     commands->lpVtbl->ResourceBarrier(commands, 1, &barrier);
     commands->lpVtbl->OMSetRenderTargets(commands, 1, &buffer.rtv, FALSE, nullptr);
 
-    const bool drew = draw_(context_, {commands, index, desc.Width, desc.Height, static_cast<std::uint32_t>(desc.Format)});
+    const auto result = draw_(context_, {commands, index, desc.Width, desc.Height,
+                                         static_cast<std::uint32_t>(desc.Format)});
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     commands->lpVtbl->ResourceBarrier(commands, 1, &barrier);
-    if (FAILED(commands->lpVtbl->Close(commands)) || !drew) {
-        return false;
+    if (FAILED(commands->lpVtbl->Close(commands))) {
+        return AlmanacRecordResult::failed;
     }
-    resources_->recorded = index;
-    return true;
+    if (result == AlmanacRecordResult::recorded) {
+        resources_->recorded = index;
+    }
+    return result;
 }
 
 void AlmanacD3D12Backend::execute(std::uint32_t index) noexcept

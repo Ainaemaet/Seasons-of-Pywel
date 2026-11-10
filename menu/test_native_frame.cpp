@@ -154,7 +154,7 @@ class FrameBackendDouble final : public AlmanacFrameBackend {
 public:
     AlmanacFrameCompletion completed{};
     bool preparation_succeeds = true;
-    bool recording_succeeds = true;
+    AlmanacRecordResult recording = AlmanacRecordResult::recorded;
     bool signaling_succeeds = true;
     unsigned preparations = 0;
     unsigned recordings = 0;
@@ -174,10 +174,10 @@ public:
 
     AlmanacFrameCompletion completion() noexcept override { return completed; }
 
-    bool record(std::uint32_t) noexcept override
+    AlmanacRecordResult record(std::uint32_t) noexcept override
     {
         ++recordings;
-        return recording_succeeds;
+        return recording;
     }
 
     void execute(std::uint32_t) noexcept override
@@ -227,9 +227,13 @@ void check_frame_resources()
             && resources.draw(fixture.present, 2) == Result::skipped && backend.recordings == 0,
             "nonblocking Present or invalid buffer reached the backend");
 
+    backend.recording = AlmanacRecordResult::deferred;
+    require(resources.draw(fixture.present, 0) == Result::skipped && backend.recordings == 1
+            && backend.executions == 0 && backend.signals == 0, "pending texture submitted a frame");
+    backend.recording = AlmanacRecordResult::recorded;
     require(resources.draw(fixture.present, 0) == Result::submitted && backend.fence_queued == 1,
-            "first buffer did not submit");
-    require(resources.draw(fixture.present, 0) == Result::skipped && backend.recordings == 1,
+            "buffer did not submit after its textures became ready");
+    require(resources.draw(fixture.present, 0) == Result::skipped && backend.recordings == 2,
             "in-flight allocator was reused");
     require(resources.draw(fixture.present, 1) == Result::submitted && backend.fence_queued == 2,
             "free buffer was unnecessarily blocked");
@@ -279,15 +283,18 @@ void check_frame_failures()
 
     fixture.advance_generation();
     backend.preparation_succeeds = true;
-    backend.recording_succeeds = false;
+    backend.recording = AlmanacRecordResult::failed;
     require(resources.accept_creation(fixture.creation, 2) && resources.prepare(), "new frame preparation failed");
     require(resources.draw(fixture.present, 0) == Result::skipped && backend.executions == 0,
             "failed recording submitted commands");
+    backend.recording = AlmanacRecordResult::recorded;
+    require(resources.draw(fixture.present, 0) == Result::skipped && backend.recordings == 1,
+            "failed recording was treated as a deferral");
     require(resources.begin_teardown(fixture.teardown) && resources.try_release_retired()
             && backend.releases == 1, "idle resources were not released");
 
     fixture.advance_generation();
-    backend.recording_succeeds = true;
+    backend.recording = AlmanacRecordResult::recorded;
     backend.signaling_succeeds = false;
     require(resources.accept_creation(fixture.creation, 2) && resources.prepare(), "device-loss setup failed");
     require(resources.draw(fixture.present, 0) == Result::submitted_without_fence,

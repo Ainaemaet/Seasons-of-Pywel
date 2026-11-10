@@ -40,8 +40,9 @@ struct AlmanacImGuiFrame::View {
     FrameClock::time_point last_frame{};
 };
 
-AlmanacImGuiFrame::AlmanacImGuiFrame(void* profile_module, AlmanacDrawDataSink sink, void* sink_context) noexcept
-    : profile_module_(profile_module), sink_(sink), sink_context_(sink_context)
+AlmanacImGuiFrame::AlmanacImGuiFrame(void* profile_module, AlmanacTextureRequests textures,
+                                     AlmanacDrawDataSink sink, void* sink_context) noexcept
+    : profile_module_(profile_module), textures_(textures), sink_(sink), sink_context_(sink_context)
 {
 }
 
@@ -49,7 +50,7 @@ AlmanacImGuiFrame::~AlmanacImGuiFrame() = default;
 
 bool AlmanacImGuiFrame::initialize() noexcept
 {
-    if (view_ || !profile_module_ || !sink_) {
+    if (view_ || !profile_module_ || !textures_ || !sink_) {
         return false;
     }
     std::unique_ptr<View> view{new (std::nothrow) View};
@@ -82,15 +83,15 @@ ImGuiContext* AlmanacImGuiFrame::context() const noexcept
     return view_ ? view_->context : nullptr;
 }
 
-bool AlmanacImGuiFrame::draw(void* instance, const AlmanacD3D12Target& target) noexcept
+AlmanacRecordResult AlmanacImGuiFrame::draw(void* instance, const AlmanacD3D12Target& target) noexcept
 {
-    return instance && static_cast<AlmanacImGuiFrame*>(instance)->render(target);
+    return instance ? static_cast<AlmanacImGuiFrame*>(instance)->render(target) : AlmanacRecordResult::failed;
 }
 
-bool AlmanacImGuiFrame::render(const AlmanacD3D12Target& target) noexcept
+AlmanacRecordResult AlmanacImGuiFrame::render(const AlmanacD3D12Target& target) noexcept
 {
     if (!view_ || !target.commands || target.width == 0 || target.height == 0) {
-        return false;
+        return AlmanacRecordResult::failed;
     }
 
     const ScopedImGuiContext restore{view_->context};
@@ -117,12 +118,41 @@ bool AlmanacImGuiFrame::render(const AlmanacD3D12Target& target) noexcept
     } catch (...) {
         ImGui::End();
         ImGui::EndFrame();
-        return false;
+        return AlmanacRecordResult::failed;
     }
     ImGui::End();
     ImGui::Render();
     auto* data = ImGui::GetDrawData();
-    return data && data->Valid && sink_(sink_context_, target, *data);
+    if (!data || !data->Valid) {
+        return AlmanacRecordResult::failed;
+    }
+    auto* requests = data->Textures;
+    if (requests && !textures_(sink_context_, {requests->Data, static_cast<std::size_t>(requests->Size)})) {
+        return AlmanacRecordResult::failed;
+    }
+    if (data->TotalIdxCount == 0) {
+        return AlmanacRecordResult::deferred;
+    }
+    for (const auto* list : data->CmdLists) {
+        for (const auto& cmd : list->CmdBuffer) {
+            if (cmd.ElemCount == 0 || cmd.UserCallback) {
+                continue;
+            }
+            const auto* texture = cmd.TexRef._TexData;
+            if (texture && texture->Status != ImTextureStatus_OK) {
+                return AlmanacRecordResult::deferred;
+            }
+            if (cmd.TexRef.GetTexID() == ImTextureID_Invalid) {
+                return AlmanacRecordResult::failed;
+            }
+        }
+    }
+
+    // ImGui's DX12 sample renderer uses this pointer to issue blocking updates.
+    data->Textures = nullptr;
+    const bool recorded = sink_(sink_context_, target, *data);
+    data->Textures = requests;
+    return recorded ? AlmanacRecordResult::recorded : AlmanacRecordResult::failed;
 }
 
 }  // namespace pywel::menu
