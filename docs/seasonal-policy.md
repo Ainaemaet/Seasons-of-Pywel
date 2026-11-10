@@ -187,9 +187,17 @@ verifies the existing active body and shape witness, requires a finite,
 right-handed rigid basis and preserves the position residual in double
 precision.
 
-The gameplay adapter still needs an owned copy of the live body, its
-compound shape and the matching fluid height before it can admit the
-registered footprint.
+The copied-record join keeps the Scene address and generation, Mesh
+address and PAMI lifetime with the selected attachment through token
+creation and world binding. It checks that the body pose and classified
+fluid hit came from the same bound token, full handle, body and top shape.
+The named placement still requires its original package delivery. The
+join keeps measured fluid Y separate from the body's translation.
+
+The gameplay adapter still needs a protected observation of the live
+compound and a hit at the marked point before it can admit the registered
+footprint. The offline join does not establish that the hull, render
+surface or sampled fluid covers the full opening.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.

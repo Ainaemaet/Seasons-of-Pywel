@@ -27,6 +27,15 @@ struct NativeWaterSourceCopy {
     CopiedNativeBytes path_text;
 };
 
+struct NativeWaterSceneLifetime {
+    PamiResourceLifetime resource;
+    std::uint64_t scene_address;
+    std::uint64_t scene_generation;
+    std::uint64_t mesh_address;
+
+    bool operator==(const NativeWaterSceneLifetime&) const = default;
+};
+
 struct ObservedWaterSource {
     std::uint64_t image_base;
     PamiResourceLifetime resource;
@@ -35,6 +44,11 @@ struct ObservedWaterSource {
     std::uint64_t scene_address;
     std::uint64_t scene_generation;
     std::uint64_t mesh_address;
+
+    NativeWaterSceneLifetime lifetime() const noexcept
+    {
+        return {resource, scene_address, scene_generation, mesh_address};
+    }
 };
 
 enum class NativeWaterAttachmentRole { cold, summer };
@@ -56,6 +70,9 @@ struct ObservedWaterAttachment {
     std::uint64_t image_base;
     std::uint64_t address;
     std::uint64_t generation;
+    NativeWaterSceneLifetime source;
+
+    bool operator==(const ObservedWaterAttachment&) const = default;
 };
 
 // Identify a selected attachment from the named PAMI Mesh. The caller owns
@@ -79,6 +96,8 @@ struct ObservedWaterToken {
     ObservedWaterAttachment attachment;
     std::uint64_t token;
     std::uint64_t creation_id;
+
+    bool operator==(const ObservedWaterToken&) const = default;
 };
 
 // Match one token store from the same attachment lifetime. A matching token
@@ -109,6 +128,8 @@ struct BoundNativeWaterToken {
     ObservedWaterToken token;
     std::uint64_t world;
     std::uint64_t world_generation;
+
+    bool operator==(const BoundNativeWaterToken&) const = default;
 };
 
 // Bind a witnessed token store to the world that actually produced it.
@@ -485,5 +506,19 @@ std::optional<ObservedWaterSource> decode_native_water_source(
 std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
     const ObservedWaterSource& source, const RetainedPamiCopy& retained,
     const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored) noexcept;
+
+struct QualifiedNativeWaterSurface {
+    AuthoredWaterIdentity placement;
+    ObservedWaterBodyPose pose;
+    float fluid_hit_y;
+};
+
+// Join matched observations while the collector owns the same Scene,
+// attachment, world, body and shape. The placement views the copied source
+// path. The hit's height is separate from render and collision geometry.
+std::optional<QualifiedNativeWaterSurface> qualify_native_water_surface(
+    const ObservedWaterSource& source, const RetainedPamiCopy& retained,
+    const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored,
+    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit) noexcept;
 
 }  // namespace pywel

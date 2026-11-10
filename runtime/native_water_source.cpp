@@ -282,11 +282,11 @@ std::optional<ObservedWaterAttachment> match_native_water_attachment(
     const bool companion = value_at<std::uint64_t>(mesh, 0x248) == copy.attachment.address;
     if (primary && !companion && table == source.image_base + cold_attachment_vtable) {
         return ObservedWaterAttachment{NativeWaterAttachmentRole::cold, source.image_base,
-                                       copy.attachment.address, copy.attachment_generation};
+                                       copy.attachment.address, copy.attachment_generation, source.lifetime()};
     }
     if (companion && !primary && table == source.image_base + summer_attachment_vtable) {
         return ObservedWaterAttachment{NativeWaterAttachmentRole::summer, source.image_base,
-                                       copy.attachment.address, copy.attachment_generation};
+                                       copy.attachment.address, copy.attachment_generation, source.lifetime()};
     }
     return std::nullopt;
 }
@@ -882,6 +882,26 @@ std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
         return std::nullopt;
     }
     return AuthoredWaterIdentity{authored.root, source.pami_path, source.scene_uuid};
+}
+
+std::optional<QualifiedNativeWaterSurface> qualify_native_water_surface(
+    const ObservedWaterSource& source, const RetainedPamiCopy& retained,
+    const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored,
+    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit) noexcept
+{
+    const auto& shape = pose.shape;
+    const auto& attachment = hit.token.token.attachment;
+    if (shape.token != hit.token || shape.handle != hit.handle || shape.body != hit.body
+        || shape.shape != hit.top_shape || !std::isfinite(hit.world_y)
+        || attachment.image_base != source.image_base || attachment.source != source.lifetime()) {
+        return std::nullopt;
+    }
+
+    const auto placement = qualify_native_water_origin(source, retained, delivered, authored);
+    if (!placement) {
+        return std::nullopt;
+    }
+    return QualifiedNativeWaterSurface{*placement, pose, hit.world_y};
 }
 
 }  // namespace pywel

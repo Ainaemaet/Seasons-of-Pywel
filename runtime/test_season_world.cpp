@@ -301,7 +301,7 @@ struct WaterSourceFixture {
         parent_path = path;
     }
 
-    void verify_attachment_selection()
+    void verify_attachment_selection(const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery)
     {
         std::array<std::uint8_t, 0x250> selected_mesh{};
         std::array<std::uint8_t, 0x1b8> cold{};
@@ -333,7 +333,7 @@ struct WaterSourceFixture {
                 "typed primary slot was refused");
         require(summer_identity && summer_identity->role == NativeWaterAttachmentRole::summer,
                 "typed companion slot was refused");
-        verify_token_writes(*cold_identity, *summer_identity, cold, summer);
+        verify_token_writes(*source, asset, delivery, *cold_identity, *summer_identity, cold, summer);
 
         auto invalid = selected;
         invalid.selector_return_rva = 0x36e4548;
@@ -374,10 +374,10 @@ struct WaterSourceFixture {
         require(!match_native_water_attachment(*source, selected), "attachment without selector retain flag admitted");
     }
 
-    static void verify_token_writes(const ObservedWaterAttachment& cold_identity,
-                                    const ObservedWaterAttachment& summer_identity,
-                                    std::array<std::uint8_t, 0x1b8>& cold,
-                                    std::array<std::uint8_t, 0x1c8>& summer)
+    void verify_token_writes(const ObservedWaterSource& source, const AuthoredWaterAsset& asset,
+                             const DeliveredWaterAsset& delivery, const ObservedWaterAttachment& cold_identity,
+                             const ObservedWaterAttachment& summer_identity,
+                             std::array<std::uint8_t, 0x1b8>& cold, std::array<std::uint8_t, 0x1c8>& summer)
     {
         constexpr std::uint64_t cold_token = 0x340a921;
         constexpr std::uint64_t summer_token = 0x440a922;
@@ -405,8 +405,8 @@ struct WaterSourceFixture {
         require(appended_token && appended_token->token == summer_token,
                 "Summer append with an earlier token was refused");
         verify_retirement(*scalar_token, *appended_token, scalar.attachment, entry.attachment);
-        verify_membership(*scalar_token);
-        verify_membership(*appended_token);
+        verify_membership(*scalar_token, source, asset, delivery);
+        verify_membership(*appended_token, source, asset, delivery);
 
         auto invalid = scalar;
         invalid.executed_store_rva = 0x3a0414a;
@@ -454,7 +454,8 @@ struct WaterSourceFixture {
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
-    static void verify_membership(const ObservedWaterToken& token)
+    void verify_membership(const ObservedWaterToken& token, const ObservedWaterSource& source,
+                           const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery) const
     {
         constexpr std::uint64_t world_address = 0x310000;
         constexpr std::uint64_t context_address = 0x320000;
@@ -622,6 +623,7 @@ struct WaterSourceFixture {
                 && surface->top_shape == shape_address && surface->world_y == world_y
                 && surface->world_y != translation[1],
                 "classified water hit did not yield its converted Y");
+        verify_surface_binding(source, asset, delivery, *pose, *surface);
         auto unrelated_hit = surface_hit;
         unrelated_hit.query_return_rva = 0x7d816f;
         require(!match_surface(unrelated_hit), "clearance query admitted as a water surface");
@@ -858,6 +860,51 @@ struct WaterSourceFixture {
                 "direct active body mass-property dispatch refused");
     }
 
+    void verify_surface_binding(const ObservedWaterSource& source, const AuthoredWaterAsset& asset,
+                                const DeliveredWaterAsset& delivery, const ObservedWaterBodyPose& pose,
+                                const ObservedWaterSurfaceHit& hit) const
+    {
+        const auto qualify = [&](const ObservedWaterSource& placement, const DeliveredWaterAsset& package,
+                                 const ObservedWaterBodyPose& body_pose, const ObservedWaterSurfaceHit& sample) {
+            return qualify_native_water_surface(placement, retained, package, asset, body_pose, sample);
+        };
+        const auto result = qualify(source, delivery, pose, hit);
+        const AuthoredWaterIdentity expected{asset.root, asset.pami_path, source.scene_uuid};
+        require(result && result->placement == expected && result->pose.translation == pose.translation
+                && result->fluid_hit_y == hit.world_y && result->fluid_hit_y != result->pose.translation[1],
+                "same-placement body and fluid hit were not joined");
+
+        auto other_scene = source;
+        other_scene.scene_address++;
+        other_scene.scene_uuid[0]++;
+        require(!qualify(other_scene, delivery, pose, hit), "another Scene sharing the PAMI was joined");
+        other_scene = source;
+        other_scene.scene_generation++;
+        require(!qualify(other_scene, delivery, pose, hit), "reused Scene address was joined");
+        other_scene = source;
+        other_scene.mesh_address++;
+        require(!qualify(other_scene, delivery, pose, hit), "another Mesh in the Scene was joined");
+        auto other_delivery = delivery;
+        other_delivery.decoded_sha256[0] ^= 1;
+        require(!qualify(source, other_delivery, pose, hit), "unverified package was joined");
+
+        auto other_hit = hit;
+        other_hit.token.world_generation++;
+        require(!qualify(source, delivery, pose, other_hit), "reused world address was joined");
+        other_hit = hit;
+        other_hit.token.token.creation_id++;
+        require(!qualify(source, delivery, pose, other_hit), "recreated token was joined");
+        other_hit = hit;
+        other_hit.token.token.attachment.source.resource.generation++;
+        require(!qualify(source, delivery, pose, other_hit), "recycled PAMI was joined");
+        other_hit = hit;
+        other_hit.handle += 0x01000000;
+        require(!qualify(source, delivery, pose, other_hit), "recycled body handle was joined");
+        other_hit = hit;
+        other_hit.top_shape++;
+        require(!qualify(source, delivery, pose, other_hit), "another top shape was joined");
+    }
+
     static void verify_retirement(const ObservedWaterToken& cold, const ObservedWaterToken& summer,
                                   CopiedNativeBytes cold_bytes, CopiedNativeBytes summer_bytes)
     {
@@ -1072,6 +1119,7 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
     const auto joined = qualify_native_water_origin(*source, parent, delivery, river);
     require(joined == nas,
             "qualified payload did not match the authored water identity");
+    fixture.verify_attachment_selection(river, delivery);
 
     auto mismatched_parent = parent;
     mismatched_parent.resource.generation--;
@@ -2233,7 +2281,6 @@ void verify(std::span<const std::uint32_t> climate)
     require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
             && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");
     source_fixture.verify_refusals();
-    source_fixture.verify_attachment_selection();
     source_fixture.verify_stream_removal();
     const auto rooted = verify_pami_delivery(nas, source_fixture);
     const LocatedWaterSite river{WaterKind::river, -10141.0f, -4437.0f,
