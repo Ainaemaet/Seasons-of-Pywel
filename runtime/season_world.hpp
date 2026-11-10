@@ -237,8 +237,13 @@ public:
 
 private:
     friend class SeasonFieldStream;
+    friend class FieldObserverCallbacks;
 
     void discard_retired_field() noexcept;
+    std::optional<NativeFieldCapture> qualify_frame(const CopiedSeasonFrame& frame) const noexcept;
+    std::optional<SeasonalFieldPlan> plan_qualified(
+        const CopiedSeasonFrame& frame, const NativeFieldCapture& field, const WaterSettings& water_settings,
+        const OriginalClimateMap& original, ClimateTexelRect area);
 
     std::optional<CalendarSettings> settings_;
     ClientFieldCollector fields_;
@@ -325,6 +330,8 @@ public:
     void report_loss() noexcept;
     bool accepting() const noexcept;
     bool allow_planning(std::uint64_t thread) noexcept;
+    // A callback copy expires when any later event reaches the owner.
+    bool allow_planning(std::uint64_t thread, std::uint64_t sequence) noexcept;
     std::optional<CopiedSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                              NativeRangeReader read, void* context) noexcept;
 

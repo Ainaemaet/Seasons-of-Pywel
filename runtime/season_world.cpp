@@ -363,11 +363,9 @@ void SeasonSession::discard_retired_field() noexcept
     }
 }
 
-std::optional<SeasonalFieldPlan> SeasonSession::plan(
-    const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
-    const OriginalClimateMap& original, ClimateTexelRect area)
+std::optional<NativeFieldCapture> SeasonSession::qualify_frame(const CopiedSeasonFrame& frame) const noexcept
 {
-    if (!settings_ || selected_ != frame.selection || frame.sequence <= last_frame_) {
+    if (selected_ != frame.selection || frame.sequence <= last_frame_) {
         return std::nullopt;
     }
     const auto before = frame.before.phase(frame.selection);
@@ -378,8 +376,22 @@ std::optional<SeasonalFieldPlan> SeasonSession::plan(
     const auto clock = frame.clock
         ? frame.after.time(frame.clock->site, frame.clock->producer, frame.clock->selection, frame.clock->record)
         : std::nullopt;
-    const auto field = fields_.capture(*before, *after, clock);
-    if (!field) {
+    return fields_.capture(*before, *after, clock);
+}
+
+std::optional<SeasonalFieldPlan> SeasonSession::plan(
+    const CopiedSeasonFrame& frame, const WaterSettings& water_settings,
+    const OriginalClimateMap& original, ClimateTexelRect area)
+{
+    const auto field = qualify_frame(frame);
+    return field ? plan_qualified(frame, *field, water_settings, original, area) : std::nullopt;
+}
+
+std::optional<SeasonalFieldPlan> SeasonSession::plan_qualified(
+    const CopiedSeasonFrame& frame, const NativeFieldCapture& field, const WaterSettings& water_settings,
+    const OriginalClimateMap& original, ClimateTexelRect area)
+{
+    if (!settings_) {
         return std::nullopt;
     }
 
@@ -388,7 +400,7 @@ std::optional<SeasonalFieldPlan> SeasonSession::plan(
     last_frame_ = frame.sequence;
     requested_climate_.reset();
     auto plan = plan_seasonal_field(*settings_,
-        {*field, {}, frame.water, frame.contacts, frame.upstream_feeds}, water_settings, original, area);
+        {field, {}, frame.water, frame.contacts, frame.upstream_feeds}, water_settings, original, area);
     if (plan) {
         requested_climate_ = plan->climate;
     }
@@ -661,6 +673,11 @@ bool FieldCaptureIngress::allow_planning(std::uint64_t thread) noexcept
     return false;
 }
 
+bool FieldCaptureIngress::allow_planning(std::uint64_t thread, std::uint64_t sequence) noexcept
+{
+    return allow_planning(thread) && sequence != 0 && sequence == ordinal_;
+}
+
 std::optional<CopiedSeasonFrame> FieldCaptureIngress::observe(
     std::uint64_t thread, const CopiedFieldContext& captured, NativeRangeReader read, void* context) noexcept
 {
@@ -841,7 +858,8 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     const OriginalClimateMap& original, ClimateTexelRect area, const std::optional<CopiedFieldWater>& water)
 {
     const auto admission = admit();
-    if (!admission || captured.lifetime_ != lifetime_ || !ingress_.allow_planning(thread)) {
+    if (!admission || captured.lifetime_ != lifetime_
+        || !ingress_.allow_planning(thread, captured.frame_.sequence)) {
         return std::nullopt;
     }
     auto frame = captured.frame_;
@@ -854,9 +872,13 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
         frame.contacts = water->contacts;
         frame.upstream_feeds = water->upstream_feeds;
     }
+    const auto field = session_.qualify_frame(frame);
+    if (!field) {
+        return std::nullopt;
+    }
     std::optional<CalendarSettings> edit;
     {
-        // The game frame may skip a pending edit while the UI is writing it.
+        // Only a qualified frame may consume an edit. A contended lock leaves it queued.
         const std::unique_lock lock(calendar_mutex_, std::try_to_lock);
         if (lock) {
             edit = std::exchange(pending_calendar_, std::nullopt);
@@ -865,8 +887,8 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     if (edit) {
         session_.update_calendar_settings(*edit);
     }
-    auto planned = session_.plan(frame, water_settings, original, area);
-    return open() && ingress_.allow_planning(thread) ? std::move(planned) : std::nullopt;
+    auto planned = session_.plan_qualified(frame, *field, water_settings, original, area);
+    return open() && ingress_.allow_planning(thread, frame.sequence) ? std::move(planned) : std::nullopt;
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,

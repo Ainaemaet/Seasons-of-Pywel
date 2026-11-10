@@ -1868,7 +1868,8 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     SessionFieldFixture native;
 
     const auto frame = [&](auto& capture, SessionFieldFixture& f, bool include_clock,
-                           NativeRangeReader return_reader = nullptr, void* return_context = nullptr) {
+                           NativeRangeReader return_reader = nullptr, void* return_context = nullptr,
+                           bool continue_selection = false) {
         const auto packet = [&](std::uint32_t rva, std::uint64_t stack) {
             CopiedFieldContext context{};
             context.rip = f.copy.image_base + rva;
@@ -1910,26 +1911,30 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             require(!send(context), "owner call yielded a planning frame before its return");
         };
 
-        f.snapshot(0xffff, 9);
-        open();
-        auto selected = packet(native_field_selection_store, f.select_stack);
-        selected.rbp = f.select_stack + 0x100;
-        selected.rdi = 4;
-        selected.r14 = f.copy.field.address;
-        require(!send(selected), "selection store yielded a planning frame");
-        f.snapshot(4, 9);
-        require(!send(packet(native_field_selection_next, f.select_stack)), "selection yielded a ready field");
-        owner_call();
-        require(!send(packet(native_field_owner_update_return, f.caller_stack)),
-                "owner return without ordinary completion yielded a ready field");
+        if (!continue_selection) {
+            f.snapshot(0xffff, 9);
+            open();
+            auto selected = packet(native_field_selection_store, f.select_stack);
+            selected.rbp = f.select_stack + 0x100;
+            selected.rdi = 4;
+            selected.r14 = f.copy.field.address;
+            require(!send(selected), "selection store yielded a planning frame");
+            f.snapshot(4, 9);
+            require(!send(packet(native_field_selection_next, f.select_stack)), "selection yielded a ready field");
+            owner_call();
+            require(!send(packet(native_field_owner_update_return, f.caller_stack)),
+                    "owner return without ordinary completion yielded a ready field");
 
-        f.snapshot(4, 0x17);
-        open();
-        auto terminal = packet(native_field_completion_store, f.caller_stack - 0x1f0);
-        terminal.r13 = f.copy.controller.address;
-        require(!send(terminal), "ordinary pre-store yielded a planning frame");
-        f.snapshot(4, 0x18);
-        require(!send(packet(native_field_completion_next, terminal.rsp)), "terminal store yielded a planning frame");
+            f.snapshot(4, 0x17);
+            open();
+            auto terminal = packet(native_field_completion_store, f.caller_stack - 0x1f0);
+            terminal.r13 = f.copy.controller.address;
+            require(!send(terminal), "ordinary pre-store yielded a planning frame");
+            f.snapshot(4, 0x18);
+            require(!send(packet(native_field_completion_next, terminal.rsp)), "terminal store yielded a planning frame");
+        } else {
+            open();
+        }
         owner_call();
 
         auto clock = packet(native_field_clock_store, f.getter_stack);
@@ -2037,6 +2042,27 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             && edited_plan->world.calendar->season == *profiles.fixed->fixed_season
             && !edited_plan->world.calendar->day,
             "frame owner did not use the confirmed fixed selection");
+    const auto skipped = frame(edited, edited_native, true, nullptr, nullptr, true);
+    const auto latest = frame(edited, edited_native, true, nullptr, nullptr, true);
+    require(skipped && latest && skipped->frame().selection == latest->frame().selection
+            && skipped->frame().sequence < latest->frame().sequence,
+            "fixture failed to capture successive frames of the same field");
+    require(edited.queue_calendar_settings(*profiles.calendar)
+            && !edited.plan(thread, *edit_frame, {}, original, area)
+            && !edited.plan(thread, *skipped, {}, original, area),
+            "duplicate or superseded frame was allowed to apply the pending profile");
+    const auto later_plan = edited.plan(thread, *latest, {}, original, area);
+    require(later_plan && later_plan->world.calendar && later_plan->world.calendar->day
+            && later_plan->world.calendar->day->number == 4,
+            "the latest frame did not apply the confirmed day-driven profile");
+
+    FieldObserverCallbacks unconfigured(std::nullopt, 0x140000000, thread);
+    SessionFieldFixture unconfigured_native;
+    const auto profile_frame = frame(unconfigured, unconfigured_native, true);
+    require(profile_frame && unconfigured.queue_calendar_settings(*profiles.fixed)
+            && unconfigured.plan(thread, *profile_frame, {}, original, area),
+            "a qualified frame could not apply the first confirmed profile");
+
     edited.report_loss();
     require(!edited.queue_calendar_settings(*profiles.calendar),
             "a lost field callback accepted a settings edit");
