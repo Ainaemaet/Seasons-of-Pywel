@@ -488,6 +488,16 @@ pointer to its +0xd0 actor and acquire a guard. The identity test at
 the session selection and the guarded actor to agree, without
 admitting the alternate predicate by itself.
 
+The separate offline player-hit matcher qualifies the fallback returning
+at 0x7d62f4. The fallback receiver is the status object. Its +0x68
+context links to the typed actor at +0x08. The replay checks the current
+session selection, the actor's user link and the user's main actor, and
+requires the successful CommonActor guard from the selected-player path
+at 0x5e21bb. It then matches the first class-8 hit against the same active
+water body through the existing matcher. The caller must supply the
+nested hit and the separate ownership witness under their protected
+lifetimes. No native collection or invocation is wired to this replay.
+
 The scalar update is part of position correction. The actor-list
 update reaches 0x976b70 through 0x9463d0. One of its paths reaches
 0x98cad0 through 0x9775a0 and 0x960460. The correction uses the

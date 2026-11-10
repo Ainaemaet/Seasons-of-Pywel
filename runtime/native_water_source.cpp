@@ -35,6 +35,11 @@ constexpr std::uint32_t water_hit_converter_return = 0x3cfc743;
 constexpr std::uint32_t water_classification_return = 0x7d80cf;
 constexpr std::uint32_t water_hit_shape_return = 0x3cfad2a;
 constexpr std::uint64_t water_hit_origin = 0x71c08f0;
+constexpr std::uint32_t water_status_fallback_return = 0x7d62f4;
+constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
+constexpr std::uint64_t actor_session_slot = 0x71c0100;
+constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
+constexpr std::array<std::uint64_t, 3> client_actor_vtables{0x5914848, 0x5914d58, 0x5915278};
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
@@ -579,6 +584,43 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
 
     return ObservedWaterSurfaceHit{token, value_at<std::uint32_t>(active.body.bytes, 0x50),
                                    copy.returned_body, copy.returned_top_shape, position};
+}
+
+std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    if (copy.fallback_return_rva != water_status_fallback_return
+        || copy.main_player_guard_return_rva != selected_player_guard_return
+        || image == 0 || image > max_address - actor_session_slot - 7
+        || !present(copy.status, 0x70) || !present(copy.actor_context, 0x10)
+        || !present(copy.actor, 0xa8) || !present(copy.session_slot, 8)
+        || !present(copy.session, 0x38) || !present(copy.actor_manager, 0x60)
+        || !present(copy.selected_user, 0xd8) || !present(copy.main_player_guard, 0x11)) {
+        return std::nullopt;
+    }
+
+    const auto actor_vtable = value_at<std::uint64_t>(copy.actor.bytes, 0);
+    const bool typed_actor = actor_vtable >= image
+        && std::ranges::find(client_actor_vtables, actor_vtable - image) != client_actor_vtables.end();
+    if (!typed_actor || copy.fallback_receiver != copy.status.address
+        || value_at<std::uint64_t>(copy.status.bytes, 0x68) != copy.actor_context.address
+        || value_at<std::uint64_t>(copy.actor_context.bytes, 8) != copy.actor.address
+        || copy.actor.bytes[0x94] == 0 || copy.session_slot.address != image + actor_session_slot
+        || value_at<std::uint64_t>(copy.session_slot.bytes, 0) != copy.session.address
+        || value_at<std::uint64_t>(copy.session.bytes, 0x30) != copy.actor_manager.address
+        || value_at<std::uint64_t>(copy.actor_manager.bytes, 0x58) != copy.selected_user.address
+        || value_at<std::uint64_t>(copy.actor.bytes, 0xa0) != copy.selected_user.address
+        || value_at<std::uint64_t>(copy.selected_user.bytes, 0xd0) != copy.actor.address
+        || copy.main_player_guard_receiver != copy.actor.address
+        || value_at<std::uint64_t>(copy.main_player_guard.bytes, 0) != image + common_actor_guard_vtable
+        || value_at<std::uint64_t>(copy.main_player_guard.bytes, 8) != copy.actor.address
+        || copy.main_player_guard.bytes[0x10] != 1) {
+        return std::nullopt;
+    }
+
+    return match_native_water_surface_hit(token, active, copy.hit, world);
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

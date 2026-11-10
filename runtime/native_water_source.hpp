@@ -246,6 +246,29 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativePlayerWaterSurfaceHitCopy {
+    std::uint32_t fallback_return_rva;
+    std::uint64_t fallback_receiver;
+    std::uint32_t main_player_guard_return_rva;
+    std::uint64_t main_player_guard_receiver;
+    NativeWaterSurfaceHitCopy hit;
+    CopiedNativeBytes status;
+    CopiedNativeBytes actor_context;
+    CopiedNativeBytes actor;
+    CopiedNativeBytes session_slot;
+    CopiedNativeBytes session;
+    CopiedNativeBytes actor_manager;
+    CopiedNativeBytes selected_user;
+    CopiedNativeBytes main_player_guard;
+};
+
+// The caller supplies the first hit nested in this status invocation and the
+// matching selected-player witness, copied while the lifetimes are protected.
+// This qualifies ownership for replay. It makes no locomotion decision.
+std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

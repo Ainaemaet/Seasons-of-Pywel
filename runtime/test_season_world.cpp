@@ -637,6 +637,91 @@ struct WaterSourceFixture {
                 && surface->world_position[1] != translation[1],
                 "classified water hit did not yield its converted position");
         verify_surface_binding(source, asset, delivery, *pose, *surface);
+        constexpr std::uint64_t status_address = 0x510000;
+        constexpr std::uint64_t player_context_address = 0x520000;
+        constexpr std::uint64_t player_address = 0x530000;
+        constexpr std::uint64_t session_address = 0x540000;
+        constexpr std::uint64_t manager_address = 0x550000;
+        constexpr std::uint64_t user_address = 0x560000;
+        constexpr std::uint64_t guard_address = 0x570000;
+        std::array<std::uint8_t, 0x70> player_status{};
+        std::array<std::uint8_t, 0x10> player_context{};
+        std::array<std::uint8_t, 0xa8> player{};
+        std::array<std::uint8_t, 8> session_slot{};
+        std::array<std::uint8_t, 0x38> session{};
+        std::array<std::uint8_t, 0x60> actor_manager{};
+        std::array<std::uint8_t, 0xd8> selected_user{};
+        std::array<std::uint8_t, 0x11> main_guard{};
+        put(player_status, 0x68, player_context_address);
+        put(player_context, 8, player_address);
+        put(player, 0, image + 0x5914848);
+        player[0x94] = 1;
+        put(player, 0xa0, user_address);
+        put(session_slot, 0, session_address);
+        put(session, 0x30, manager_address);
+        put(actor_manager, 0x58, user_address);
+        put(selected_user, 0xd0, player_address);
+        put(main_guard, 0, image + 0x5900468);
+        put(main_guard, 8, player_address);
+        main_guard[0x10] = 1;
+        const NativePlayerWaterSurfaceHitCopy player_hit{
+            0x7d62f4, status_address, 0x5e21bb, player_address, surface_hit,
+            {status_address, player_status}, {player_context_address, player_context}, {player_address, player},
+            {image + 0x71c0100, session_slot}, {session_address, session},
+            {manager_address, actor_manager}, {user_address, selected_user}, {guard_address, main_guard}
+        };
+        const auto match_player_surface = [&](const NativePlayerWaterSurfaceHitCopy& copy) {
+            return match_native_player_water_surface_hit(*bound, active, copy, copied_world);
+        };
+        const auto player_surface = match_player_surface(player_hit);
+        require(player_surface && player_surface->body == surface->body
+                && player_surface->world_position == surface->world_position,
+                "the selected player's guarded status hit was refused");
+        auto wrong_owner = player_hit;
+        wrong_owner.fallback_receiver++;
+        require(!match_player_surface(wrong_owner), "unrelated status invocation admitted");
+        wrong_owner = player_hit;
+        wrong_owner.fallback_return_rva++;
+        require(!match_player_surface(wrong_owner), "a different status caller was admitted");
+        wrong_owner = player_hit;
+        wrong_owner.main_player_guard_receiver++;
+        require(!match_player_surface(wrong_owner), "guard invoked on another actor admitted");
+        wrong_owner = player_hit;
+        wrong_owner.main_player_guard_return_rva = 0x6f49df;
+        require(!match_player_surface(wrong_owner), "guard from another native route admitted");
+        wrong_owner = player_hit;
+        wrong_owner.hit.query_return_rva = 0x98ccf4;
+        wrong_owner.hit.classification = 0x38;
+        require(!match_player_surface(wrong_owner), "separate position-correction hit admitted");
+        wrong_owner = player_hit;
+        wrong_owner.main_player_guard = {};
+        require(!match_player_surface(wrong_owner), "missing main-player guard admitted");
+        main_guard[0x10] = 0;
+        require(!match_player_surface(player_hit), "failed main-player guard admitted");
+        main_guard[0x10] = 1;
+        put(main_guard, 8, player_address + 8);
+        require(!match_player_surface(player_hit), "guard for another actor admitted");
+        put(main_guard, 8, player_address);
+        put(main_guard, 0, image + 0x5946978);
+        require(!match_player_surface(player_hit), "user guard admitted as a main-player actor guard");
+        put(main_guard, 0, image + 0x5900468);
+        put(selected_user, 0xd0, player_address + 8);
+        require(!match_player_surface(player_hit), "a different main-player actor admitted");
+        put(selected_user, 0xd0, player_address);
+        put(actor_manager, 0x58, user_address + 8);
+        require(!match_player_surface(player_hit), "unselected user admitted");
+        put(actor_manager, 0x58, user_address);
+        put(player_context, 8, player_address + 8);
+        require(!match_player_surface(player_hit), "unrelated context actor admitted");
+        put(player_context, 8, player_address);
+        player[0x94] = 0;
+        require(!match_player_surface(player_hit), "inactive player identity admitted");
+        player[0x94] = 1;
+        put(player, 0, image + 0x5900468);
+        require(!match_player_surface(player_hit), "untyped player admitted");
+        put(player, 0, image + 0x5914848);
+        require(match_player_surface(player_hit).has_value(), "restored player witness refused");
+
         auto unrelated_hit = surface_hit;
         unrelated_hit.query_return_rva = 0x7d816f;
         require(!match_surface(unrelated_hit), "clearance query admitted as a water surface");
