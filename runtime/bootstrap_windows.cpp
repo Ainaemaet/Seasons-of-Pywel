@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <sstream>
 
@@ -223,6 +224,60 @@ constexpr DiskDigest field_capture_profile{
     0x17, 0x54, 0xee, 0x02, 0x1e, 0xc3, 0x4b, 0x72, 0x9c, 0x5f, 0x1e, 0x82, 0x8a, 0x9f, 0x3f, 0xfa,
 };
 
+// Relocation-free code and name windows from the locally audited 9.7.4 proxy.
+constexpr std::array loader_route_windows{
+    DiskWindow{0, 1024, 0},
+    DiskWindow{0, 1024, 0x1f0a0},
+    DiskWindow{0, 1024, 0x1f4a0},
+    DiskWindow{0, 1024, 0x1f8a0},
+    DiskWindow{0, 474, 0x1fca0},
+    DiskWindow{0, 27, 0x2188a},  // InitializeASI resolution and indirect call
+    DiskWindow{0, 5, 0x30df3},  // deferred plugin loader call
+    DiskWindow{0, 23, 0x3339c},  // dispatcher claim and plugin load
+    DiskWindow{0, 14, 0x8c050},  // InitializeASI export name
+    DiskWindow{0, 1024, 0x8c540},
+    DiskWindow{0, 80, 0x8c940},
+};
+constexpr DiskDigest loader_route_profile{
+    0xb1, 0x0d, 0x76, 0xfc, 0x89, 0x6d, 0xc9, 0x1c, 0x54, 0x73, 0xe4, 0xeb, 0x81, 0x80, 0x6b, 0x94,
+    0xb5, 0xbc, 0xbd, 0x2a, 0x71, 0x77, 0x72, 0xe2, 0x4b, 0x4d, 0xb6, 0x4d, 0x72, 0x0a, 0x4c, 0x2a,
+};
+struct DeferredWrapper {
+    std::uint32_t return_rva;
+    std::string_view name;
+};
+constexpr std::array deferred_wrappers{
+    DeferredWrapper{0x1f0cd, "AcquireSRWLockExclusive"},
+    DeferredWrapper{0x1f2a8, "CreateEventA"},
+    DeferredWrapper{0x1f308, "CreateEventW"},
+    DeferredWrapper{0x1f371, "CreateFileA"},
+    DeferredWrapper{0x1f3e1, "CreateFileW"},
+    DeferredWrapper{0x1f44d, "FindFirstFileA"},
+    DeferredWrapper{0x1f4b1, "FindFirstFileExA"},
+    DeferredWrapper{0x1f521, "FindFirstFileExW"},
+    DeferredWrapper{0x1f58d, "FindFirstFileW"},
+    DeferredWrapper{0x1f5ed, "FindNextFileA"},
+    DeferredWrapper{0x1f64d, "FindNextFileW"},
+    DeferredWrapper{0x1f887, "GetCmdArguments"},
+    DeferredWrapper{0x1f8d8, "GetCommandLineA"},
+    DeferredWrapper{0x1f918, "GetCommandLineW"},
+    DeferredWrapper{0x1f958, "GetCurrentProcessId"},
+    DeferredWrapper{0x1f9a6, "GetFileAttributesA"},
+    DeferredWrapper{0x1fa04, "GetFileAttributesExA"},
+    DeferredWrapper{0x1fa74, "GetFileAttributesExW"},
+    DeferredWrapper{0x1fad6, "GetFileAttributesW"},
+    DeferredWrapper{0x1fb1d, "GetModuleHandleA"},
+    DeferredWrapper{0x1fb5d, "GetModuleHandleW"},
+    DeferredWrapper{0x1fba4, "GetProcAddress"},
+    DeferredWrapper{0x1fbfc, "GetShortPathNameA"},
+    DeferredWrapper{0x1fc4d, "GetStartupInfoA"},
+    DeferredWrapper{0x1fc8d, "GetStartupInfoW"},
+    DeferredWrapper{0x1fccd, "GetSystemInfo"},
+    DeferredWrapper{0x1fd0d, "GetSystemTimeAsFileTime"},
+    DeferredWrapper{0x1fd5b, "InterlockedCompareExchange"},
+    DeferredWrapper{0x1fe6c, "Sleep"},
+};
+
 struct ProfileFile {
     HANDLE handle;
 
@@ -331,6 +386,19 @@ LoadedImageStatus inspect_current_image(std::span<const DiskWindow> windows, con
     }
     return inspect_mapped_image(windows, profile, reinterpret_cast<std::uintptr_t>(module),
                                 read_current_image, module);
+}
+
+template<class Policy>
+void append_policy(std::ostringstream& report, const char* name, PROCESS_MITIGATION_POLICY kind)
+{
+    Policy policy{};
+    report << ", " << name << '=';
+    if (GetProcessMitigationPolicy(GetCurrentProcess(), kind, &policy, sizeof(policy))) {
+        report << "0x" << std::hex << policy.Flags;
+    } else {
+        const auto error = GetLastError();
+        report << "unavailable(" << std::dec << error << ')';
+    }
 }
 
 const char* describe_loaded_image(LoadedImageStatus status) noexcept
@@ -465,6 +533,68 @@ StartupStatus inspect_startup(
     return status;
 }
 
+std::string_view inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
+                                      NativeRangeReader read, void* context)
+{
+    constexpr auto image_end = loader_route_windows.back().rva + loader_route_windows.back().bytes;
+    if (!read || loader_base == 0 || loader_base > (std::numeric_limits<std::uint64_t>::max)() - image_end
+            || frames.size() < 4
+            || reinterpret_cast<std::uintptr_t>(frames[0]) != loader_base + 0x218a1
+            || reinterpret_cast<std::uintptr_t>(frames[1]) != loader_base + 0x30df8
+            || reinterpret_cast<std::uintptr_t>(frames[2]) != loader_base + 0x333b3) {
+        return {};
+    }
+
+    const auto wrapper = std::ranges::find_if(deferred_wrappers, [&](const DeferredWrapper& candidate) {
+        return reinterpret_cast<std::uintptr_t>(frames[3]) == loader_base + candidate.return_rva;
+    });
+    if (wrapper == deferred_wrappers.end()) {
+        return {};
+    }
+    const auto read_window = [&](const DiskWindow& window, std::span<std::uint8_t> bytes) {
+        return read(context, loader_base + window.rva, bytes) == bytes.size();
+    };
+    return check_windows(loader_route_windows, loader_route_profile, read_window) == HostStatus::matching_disk_profile
+        ? wrapper->name : std::string_view{};
+}
+
+std::string describe_current_startup_witness(std::span<void* const> caller_frames)
+{
+    std::ostringstream report;
+    report << "loader route=";
+    HMODULE proxy = nullptr;
+    if (!caller_frames.empty()
+            && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  static_cast<LPCWSTR>(caller_frames.front()), &proxy)) {
+        const auto wrapper = inspect_loader_route(reinterpret_cast<std::uintptr_t>(proxy), caller_frames,
+                                                   read_current_image, proxy);
+        if (!wrapper.empty()) {
+            report << wrapper;
+            MEMORY_BASIC_INFORMATION origin{};
+            if (caller_frames.size() >= 5 && VirtualQuery(caller_frames[4], &origin, sizeof(origin)) == sizeof(origin)
+                    && origin.Type == MEM_IMAGE && origin.State == MEM_COMMIT) {
+                if (origin.AllocationBase == GetModuleHandleW(nullptr)) {
+                    report << " from game+0x" << std::hex
+                           << reinterpret_cast<std::uintptr_t>(caller_frames[4])
+                                  - reinterpret_cast<std::uintptr_t>(origin.AllocationBase);
+                } else {
+                    report << " from other image";
+                }
+            } else {
+                report << " from unresolved caller";
+            }
+        } else {
+            report << "unrecognized";
+        }
+    } else {
+        report << "unavailable";
+    }
+    append_policy<PROCESS_MITIGATION_DYNAMIC_CODE_POLICY>(report, "dynamic-code flags", ProcessDynamicCodePolicy);
+    append_policy<PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY>(report, "CFG flags", ProcessControlFlowGuardPolicy);
+    append_policy<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(report, "shadow-stack flags", ProcessUserShadowStackPolicy);
+    return report.str();
+}
+
 std::string describe_startup(const StartupStatus& status)
 {
     std::string message = describe_host(status.host);
@@ -510,6 +640,10 @@ std::string describe_startup(const StartupStatus& status)
     if (status.field_image) {
         message += ", field capture ";
         message += describe_loaded_image(*status.field_image);
+    }
+    if (!status.startup_witness.empty()) {
+        message += ", ";
+        message += status.startup_witness;
     }
     if (status.host == HostStatus::matching_disk_profile) {
         message += ", native observation detached";

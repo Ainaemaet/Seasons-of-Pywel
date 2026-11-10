@@ -174,7 +174,14 @@ confirmed field day. A fixed profile records the requested season. An
 unreadable or malformed profile leaves the request unset. The bounded
 `PywelClimate.bootstrap.log` beside the plugin records UTC time, process ID,
 and the startup result. The detached-observer status distinguishes a
-matching image profile from active game observation.
+matching image profile from active game observation. On the qualified host the
+bootstrap also samples its current return stack. It reports a named deferred
+wrapper when the exact loader return chain and mapped proxy windows match.
+When available, it includes the triggering game's return RVA or classifies
+the caller as another image. The log records raw dynamic-code, control-flow
+guard and user shadow-stack flags, or the Windows error for an unavailable
+query. These observations leave native attachment gated on a separately
+verified execution interval.
 The Windows replay uses these same startup results with the copied-field
 session. The session retires pending work when the current owner route is
 lost. ASI startup has no native event subscription or publisher.

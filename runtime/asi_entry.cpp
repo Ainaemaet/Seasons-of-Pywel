@@ -2,7 +2,10 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -25,7 +28,7 @@ std::filesystem::path module_path(HMODULE module)
 
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
-    char line[384]{};
+    char line[640]{};
     SYSTEMTIME now{};
     GetSystemTime(&now);
     const auto message = pywel::describe_startup(status);
@@ -82,6 +85,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
             }
             if (status.host == pywel::HostStatus::matching_disk_profile) {
                 status.field_image = pywel::inspect_current_field_image();
+                std::array<void*, 16> stack{};
+                const auto count = CaptureStackBackTrace(0, static_cast<DWORD>(stack.size()), stack.data(), nullptr);
+                const auto captured = std::span(stack).first(count);
+                const auto caller = std::ranges::find(captured, _ReturnAddress());
+                status.startup_witness = pywel::describe_current_startup_witness(
+                    captured.subspan(static_cast<std::size_t>(caller - captured.begin())));
             }
             if (status.host != pywel::HostStatus::other_process) {
                 record_boot(directory, status);

@@ -244,6 +244,48 @@ void verify_mapped_field(const std::filesystem::path& file)
     std::cout << "Mapped field profile verified with 25 copied windows and independent refusal checks\n";
 }
 
+void verify_loader_witness(const std::filesystem::path& file)
+{
+    auto fixture = load_mapped_fixture(file);
+    std::array frames{
+        reinterpret_cast<void*>(pinned_base + 0x218a1),
+        reinterpret_cast<void*>(pinned_base + 0x30df8),
+        reinterpret_cast<void*>(pinned_base + 0x333b3),
+        reinterpret_cast<void*>(pinned_base + 0x1fc8d),
+    };
+    const auto verify = [&] {
+        return pywel::inspect_loader_route(pinned_base, frames, read_mapped_fixture, &fixture);
+    };
+    require(verify() == "GetStartupInfoW" && fixture.reads == fixture.ranges.size(),
+            "pinned deferred startup route refused");
+    frames.back() = reinterpret_cast<void*>(pinned_base + 0x1f918);
+    require(verify() == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+    fixture.reads = 0;
+    for (auto& frame : frames) {
+        const auto original = frame;
+        frame = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(frame) + 1);
+        require(verify().empty() && fixture.reads == 0, "an incorrect return frame was read or admitted");
+        frame = original;
+    }
+    require(pywel::inspect_loader_route(pinned_base, std::span(frames).first(3),
+                                        read_mapped_fixture, &fixture).empty() && fixture.reads == 0,
+            "a partial call chain was read or admitted");
+    for (auto& range : fixture.ranges) {
+        range.bytes.front() ^= std::uint8_t{1};
+        require(verify().empty(), "changed mapped loader bytes were admitted");
+        range.bytes.front() ^= std::uint8_t{1};
+    }
+    fixture.ranges.back().bytes.pop_back();
+    require(verify().empty(), "a short loader window was admitted");
+
+    const auto report = pywel::describe_current_startup_witness({});
+    require(report.starts_with("loader route=unavailable") && report.find("dynamic-code flags=") != std::string::npos
+            && report.find("CFG flags=") != std::string::npos && report.find("shadow-stack flags=") != std::string::npos,
+            "startup policy observations were lost when the loader route was unavailable");
+    std::cout << "Detached startup witness verified against copied loader windows\n"
+              << "Test process: " << report << '\n';
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -256,11 +298,16 @@ try {
         verify_mapped_field(argv[2]);
         return 0;
     }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--loader-mapped") {
+        verify_loader_witness(argv[2]);
+        return 0;
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
                      "<missing image> [profile fixtures [climate-only changed image]]\n"
                      "   or: test_bootstrap --mapped <copied climate image fixture>\n"
-                     "   or: test_bootstrap --field-mapped <copied field image fixture>\n";
+                     "   or: test_bootstrap --field-mapped <copied field image fixture>\n"
+                     "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n";
         return 2;
     }
     using pywel::HostStatus;

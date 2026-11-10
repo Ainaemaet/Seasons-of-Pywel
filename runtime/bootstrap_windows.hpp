@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace pywel {
 
@@ -47,6 +48,7 @@ struct StartupStatus {
     std::optional<HostStatus> climate_capture{};
     std::optional<ClimateImageStatus> climate_image{};
     std::optional<LoadedImageStatus> field_image{};
+    std::string startup_witness{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
@@ -59,6 +61,11 @@ ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeRe
 ClimateImageStatus inspect_current_climate_image();
 LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReader read, void* context);
 LoadedImageStatus inspect_current_field_image();
+
+// Qualify the copied return frames of the pinned deferred proxy loader.
+std::string_view inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
+                                      NativeRangeReader read, void* context);
+std::string describe_current_startup_witness(std::span<void* const> caller_frames);
 
 // Check the calendar and D3D12 capture windows only on a matching host.
 // Calendar settings come from one bounded regular profile beside the ASI.
