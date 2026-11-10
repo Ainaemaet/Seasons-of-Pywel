@@ -1,17 +1,19 @@
 """Offline topology check for one pinned Nas River placement.
 
-Pass the locally extracted PAM, PAMI and sector. The executable is never
-loaded. No extracted assets or generated geometry are written.
+Pass the locally extracted PAM, PAMI and sector, and optionally the HKX.
+The executable is never loaded. No extracted assets or generated geometry are written.
 """
 from collections import Counter
 from hashlib import sha256
-from math import hypot, sqrt
+from itertools import product
+from math import hypot, isfinite, sqrt
 from struct import unpack_from
 from xml.etree import ElementTree
 
 PAM_SHA256 = "d4de291a0a2ce87fbce2e6d3e6c89e63c37b45483dcc5bbd9795ad024eb03241"
 PAMI_SHA256 = "39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3"
 SECTOR_SHA256 = "81222c0db61008f9e5e6756b2a09a35d166ef6a2044bb0dd4d4a91a39819e19a"
+HKX_SHA256 = "6aee30542d887527f704cab18b257cccfca80e2a0a7047c8f0ae6cd177276ba6"
 PLACEMENT_UUID = "8b87a35554006f7a0400000000000000"
 PAM_PATH = "leveldata/hda/hda_55a3878b7a6f005440.pam"
 # Float32 at the pinned executable's normalizer constant, RVA 0x6141adc.
@@ -156,6 +158,96 @@ def audit_nas_footprint(pam, pami, sector):
     }
 
 
+def audit_nas_collision(hkx, render):
+    require(sha256(hkx).hexdigest() == HKX_SHA256, "unrecognized Nas River physics asset")
+
+    # This is a check of one exact TAG0 file, with no general HKX decoder.
+    def section(offset, tag, end):
+        length = unpack_from(">I", hkx, offset)[0] & 0x3fffffff
+        require(hkx[offset + 4:offset + 8] == tag and offset + length == end, "unexpected HKX section")
+        return offset + 8
+
+    section(0, b"TAG0", len(hkx))
+    sdk = section(8, b"SDKV", 24)
+    require(hkx[sdk:24] == b"20240200", "unexpected HKX SDK")
+    data = section(24, b"DATA", 12848)
+    section(12848, b"TYPE", 13396)
+    index = section(13396, b"INDX", len(hkx))
+    entries = section(index, b"ITEM", 15104)
+    items = [unpack_from("<3I", hkx, offset) for offset in range(entries, 15104, 12)]
+    by_offset = {data + offset: (kind, count) for kind, offset, count in items if kind}
+    next_offset = dict(zip(sorted(by_offset), sorted(by_offset)[1:] + [12848]))
+
+    def relative_item(field, kind, count, stride):
+        target = field + unpack_from("<i", hkx, field)[0]
+        require(by_offset.get(target) == (kind, count) and target + count * stride <= next_offset[target],
+                "shape link disagrees with the item table")
+        return target
+
+    kind, offset, count = items[3]
+    require((kind, count) == (0x10000005, 1), "missing compound shape")
+    compound = data + offset
+    children = unpack_from("<I", hkx, compound + 0x40)[0]
+    require(children == 15, "unexpected shape instance count")
+    instances = relative_item(compound + 0x38, 0x20000006, children, 64)
+
+    def plane_value(plane, point):
+        a, b, c, d = plane
+        x, y, z = point
+        return a * x + b * y + c * z + d
+
+    def array(shape, field, kind, format, stride):
+        count = unpack_from("<I", hkx, shape + field + 4)[0]
+        require(count > 0, "empty convex shape array")
+        start = relative_item(shape + field, kind, count, stride)
+        return [unpack_from(format, hkx, start + i * stride) for i in range(count)]
+
+    ox, oy, oz = render["origin_xyz"]
+    x, z = render["authored_witness_xz"]
+    half_width = render["witness_cell_half_width"]
+    covered = []
+    for child in range(children):
+        instance = instances + child * 64
+        shape = relative_item(instance + 0x30, 0x10000009, 1, 0x48)
+        require(shape == data + items[6 + child][1], "unexpected child shape order")
+        require(unpack_from("<7f", hkx, instance) == (0, 0, 0, 1, 0, 0, 0)
+                and unpack_from("<3f", hkx, instance + 0x20) == (1, 1, 1),
+                "instance prefix differs from the identity candidate")
+        points = array(shape, 0x38, 0x2000000b, "<3f", 12)
+        planes = array(shape, 0x40, 0x2000000c, "<4f", 16)
+        require(all(isfinite(v) for row in points + planes for v in row), "nonfinite hull data")
+        require(all(abs(sum(v * v for v in plane[:3]) - 1) < 0.00001
+                    and abs(max(plane_value(plane, point) for point in points)) < 0.00002
+                    for plane in planes), "convex planes do not support the linked points")
+
+        low, high = min(p[1] for p in points), max(p[1] for p in points)
+        require((0, 1, 0, -high) in planes and (0, -1, 0, low) in planes,
+                "vertical planes disagree with stored point extrema")
+
+        # Use the retained identity-like instance floats as an explicit
+        # projection hypothesis. Check all corners through the full Y span.
+        # A linear half-space reaches its maximum at one of those corners.
+        corners = list(product((x - ox - half_width, x - ox + half_width), (low, high),
+                               (z - oz - half_width, z - oz + half_width)))
+        side_planes = [plane for plane in planes if plane[0] or plane[2]]
+        require(side_planes, "convex shape has no side planes")
+        clearance = -max(plane_value(plane, point) for plane in side_planes for point in corners)
+        if clearance > 0.01:
+            covered.append((child, low, high, clearance))
+
+    require(len(covered) == 1, "expected one child covering the offline witness square")
+    child, low, high, clearance = covered[0]
+    return {
+        "shape_instances": children,
+        "covering_child": child,
+        "stored_local_y": (low, high),
+        "identity_projection_world_y": (oy + low, oy + high),
+        "witness_side_plane_clearance_world_units": clearance,
+        "render_plane_minus_projected_shape_top": render["surface_plane_y"] - (oy + high),
+        "scope": "Source planes only. The instance transform, body transform and loaded shape are unverified.",
+    }
+
+
 if __name__ == "__main__":
     from argparse import ArgumentParser
     from json import dumps
@@ -164,6 +256,9 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     for argument in ("pam", "pami", "sector"):
         parser.add_argument(argument, type=Path)
+    parser.add_argument("--hkx", type=Path)
     inputs = parser.parse_args()
     result = audit_nas_footprint(*(p.read_bytes() for p in (inputs.pam, inputs.pami, inputs.sector)))
+    if inputs.hkx:
+        result["source_collision"] = audit_nas_collision(inputs.hkx.read_bytes(), result)
     print(dumps(result, indent=2))

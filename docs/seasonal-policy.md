@@ -165,8 +165,16 @@ named PAM/PAMI. It separates the flat Water surface from the WaterVolume
 stream. Cancelling opposing triangle edges in packed XZ leaves an outer
 166-edge contour and a three-edge exclusion contour. The known authored
 test point has enough clearance for a conservative convex cell at native
-height. This checks authored render coverage for one placement. The same
-cell still needs independent evidence from the registered water shape.
+height. This checks authored render coverage for one placement.
+
+The optional HKX check follows all 15 convex children of the matching base
+asset and verifies the stored point sets against their linked planes. One
+child's side planes enclose the witness square through the entire stored Y
+range under the identity projection. Its projected top is about 0.025
+world units below the authored render plane. These are serialized shape
+planes and a conditional projection. The live adapter still has to identify
+the active body and measure the instance and body transforms and the fluid
+height before it can admit a registered footprint.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.
