@@ -758,8 +758,10 @@ std::uint64_t next_callback_lifetime() noexcept
 }  // namespace
 
 FieldObserverCallbacks::FieldObserverCallbacks(std::optional<CalendarSettings> settings,
-                                               std::uint64_t image_base, std::uint64_t frame_thread) noexcept
-    : lifetime_(next_callback_lifetime()), session_(settings), ingress_(session_, image_base, frame_thread)
+                                               std::uint64_t image_base, std::uint64_t frame_thread,
+                                               std::optional<WaterPreferences> startup_water) noexcept
+    : lifetime_(next_callback_lifetime()), session_(settings), ingress_(session_, image_base, frame_thread),
+      active_water_(startup_water && valid_water_preferences(*startup_water) ? startup_water : std::nullopt)
 {
     if (lifetime_ == 0) {
         close();

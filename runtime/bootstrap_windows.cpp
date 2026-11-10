@@ -5,6 +5,7 @@
 #include <bcrypt.h>
 
 #include "calendar_profile_windows.hpp"
+#include "water_profile_windows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -490,6 +491,24 @@ StartupStatus inspect_startup(
         return status;
     }
 
+    const auto water = read_water_profile_file(plugin_directory);
+    switch (water.status) {
+    case LocalProfileFileStatus::missing:
+        status.water = StartupWaterStatus::default_water;
+        status.water_preferences = WaterPreferences{};
+        break;
+    case LocalProfileFileStatus::unreadable:
+        status.water = StartupWaterStatus::profile_unreadable;
+        break;
+    case LocalProfileFileStatus::invalid:
+        status.water = StartupWaterStatus::invalid_profile;
+        break;
+    case LocalProfileFileStatus::loaded:
+        status.water = StartupWaterStatus::profile_loaded;
+        status.water_preferences = water.preferences;
+        break;
+    }
+
     const auto file = read_calendar_profile_file(plugin_directory);
     status.profile = file.profile;
     switch (file.status) {
@@ -656,6 +675,22 @@ std::string describe_startup(const StartupStatus& status)
                 message += names[index];
             }
         }
+        break;
+    }
+    switch (status.water) {
+    case StartupWaterStatus::not_checked:
+        break;
+    case StartupWaterStatus::default_water:
+        message += ", water defaults requested";
+        break;
+    case StartupWaterStatus::profile_unreadable:
+        message += ", water profile unreadable";
+        break;
+    case StartupWaterStatus::invalid_profile:
+        message += ", water profile refused";
+        break;
+    case StartupWaterStatus::profile_loaded:
+        message += ", water profile accepted";
         break;
     }
     if (status.climate_capture) {

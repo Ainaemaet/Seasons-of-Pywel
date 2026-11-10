@@ -218,7 +218,10 @@ On a matching host, the bootstrap reads the optional local
 `PywelClimate.calendar` profile using the same parser as the offline checker.
 A missing profile selects the default calendar. Calendar mode waits for a
 confirmed field day. A fixed profile records the requested season. An
-unreadable or malformed profile leaves the request unset. The bounded
+unreadable or malformed profile leaves the request unset. The same
+startup pass independently reads `PywelClimate.water`. A missing water
+file selects Auto at authored height. An unreadable or malformed file
+leaves the water preference unset. The bounded
 `PywelClimate.bootstrap.log` beside the plugin records UTC time, process ID,
 and the startup result. The detached-observer status distinguishes a
 matching image profile from active game observation. On the qualified host the
@@ -243,8 +246,9 @@ the game, set the source path and build:
 set "PYWEL_SRC=X:\Codex\PywelIndependent\runtime"
 set "PYWEL_CALENDAR=%PYWEL_SRC%\calendar.cpp"
 set "PYWEL_PROFILE=%PYWEL_SRC%\calendar_profile.cpp"
-cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /guard:cf /LD /Fe:PywelClimate.asi "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\asi_entry.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" bcrypt.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
-cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\test_bootstrap_windows.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" bcrypt.lib
+set "PYWEL_WATER_PROFILE=%PYWEL_SRC%\water_profile.cpp"
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /guard:cf /LD /Fe:PywelClimate.asi "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\asi_entry.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" "%PYWEL_WATER_PROFILE%" bcrypt.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /Fe:test-bootstrap.exe "%PYWEL_SRC%\bootstrap_windows.cpp" "%PYWEL_SRC%\test_bootstrap_windows.cpp" "%PYWEL_CALENDAR%" "%PYWEL_PROFILE%" "%PYWEL_WATER_PROFILE%" bcrypt.lib
 ```
 
 The standalone fixture reads the game executable as a file. Its other inputs
@@ -252,7 +256,8 @@ are scratch paths named `CrimsonDesert.exe` in separate directories for
 the short, same-size wrong-content, and missing-image cases. With calendar
 fixtures and an image altered only in a D3D12 capture window, the test also
 checks that capture is refused while calendar startup succeeds. The
-fixture's `--mapped` mode checks copied header and RVA windows using the
+fixture's `--water-profiles` mode checks water file admission and calendar
+independence. The `--mapped` mode checks copied header and RVA windows using the
 local PE-derived test data, without loading the game.
 
 - [Ultimate ASI Loader entry point and loading configuration](https://github.com/ThirteenAG/Ultimate-ASI-Loader/blob/master/readme.md?plain=1)

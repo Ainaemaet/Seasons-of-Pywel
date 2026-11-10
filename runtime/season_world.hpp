@@ -378,7 +378,7 @@ struct CopiedFieldWater {
 class FieldObserverCallbacks {
 public:
     FieldObserverCallbacks(std::optional<CalendarSettings> settings, std::uint64_t image_base,
-                           std::uint64_t frame_thread) noexcept;
+                           std::uint64_t frame_thread, std::optional<WaterPreferences> startup_water = {}) noexcept;
     std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                                NativeRangeReader read, void* context) noexcept;
     // Accept a confirmed menu edit from another thread. The newest valid edit

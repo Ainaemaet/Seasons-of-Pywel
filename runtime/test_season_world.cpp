@@ -1538,6 +1538,7 @@ struct ReplaySettings {
     std::optional<CalendarSettings> calendar;
     std::optional<CalendarSettings> fixed;
     std::optional<CalendarSettings> refused;
+    std::optional<WaterPreferences> startup_water;
 };
 
 ReplaySettings replay_settings()
@@ -1546,7 +1547,7 @@ ReplaySettings replay_settings()
     std::istringstream fixed("[pywel-calendar-v1]\nseason=winter\n");
     std::istringstream refused("[pywel-calendar-v1]\nseason=invalid\n");
     return {read_calendar_profile(calendar).settings, read_calendar_profile(fixed).settings,
-            read_calendar_profile(refused).settings};
+            read_calendar_profile(refused).settings, WaterPreferences{IceCover::thin, 0.5}};
 }
 
 #ifdef _WIN32
@@ -1559,7 +1560,14 @@ ReplaySettings replay_settings(const std::filesystem::path& image, const std::fi
             && calendar.calendar == StartupCalendarStatus::waiting_for_day
             && fixed.calendar == StartupCalendarStatus::fixed_season
             && refused.calendar == StartupCalendarStatus::invalid_profile, "unexpected bootstrap replay results");
-    return {calendar.profile.settings, fixed.profile.settings, refused.profile.settings};
+    std::optional<WaterPreferences> startup_water;
+    if (fixed.water != StartupWaterStatus::default_water) {
+        require(fixed.water == StartupWaterStatus::profile_loaded
+                && fixed.water_preferences == WaterPreferences{IceCover::thin, 0.5},
+                "could not read the retained startup water preference");
+        startup_water = fixed.water_preferences;
+    }
+    return {calendar.profile.settings, fixed.profile.settings, refused.profile.settings, startup_water};
 }
 #endif
 
@@ -2107,6 +2115,22 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             && water_plan->world.curtains == std::vector<std::optional<CurtainCover>>{
                 CurtainCover::frozen, CurtainCover::flowing, std::nullopt},
             "owner frame did not plan climate, inland water, sea and curtains together");
+
+    if (profiles.startup_water) {
+        FieldObserverCallbacks started_water(profiles.fixed, 0x140000000, thread, profiles.startup_water);
+        SessionFieldFixture started_native;
+        const auto started_frame = frame(started_water, started_native, true);
+        require(started_frame && started_frame->frame().selection == water.selection,
+                "could not capture the startup preference fixture");
+        auto started_snapshot = water;
+        started_snapshot.observer_lifetime = started_water.lifetime();
+        started_snapshot.sequence = started_frame->frame().sequence;
+        const auto started = started_water.plan(thread, *started_frame, solid_water, original, area, started_snapshot);
+        require(started && started->world.water == std::vector<std::optional<WaterTarget>>{
+                    WaterTarget{IceCover::thin, 0.5}, WaterTarget{IceCover::open, 0.0}}
+                && started->world.curtains[0] == CurtainCover::flowing,
+                "startup preference did not reach the first qualified field plan");
+    }
 
     const auto preferences = read_water_profile("[pywel-water-v1]\nice=thick\nheight=-1.25\n");
     bool queued_water = false;

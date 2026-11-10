@@ -2,6 +2,7 @@
 
 #include "calendar_profile.hpp"
 #include "native_bytes.hpp"
+#include "water_profile.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -29,6 +30,14 @@ enum class StartupCalendarStatus {
     fixed_season,
 };
 
+enum class StartupWaterStatus {
+    not_checked,
+    default_water,
+    profile_unreadable,
+    invalid_profile,
+    profile_loaded,
+};
+
 enum class LoadedImageStatus {
     matching_profile,
     different_base,
@@ -49,6 +58,8 @@ struct StartupStatus {
     std::optional<ClimateImageStatus> climate_image{};
     std::optional<LoadedImageStatus> field_image{};
     std::string startup_witness{};
+    StartupWaterStatus water = StartupWaterStatus::not_checked;
+    std::optional<WaterPreferences> water_preferences{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
@@ -71,8 +82,8 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
                                        NativeRangeReader read, void* context);
 std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller);
 
-// Check the calendar and D3D12 capture windows only on a matching host.
-// Calendar settings come from one bounded regular profile beside the ASI.
+// Check the local profiles and D3D12 capture windows only on a matching host.
+// Calendar and water settings come from separate bounded files beside the ASI.
 // This function reads files and does not attach to the game.
 StartupStatus inspect_startup(
     const std::filesystem::path& image, const std::filesystem::path& plugin_directory);

@@ -18,7 +18,7 @@ constinit std::atomic_flag initialized{};
 
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
-    char line[640]{};
+    char line[1024]{};
     SYSTEMTIME now{};
     GetSystemTime(&now);
     const auto message = pywel::describe_startup(status);

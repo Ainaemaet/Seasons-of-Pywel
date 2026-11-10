@@ -68,6 +68,53 @@ void verify_profiles(const std::filesystem::path& image, const std::filesystem::
     std::cout << "Startup profile gate verified with seven host and profile cases\n";
 }
 
+void verify_water_profiles(const std::filesystem::path& image, const std::filesystem::path& wrong_image,
+                           const std::filesystem::path& fixtures)
+{
+    using pywel::HostStatus;
+    using pywel::IceCover;
+    using pywel::StartupCalendarStatus;
+    using pywel::StartupWaterStatus;
+    using pywel::WaterPreferences;
+    const auto wrong = pywel::inspect_startup(wrong_image, fixtures / L"fixed");
+    require(wrong.host == HostStatus::different_profile && wrong.water == StartupWaterStatus::not_checked
+            && !wrong.water_preferences, "unrecognized host admitted a water profile");
+
+    const auto missing = pywel::inspect_startup(image, fixtures / L"missing");
+    require(missing.water == StartupWaterStatus::default_water && missing.water_preferences == WaterPreferences{}
+            && pywel::describe_startup(missing).find("water defaults requested") != std::string::npos,
+            "missing water profile did not choose Auto at authored height");
+
+    const auto fixed = pywel::inspect_startup(image, fixtures / L"fixed");
+    require(fixed.calendar == StartupCalendarStatus::fixed_season && fixed.fixed
+            && fixed.water == StartupWaterStatus::profile_loaded
+            && fixed.water_preferences == WaterPreferences{IceCover::thick, -1.25}
+            && pywel::describe_startup(fixed).find("water profile accepted") != std::string::npos,
+            "valid startup water preferences were not admitted alongside the fixed calendar");
+
+    const auto bad_calendar = pywel::inspect_startup(image, fixtures / L"malformed");
+    require(bad_calendar.calendar == StartupCalendarStatus::invalid_profile
+            && bad_calendar.water == StartupWaterStatus::profile_loaded
+            && bad_calendar.water_preferences == WaterPreferences{IceCover::open, {}},
+            "invalid calendar prevented a valid water profile from being read");
+
+    const auto bad_water = pywel::inspect_startup(image, fixtures / L"water-malformed");
+    require(bad_water.calendar == StartupCalendarStatus::fixed_season && bad_water.fixed
+            && bad_water.fixed->season == pywel::Season::winter
+            && bad_water.water == StartupWaterStatus::invalid_profile && !bad_water.water_preferences
+            && pywel::describe_startup(bad_water).find("water profile refused") != std::string::npos,
+            "malformed water profile affected the calendar or supplied a water preference");
+
+    const auto oversized = pywel::inspect_startup(image, fixtures / L"oversized");
+    require(oversized.water == StartupWaterStatus::invalid_profile && !oversized.water_preferences,
+            "oversized water profile was accepted");
+    const auto unreadable = pywel::inspect_startup(image, fixtures / L"unreadable");
+    require(unreadable.water == StartupWaterStatus::profile_unreadable && !unreadable.water_preferences,
+            "water profile path referring to a directory was accepted");
+
+    std::cout << "Startup water profile admission verified independently of the calendar\n";
+}
+
 void verify_climate_refusal(const std::filesystem::path& changed_image, const std::filesystem::path& fixtures)
 {
     using pywel::HostStatus;
@@ -322,12 +369,17 @@ try {
         verify_loader_witness(argv[2]);
         return 0;
     }
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--water-profiles") {
+        verify_water_profiles(argv[2], argv[3], argv[4]);
+        return 0;
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
                      "<missing image> [profile fixtures [climate-only changed image]]\n"
                      "   or: test_bootstrap --mapped <copied climate image fixture>\n"
                      "   or: test_bootstrap --field-mapped <copied field image fixture>\n"
-                     "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n";
+                     "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n"
+                     "   or: test_bootstrap --water-profiles <real image> <same-size wrong image> <fixtures>\n";
         return 2;
     }
     using pywel::HostStatus;
