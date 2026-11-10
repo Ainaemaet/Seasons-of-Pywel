@@ -151,6 +151,14 @@ before launching. For gameplay comparison use the same save and bank, and
 compare the scene at the same in-game time. Record ambient cold or any
 available temperature reading separately from the ground appearance.
 
+## Field Almanac menu prototype
+
+Open [Field Almanac](menu/field-almanac.html) locally to try the independent
+calendar menu. The illustrated plate follows the draft season and the export
+uses the same profile format as the calendar checker. The editor runs from
+the local file and exports a draft for review. In-game drawing, input and
+settings application still need a verified adapter.
+
 ## Windows ASI bootstrap
 
 The independent x64 ASI uses the deferred `InitializeASI` entry point of
@@ -178,7 +186,8 @@ matching image profile from active game observation. On the qualified host the
 bootstrap also samples its current return stack. It reports a named deferred
 wrapper when the exact loader return chain and mapped proxy windows match.
 When available, it includes the triggering game's return RVA or classifies
-the caller as another image. The log records raw dynamic-code, control-flow
+the caller as another image. A refusal names its stage and records up to six
+module-relative returns from the initiating thread. The log records raw dynamic-code, control-flow
 guard and user shadow-stack flags, or the Windows error for an unavailable
 query. These observations leave native attachment gated on a separately
 verified execution interval.

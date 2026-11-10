@@ -4,7 +4,6 @@
 #include <windows.h>
 #include <intrin.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -88,9 +87,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 std::array<void*, 16> stack{};
                 const auto count = CaptureStackBackTrace(0, static_cast<DWORD>(stack.size()), stack.data(), nullptr);
                 const auto captured = std::span(stack).first(count);
-                const auto caller = std::ranges::find(captured, _ReturnAddress());
-                status.startup_witness = pywel::describe_current_startup_witness(
-                    captured.subspan(static_cast<std::size_t>(caller - captured.begin())));
+                status.startup_witness = pywel::describe_current_startup_witness(captured, _ReturnAddress());
             }
             if (status.host != pywel::HostStatus::other_process) {
                 record_boot(directory, status);

@@ -232,15 +232,20 @@ constexpr std::array loader_route_windows{
     DiskWindow{0, 1024, 0x1f8a0},
     DiskWindow{0, 474, 0x1fca0},
     DiskWindow{0, 27, 0x2188a},  // InitializeASI resolution and indirect call
-    DiskWindow{0, 5, 0x30df3},  // deferred plugin loader call
+    DiskWindow{0, 5, 0x30df3},  // direct plugin loader call
+    DiskWindow{0, 5, 0x21d7f},  // enumeration to plugin loader
+    DiskWindow{0, 5, 0x21e5f},
+    DiskWindow{0, 5, 0x30ea7},  // deferred loader to enumeration
+    DiskWindow{0, 5, 0x30f67},
+    DiskWindow{0, 5, 0x31053},
     DiskWindow{0, 23, 0x3339c},  // dispatcher claim and plugin load
     DiskWindow{0, 14, 0x8c050},  // InitializeASI export name
     DiskWindow{0, 1024, 0x8c540},
     DiskWindow{0, 80, 0x8c940},
 };
 constexpr DiskDigest loader_route_profile{
-    0xb1, 0x0d, 0x76, 0xfc, 0x89, 0x6d, 0xc9, 0x1c, 0x54, 0x73, 0xe4, 0xeb, 0x81, 0x80, 0x6b, 0x94,
-    0xb5, 0xbc, 0xbd, 0x2a, 0x71, 0x77, 0x72, 0xe2, 0x4b, 0x4d, 0xb6, 0x4d, 0x72, 0x0a, 0x4c, 0x2a,
+    0x43, 0x93, 0xee, 0x47, 0xc2, 0x72, 0x7a, 0xfc, 0xb3, 0xa9, 0x65, 0x27, 0x99, 0xc1, 0x56, 0x29,
+    0x32, 0xa1, 0xd6, 0x2b, 0x4f, 0x13, 0x2b, 0x3f, 0x5c, 0x0f, 0x04, 0x4f, 0xc6, 0x09, 0xa9, 0x6b,
 };
 struct DeferredWrapper {
     std::uint32_t return_rva;
@@ -533,61 +538,111 @@ StartupStatus inspect_startup(
     return status;
 }
 
-std::string_view inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
-                                      NativeRangeReader read, void* context)
+
+StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
+                                       NativeRangeReader read, void* context)
 {
     constexpr auto image_end = loader_route_windows.back().rva + loader_route_windows.back().bytes;
-    if (!read || loader_base == 0 || loader_base > (std::numeric_limits<std::uint64_t>::max)() - image_end
-            || frames.size() < 4
-            || reinterpret_cast<std::uintptr_t>(frames[0]) != loader_base + 0x218a1
-            || reinterpret_cast<std::uintptr_t>(frames[1]) != loader_base + 0x30df8
-            || reinterpret_cast<std::uintptr_t>(frames[2]) != loader_base + 0x333b3) {
-        return {};
+    if (!read || loader_base == 0 || loader_base > (std::numeric_limits<std::uint64_t>::max)() - image_end) {
+        return {"proxy image unavailable"};
+    }
+    const auto at = [&](std::size_t index, std::uint32_t rva) {
+        return reinterpret_cast<std::uintptr_t>(frames[index]) == loader_base + rva;
+    };
+    if (frames.empty() || !at(0, 0x218a1)) {
+        return {"initializer return differs"};
+    }
+    if (frames.size() < 4) {
+        return {"deferred chain truncated"};
     }
 
+    std::size_t load_frame = 1;
+    if (at(1, 0x21d84) || at(1, 0x21e64)) {
+        if (frames.size() < 5) {
+            return {"enumerated chain truncated"};
+        }
+        load_frame = 2;
+        if (!at(2, 0x30eac) && !at(2, 0x30f6c) && !at(2, 0x31058)) {
+            return {"enumeration return differs"};
+        }
+    } else if (!at(1, 0x30df8)) {
+        return {"plugin-loader return differs"};
+    }
+    if (!at(load_frame + 1, 0x333b3)) {
+        return {"dispatcher return differs"};
+    }
+    const auto wrapper_frame = load_frame + 2;
     const auto wrapper = std::ranges::find_if(deferred_wrappers, [&](const DeferredWrapper& candidate) {
-        return reinterpret_cast<std::uintptr_t>(frames[3]) == loader_base + candidate.return_rva;
+        return at(wrapper_frame, candidate.return_rva);
     });
     if (wrapper == deferred_wrappers.end()) {
-        return {};
+        return {"wrapper return differs"};
     }
     const auto read_window = [&](const DiskWindow& window, std::span<std::uint8_t> bytes) {
         return read(context, loader_base + window.rva, bytes) == bytes.size();
     };
-    return check_windows(loader_route_windows, loader_route_profile, read_window) == HostStatus::matching_disk_profile
-        ? wrapper->name : std::string_view{};
+    switch (check_windows(loader_route_windows, loader_route_profile, read_window)) {
+    case HostStatus::matching_disk_profile: return {wrapper->name, wrapper_frame + 1};
+    case HostStatus::different_profile: return {"proxy fingerprint differs"};
+    case HostStatus::crypto_error: return {"proxy SHA-256 unavailable"};
+    default: return {"proxy window unreadable"};
+    }
 }
 
-std::string describe_current_startup_witness(std::span<void* const> caller_frames)
+std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller)
 {
     std::ostringstream report;
     report << "loader route=";
     HMODULE proxy = nullptr;
-    if (!caller_frames.empty()
-            && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                  static_cast<LPCWSTR>(caller_frames.front()), &proxy)) {
-        const auto wrapper = inspect_loader_route(reinterpret_cast<std::uintptr_t>(proxy), caller_frames,
-                                                   read_current_image, proxy);
-        if (!wrapper.empty()) {
-            report << wrapper;
-            MEMORY_BASIC_INFORMATION origin{};
-            if (caller_frames.size() >= 5 && VirtualQuery(caller_frames[4], &origin, sizeof(origin)) == sizeof(origin)
-                    && origin.Type == MEM_IMAGE && origin.State == MEM_COMMIT) {
-                if (origin.AllocationBase == GetModuleHandleW(nullptr)) {
-                    report << " from game+0x" << std::hex
-                           << reinterpret_cast<std::uintptr_t>(caller_frames[4])
-                                  - reinterpret_cast<std::uintptr_t>(origin.AllocationBase);
-                } else {
-                    report << " from other image";
-                }
-            } else {
-                report << " from unresolved caller";
-            }
+    const auto direct = std::ranges::find(frames, direct_caller);
+    if (direct_caller) {
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          static_cast<LPCWSTR>(direct_caller), &proxy);
+    }
+
+    StartupLoaderRoute route{"caller image unavailable"};
+    if (!direct_caller || direct == frames.end()) {
+        route = {"caller missing from capture"};
+    } else if (proxy) {
+        frames = frames.subspan(static_cast<std::size_t>(direct - frames.begin()));
+        route = inspect_loader_route(reinterpret_cast<std::uintptr_t>(proxy), frames, read_current_image, proxy);
+    }
+    report << route.description;
+
+    const auto game = GetModuleHandleW(nullptr);
+    const auto append_frame = [&](const void* frame) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(frame, &info, sizeof(info)) != sizeof(info) || info.Type != MEM_IMAGE
+                || info.State != MEM_COMMIT) {
+            report << '?';
+        } else if (info.AllocationBase == proxy || info.AllocationBase == game) {
+            report << (info.AllocationBase == proxy ? "caller" : "game") << "+0x" << std::hex
+                   << reinterpret_cast<std::uintptr_t>(frame) - reinterpret_cast<std::uintptr_t>(info.AllocationBase);
         } else {
-            report << "unrecognized";
+            report << "other-image";
+        }
+    };
+    if (route.origin_frame != 0) {
+        report << " from ";
+        if (frames.size() > route.origin_frame) {
+            append_frame(frames[route.origin_frame]);
+        } else {
+            report << '?';
         }
     } else {
-        report << "unavailable";
+        report << ", direct=";
+        append_frame(direct_caller);
+        report << ", returns=";
+        const auto count = std::min<std::size_t>(frames.size(), 6);
+        for (std::size_t index = 0; index < count; ++index) {
+            if (index != 0) {
+                report << '/';
+            }
+            append_frame(frames[index]);
+        }
+        if (count == 0) {
+            report << "none";
+        }
     }
     append_policy<PROCESS_MITIGATION_DYNAMIC_CODE_POLICY>(report, "dynamic-code flags", ProcessDynamicCodePolicy);
     append_policy<PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY>(report, "CFG flags", ProcessControlFlowGuardPolicy);

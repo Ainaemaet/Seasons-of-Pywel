@@ -63,9 +63,13 @@ LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReade
 LoadedImageStatus inspect_current_field_image();
 
 // Qualify the copied return frames of the pinned deferred proxy loader.
-std::string_view inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
-                                      NativeRangeReader read, void* context);
-std::string describe_current_startup_witness(std::span<void* const> caller_frames);
+struct StartupLoaderRoute {
+    std::string_view description;
+    std::size_t origin_frame = 0;
+};
+StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
+                                       NativeRangeReader read, void* context);
+std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller);
 
 // Check the calendar and D3D12 capture windows only on a matching host.
 // Calendar settings come from one bounded regular profile beside the ASI.

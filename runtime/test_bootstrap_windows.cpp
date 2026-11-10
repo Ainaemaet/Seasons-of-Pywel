@@ -256,30 +256,50 @@ void verify_loader_witness(const std::filesystem::path& file)
     const auto verify = [&] {
         return pywel::inspect_loader_route(pinned_base, frames, read_mapped_fixture, &fixture);
     };
-    require(verify() == "GetStartupInfoW" && fixture.reads == fixture.ranges.size(),
+    const auto startup = verify();
+    require(startup.description == "GetStartupInfoW" && startup.origin_frame == 4
+            && fixture.reads == fixture.ranges.size(),
             "pinned deferred startup route refused");
     frames.back() = reinterpret_cast<void*>(pinned_base + 0x1f918);
-    require(verify() == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+    require(verify().description == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+    for (const auto enumeration : {0x21d84, 0x21e64}) {
+        for (const auto parent : {0x30eac, 0x30f6c, 0x31058}) {
+            const std::array enumerated{
+                frames[0], reinterpret_cast<void*>(pinned_base + enumeration),
+                reinterpret_cast<void*>(pinned_base + parent), frames[2], frames[3],
+            };
+            const auto found = pywel::inspect_loader_route(pinned_base, enumerated, read_mapped_fixture, &fixture);
+            require(found.description == "GetCommandLineW" && found.origin_frame == 5,
+                    "an enumerated loader route was refused or its origin offset was wrong");
+        }
+    }
+    constexpr std::array<std::string_view, 4> refusal{
+        "initializer return differs", "plugin-loader return differs", "dispatcher return differs",
+        "wrapper return differs",
+    };
     fixture.reads = 0;
-    for (auto& frame : frames) {
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        auto& frame = frames[index];
         const auto original = frame;
         frame = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(frame) + 1);
-        require(verify().empty() && fixture.reads == 0, "an incorrect return frame was read or admitted");
+        require(verify().description == refusal[index] && fixture.reads == 0,
+                "an incorrect return frame was read or its refusal stage was lost");
         frame = original;
     }
     require(pywel::inspect_loader_route(pinned_base, std::span(frames).first(3),
-                                        read_mapped_fixture, &fixture).empty() && fixture.reads == 0,
+                                        read_mapped_fixture, &fixture).description == "deferred chain truncated"
+            && fixture.reads == 0,
             "a partial call chain was read or admitted");
     for (auto& range : fixture.ranges) {
         range.bytes.front() ^= std::uint8_t{1};
-        require(verify().empty(), "changed mapped loader bytes were admitted");
+        require(verify().description == "proxy fingerprint differs", "changed mapped loader bytes were admitted");
         range.bytes.front() ^= std::uint8_t{1};
     }
     fixture.ranges.back().bytes.pop_back();
-    require(verify().empty(), "a short loader window was admitted");
+    require(verify().description == "proxy window unreadable", "a short loader window was admitted");
 
-    const auto report = pywel::describe_current_startup_witness({});
-    require(report.starts_with("loader route=unavailable") && report.find("dynamic-code flags=") != std::string::npos
+    const auto report = pywel::describe_current_startup_witness({}, nullptr);
+    require(report.starts_with("loader route=caller missing from capture, direct=?, returns=none") && report.find("dynamic-code flags=") != std::string::npos
             && report.find("CFG flags=") != std::string::npos && report.find("shadow-stack flags=") != std::string::npos,
             "startup policy observations were lost when the loader route was unavailable");
     std::cout << "Detached startup witness verified against copied loader windows\n"
