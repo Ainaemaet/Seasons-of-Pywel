@@ -182,9 +182,13 @@ That branch releases the original buffers, calls ResizeBuffers at
 returns its own success flag, so the replay requires the actual DXGI
 HRESULT at 0x40f5bb3, the matching wrapper return and a new generation.
 It refuses to resume if the old resources were still live at the call.
-The serialized maintenance interval before that call, alternate
-presentation wrappers and native input ownership still need evidence
-before wiring the live adapter.
+The base wrapper dispatch at 0x3bac830 calls Present and increments its
+CPU frame counter. The direct Present tail signals through the typed
+queue and updates the back-buffer index. Those observations identify
+the candidate callback, while the exclusive maintenance interval and
+native input ownership still need evidence. The separate Almanac
+image verifier checks the pinned wrapper, queue, creation, Present and
+resize byte windows before any future attachment.
 
 The offline resource lifecycle prepares the overlay outside Present,
 skips busy back buffers and tracks submissions on its own completion

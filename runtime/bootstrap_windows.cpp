@@ -226,6 +226,29 @@ constexpr DiskDigest field_capture_profile{
     0x17, 0x54, 0xee, 0x02, 0x1e, 0xc3, 0x4b, 0x72, 0x9c, 0x5f, 0x1e, 0x82, 0x8a, 0x9f, 0x3f, 0xfa,
 };
 
+// The disk evidence bounds these routes. A match does not authorize attachment.
+constexpr std::array almanac_capture_windows{
+    DiskWindow{0x61222e0, 152, 0x6122ee0},  // swap-chain wrapper dispatch table
+    DiskWindow{0x60bdd10, 64, 0x60be910},  // typed direct queue dispatch table
+    DiskWindow{0x3babc30, 38, 0x3bac830},  // base Present dispatch and CPU counter
+    DiskWindow{0x3babc60, 37, 0x3bac860},  // post-Present index update
+    DiskWindow{0x3b7fbf0, 116, 0x3b807f0},  // typed queue Signal wrapper
+    DiskWindow{0x40f4ed0, 608, 0x40f5ad0},  // ordinary resize and buffer reacquisition
+    DiskWindow{0x40f53b0, 128, 0x40f5fb0},  // creation mode selection
+    DiskWindow{0x40f5485, 24, 0x40f6085},  // creation queue read
+    DiskWindow{0x40f56b4, 196, 0x40f62b4},  // direct creation and chain query
+    DiskWindow{0x40f5b80, 187, 0x40f6780},  // teardown and retained-chain release
+    DiskWindow{0x40f5dd0, 607, 0x40f69d0},  // Present, Signal and wrapper tail
+};
+static_assert(std::ranges::all_of(almanac_capture_windows, [](const DiskWindow& window) {
+    return window.rva < pinned_image_size && window.bytes <= pinned_image_size - window.rva;
+}));
+constexpr DiskDigest almanac_capture_profile{
+    0x9f, 0x63, 0x5a, 0xd2, 0x0f, 0x21, 0x24, 0x58, 0xff, 0x1b, 0xa3, 0xd0, 0xa0, 0xdb, 0x60, 0xa8,
+    0xc9, 0x5a, 0xb9, 0xd4, 0x97, 0xeb, 0xf1, 0x6c, 0x16, 0x68, 0x41, 0x76, 0x87, 0x8c, 0xf5, 0x46,
+};
+
+
 // Relocation-free code and name windows from the locally audited 9.7.4 proxy.
 // Windows can rewrite PE32+ ImageBase in the mapped header. Actual addresses
 // are based on the mapped allocation, so exclude only that eight-byte field.
@@ -466,6 +489,16 @@ LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReade
 LoadedImageStatus inspect_current_field_image()
 {
     return inspect_current_image(field_capture_windows, field_capture_profile);
+}
+
+LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context)
+{
+    return inspect_mapped_image(almanac_capture_windows, almanac_capture_profile, image_base, read, context);
+}
+
+LoadedImageStatus inspect_current_almanac_image()
+{
+    return inspect_current_image(almanac_capture_windows, almanac_capture_profile);
 }
 
 const char* describe_host(HostStatus status) noexcept

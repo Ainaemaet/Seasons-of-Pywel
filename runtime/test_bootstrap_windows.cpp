@@ -353,6 +353,38 @@ void verify_loader_witness(const std::filesystem::path& file)
               << "Test process: " << report << '\n';
 }
 
+void verify_mapped_almanac(const std::filesystem::path& file)
+{
+    using pywel::LoadedImageStatus;
+    auto fixture = load_mapped_fixture(file);
+    const auto verify = [&] {
+        fixture.reads = 0;
+        return pywel::inspect_almanac_image(pinned_base, read_mapped_fixture, &fixture);
+    };
+    require(fixture.ranges.size() == 12 && verify() == LoadedImageStatus::matching_profile
+            && fixture.reads == fixture.ranges.size(), "exact Almanac route was refused");
+    fixture.reads = 0;
+    require(pywel::inspect_almanac_image(pinned_base + 0x1000, read_mapped_fixture, &fixture)
+            == LoadedImageStatus::different_base && fixture.reads == 0, "different Almanac base was read");
+    require(pywel::inspect_almanac_image(pinned_base, nullptr, nullptr) == LoadedImageStatus::unavailable_range,
+            "missing Almanac reader was admitted");
+    for (auto& range : fixture.ranges) {
+        range.bytes.back() ^= std::uint8_t{1};
+        require(verify() == LoadedImageStatus::different_profile, "a changed Almanac route range was admitted");
+        range.bytes.back() ^= std::uint8_t{1};
+    }
+    auto& present = fixture.ranges.back();
+    require(present.rva == 0x40f69d0, "fixture lacks its Present wrapper");
+    present.rva -= 0xc00;
+    require(verify() == LoadedImageStatus::unavailable_range, "disk offset was used as the Present RVA");
+    present.rva += 0xc00;
+    present.bytes.pop_back();
+    require(verify() == LoadedImageStatus::unavailable_range, "partial Present wrapper was admitted");
+    require(pywel::inspect_current_almanac_image() != LoadedImageStatus::matching_profile,
+            "test executable was admitted as the loaded Almanac host");
+    std::cout << "Mapped Almanac route verified with twelve copied ranges and per-range refusal\n";
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -363,6 +395,10 @@ try {
     }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--field-mapped") {
         verify_mapped_field(argv[2]);
+        return 0;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--almanac-mapped") {
+        verify_mapped_almanac(argv[2]);
         return 0;
     }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--loader-mapped") {
@@ -378,6 +414,7 @@ try {
                      "<missing image> [profile fixtures [climate-only changed image]]\n"
                      "   or: test_bootstrap --mapped <copied climate image fixture>\n"
                      "   or: test_bootstrap --field-mapped <copied field image fixture>\n"
+                     "   or: test_bootstrap --almanac-mapped <copied Almanac image fixture>\n"
                      "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n"
                      "   or: test_bootstrap --water-profiles <real image> <same-size wrong image> <fixtures>\n";
         return 2;

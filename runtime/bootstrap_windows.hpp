@@ -72,6 +72,10 @@ ClimateImageStatus inspect_climate_image(std::uint64_t image_base, NativeRangeRe
 ClimateImageStatus inspect_current_climate_image();
 LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReader read, void* context);
 LoadedImageStatus inspect_current_field_image();
+// Fingerprint of the direct Almanac render routes. The caller still
+// needs a qualified game callback and an exclusive retirement interval.
+LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context);
+LoadedImageStatus inspect_current_almanac_image();
 
 // Qualify the copied return frames of the pinned deferred proxy loader.
 struct StartupLoaderRoute {
