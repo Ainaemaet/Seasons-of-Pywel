@@ -2,6 +2,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace pywel::menu {
@@ -32,6 +33,16 @@ bool AlmanacInput::matches(std::uint64_t window) const noexcept
 bool AlmanacInput::visible() const noexcept
 {
     return ready_ && focused_ && open_;
+}
+
+bool AlmanacInput::renderer_ready() const noexcept
+{
+    return ready_;
+}
+
+bool AlmanacInput::keyboard_capture_pending() const noexcept
+{
+    return std::find(routes_.begin(), routes_.begin() + first_pad, Route::menu) != routes_.begin() + first_pad;
 }
 
 void AlmanacInput::reset_ui() noexcept

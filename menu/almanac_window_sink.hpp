@@ -1,0 +1,40 @@
+#pragma once
+
+#include "almanac_window_input.hpp"
+#include "almanac_window_source.hpp"
+
+#include <mutex>
+
+namespace pywel::menu {
+
+class AlmanacWindowFocusApi {
+public:
+    virtual ~AlmanacWindowFocusApi() = default;
+    virtual bool focused(HWND window) noexcept = 0;
+    virtual bool keyboard_idle() noexcept = 0;
+};
+
+std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api();
+
+// Construct with a shared input lifetime, including an aliasing shared_ptr
+// when the renderer owns that input. Source callbacks run on the window
+// thread. F8 toggles on release. Focus arms after an idle keyboard snapshot.
+class AlmanacWindowInputSink final : public AlmanacWindowSink {
+public:
+    AlmanacWindowInputSink(HWND window, std::shared_ptr<AlmanacWindowInput> input,
+                           std::shared_ptr<AlmanacWindowFocusApi> api) noexcept;
+    bool message(const AlmanacWindowMessage& message) noexcept override;
+    void stop() noexcept override;
+    bool drained() const noexcept override;
+
+private:
+    HWND window_;
+    std::shared_ptr<AlmanacWindowInput> input_;
+    std::shared_ptr<AlmanacWindowFocusApi> api_;
+    mutable std::mutex mutex_;
+    bool stopped_ = false;
+    bool armed_ = false;
+    bool opener_held_ = false;
+};
+
+}  // namespace pywel::menu

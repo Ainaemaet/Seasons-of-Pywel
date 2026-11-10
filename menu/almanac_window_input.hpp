@@ -26,6 +26,10 @@ public:
     std::optional<ObservedAlmanacControllerPoll> controller_poll(
         std::uint64_t window, const NativeAlmanacControllerPoll& poll) noexcept;
     bool visible() const noexcept;
+    bool renderer_ready() const noexcept;
+    bool keyboard_capture_pending() const noexcept;
+    // The window source must first observe that every keyboard key is up.
+    bool set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept;
     bool apply(ImGuiIO& io) noexcept;
 
 private:

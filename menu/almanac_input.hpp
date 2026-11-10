@@ -32,6 +32,8 @@ public:
     // On connection, held is the complete set of supported held pad keys.
     bool set_controller(std::uint64_t window, bool connected, std::span<const AlmanacKey> held = {}) noexcept;
     bool visible() const noexcept;
+    bool renderer_ready() const noexcept;
+    bool keyboard_capture_pending() const noexcept;
 
     // True means the corresponding event belongs to the Almanac. Repeats
     // and releases stay with the same owner as the original press.

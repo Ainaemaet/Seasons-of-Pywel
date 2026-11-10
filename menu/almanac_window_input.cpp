@@ -86,6 +86,26 @@ bool AlmanacWindowInput::visible() const noexcept
     return input_.visible();
 }
 
+bool AlmanacWindowInput::renderer_ready() const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return input_.renderer_ready();
+}
+
+bool AlmanacWindowInput::keyboard_capture_pending() const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return input_.keyboard_capture_pending();
+}
+
+bool AlmanacWindowInput::set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    std::array<AlmanacKey, 10> held{};
+    const auto count = gamepad_.copy_held(held);
+    return keyboard_.focus(window, focused, {}, {held.data(), count});
+}
+
 bool AlmanacWindowInput::apply(ImGuiIO& io) noexcept
 {
     const std::lock_guard lock{mutex_};

@@ -12,6 +12,7 @@ public:
     AlmanacGamepad(AlmanacInput& input, std::uint64_t window) noexcept;
     std::uint16_t route(std::uint64_t window, std::uint16_t buttons) noexcept;
     void disconnect(std::uint64_t window) noexcept;
+    std::size_t copy_held(std::span<AlmanacKey, 10> destination) const noexcept;
 
 private:
     AlmanacInput& input_;

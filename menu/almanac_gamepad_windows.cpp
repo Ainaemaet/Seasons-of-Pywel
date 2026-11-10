@@ -69,4 +69,16 @@ void AlmanacGamepad::disconnect(std::uint64_t window) noexcept
     }
 }
 
+std::size_t AlmanacGamepad::copy_held(std::span<AlmanacKey, 10> destination) const noexcept
+{
+    static_assert(std::size(pad_keys) == 10);
+    std::size_t count = 0;
+    for (const auto& button : pad_keys) {
+        if (connected_ && (previous_ & button.bit)) {
+            destination[count++] = button.key;
+        }
+    }
+    return count;
+}
+
 }  // namespace pywel::menu

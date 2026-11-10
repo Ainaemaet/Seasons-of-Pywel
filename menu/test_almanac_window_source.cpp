@@ -1,4 +1,8 @@
+#define NOMINMAX
 #include "almanac_window_source.hpp"
+#include "almanac_window_sink.hpp"
+#include <Xinput.h>
+#include <imgui.h>
 
 #include <iostream>
 #include <stdexcept>
@@ -109,6 +113,123 @@ struct Api final : AlmanacWindowApi {
     }
 };
 
+struct FocusApi final : AlmanacWindowFocusApi {
+    HWND window = reinterpret_cast<HWND>(0x1234);
+    bool active = true;
+    bool idle = true;
+    bool focused(HWND target) noexcept override { return target == window && active; }
+    bool keyboard_idle() noexcept override { return idle; }
+};
+
+LPARAM key_flags(unsigned scan, bool release = false, bool repeat = false)
+{
+    auto flags = (static_cast<std::uint32_t>(scan) << 16) | 1u;
+    if (release || repeat) {
+        flags |= 1u << 30;
+    }
+    if (release) {
+        flags |= 1u << 31;
+    }
+    return static_cast<LPARAM>(flags);
+}
+
+void check_typed_window_sink()
+{
+    require(native_almanac_window_focus_api() != nullptr, "native focus API did not construct");
+    auto api = std::make_shared<Api>();
+    auto focus = std::make_shared<FocusApi>();
+    const auto window = reinterpret_cast<std::uint64_t>(api->window);
+    auto input = std::make_shared<AlmanacWindowInput>(window);
+    input->set_renderer_ready(true);
+    auto sink = std::make_shared<AlmanacWindowInputSink>(api->window, input, focus);
+    auto source = AlmanacWindowSource::attach(api->window, sink, api);
+    require(source && api->send(WM_NULL) == 77 && !input->visible(), "window input did not arm while closed");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0 && !input->visible()
+            && api->send(WM_KEYDOWN, VK_F8, key_flags(0x42, false, true)) == 0,
+            "the opener repeated or passed its captured press");
+    focus->idle = true;
+    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 0 && input->visible(),
+            "F8 release did not open the focused Almanac");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_CONTROL, key_flags(0x1d)) == 0 && !sink->drained(),
+            "a typed keyboard press did not reach the synchronized input");
+    const std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> context{
+        ImGui::CreateContext(), ImGui::DestroyContext};
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.DisplaySize = {960, 540};
+    io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigInputTrickleEventQueue = false;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    input->apply(io);
+    ImGui::NewFrame();
+    require(io.KeyCtrl, "the window source did not deliver its captured modifier into ImGui");
+    ImGui::EndFrame();
+    require(api->send(WM_CHAR, '1', key_flags(0x02)) == 77,
+            "unqualified character origin was consumed");
+    require(api->send(WM_SYSKEYUP, VK_CONTROL, key_flags(0x1d, true)) == 0 && sink->drained(),
+            "a system-key release lost the owner of an ordinary press");
+    input->controller(window, 0);
+    require(input->controller(window, XINPUT_GAMEPAD_A) == 0, "controller fixture did not capture A");
+    focus->active = false;
+    api->send(WM_KILLFOCUS);
+    require(!input->visible(), "focus loss left menu capture active");
+    focus->active = true;
+    focus->idle = true;
+    api->send(WM_SETFOCUS);
+    require(input->visible() && input->controller(window, XINPUT_GAMEPAD_A) == 0,
+            "focus regain lost the last copied controller snapshot");
+    input->controller(window, 0);
+
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_SHIFT, key_flags(0x2a)) == 0, "retirement fixture did not capture Shift");
+    source->retire();
+    require(source->attached() && !input->visible() && !sink->drained(),
+            "source retirement discarded a paired key or left the menu open");
+    focus->idle = true;
+    require(api->send(WM_KEYUP, VK_SHIFT, key_flags(0x2a, true)) == 0
+            && !source->attached() && sink->drained(), "captured release did not finish typed source retirement");
+}
+
+void check_idle_focus_and_opener()
+{
+    auto api = std::make_shared<Api>();
+    auto focus = std::make_shared<FocusApi>();
+    const auto window = reinterpret_cast<std::uint64_t>(api->window);
+    auto input = std::make_shared<AlmanacWindowInput>(window);
+    input->set_renderer_ready(true);
+    auto sink = std::make_shared<AlmanacWindowInputSink>(api->window, input, focus);
+    auto source = AlmanacWindowSource::attach(api->window, sink, api);
+    require(source != nullptr, "idle fixture did not attach");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42, false, true)) == 77,
+            "an opener held before attachment was captured");
+    focus->idle = true;
+    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 77 && !input->visible(),
+            "an unseen opener press toggled the menu");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0, "fresh opener was not captured");
+    focus->active = false;
+    api->send(WM_KILLFOCUS);
+    focus->active = true;
+    focus->idle = true;
+    api->send(WM_SETFOCUS);
+    require(sink->drained() && !input->visible(), "idle focus regain retained an opener released elsewhere");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0, "opener did not rearm after focus");
+    focus->idle = true;
+    require(api->send(WM_SYSKEYUP, VK_F8, key_flags(0x42, true)) == 0 && !input->visible(),
+            "system completion of an opener toggled the Almanac");
+    sink->stop();
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 77, "a retired sink captured a new opener");
+    focus->idle = true;
+    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 77 && !input->visible(),
+            "a retired sink reopened the Almanac");
+}
+
 void check_admission()
 {
     auto api = std::make_shared<Api>();
@@ -190,6 +311,8 @@ void check_failed_retirement_and_destroy()
 int main()
 try {
     require(native_almanac_window_api() != nullptr, "the native API backend did not construct");
+    check_typed_window_sink();
+    check_idle_focus_and_opener();
     check_admission();
     check_foreign_thread_retirement();
     check_failed_retirement_and_destroy();

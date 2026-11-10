@@ -196,7 +196,14 @@ the sink until callback removal is confirmed, and routes retirement back
 to the window thread. Its native backend pins callback code until process
 exit. Failed posting or removal keeps retirement pending. The CPU replay
 uses an API double, with no real window registered. Connecting this
-source to the admitted swap chain and typed input sink is still pending.
+source to the admitted swap-chain HWND is still pending. Its typed sink
+now routes keyboard navigation into the synchronized input owner. F8
+toggles on release. After focus changes, keyboard capture arms only
+after the source observes every keyboard key up on the window thread.
+Controller focus uses the last copied pad snapshot. The source-to-ImGui
+CPU replay checks this path, including retirement through a captured
+release. Character messages keep their existing route while their
+origin remains unqualified.
 
 The pinned executable has a Windows callback that forwards HWND,
 message, WPARAM and LPARAM to a shared handler. Its dispatch tables
