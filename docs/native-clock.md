@@ -110,6 +110,34 @@ The bootstrap disk profile includes the two exact terminal stores. The
 fixture replays copied events. Native interception and the event order at
 an installed observer remain unverified.
 
+## Why the shared notification cannot replace the observer
+
+In the pinned image, the ordinary notification at 0x85662a and
+the alternate notification at 0x859789 both pass byte 1 to object
+0x713eca0 via 0x1544960. The alternate caller at 0x9652639 accepts
+phases 1 through 0x17, so a subscriber can receive true without the
+ordinary completion edge. The dispatch compares the new byte with
+object +0x38 and returns before delivery if it has not changed. An
+alternate true can therefore hide a later ordinary true.
+
+The false publisher at 0x8551a4 is in a separate initializer at
+0x854b40. The checked path sends the global event object and the byte;
+the dispatch does not pass the originating controller, field index
+or a generation. A false transition is not a qualified clear for a
+particular field. This rules out consuming the shared notification by
+itself, including reading its cached byte as a readiness flag. It does
+not rule out observing each sender directly under a verified lifetime.
+
+The enclosing frame function at 0xbdfbd0 has a confirmed direct
+caller at 0x6d689c, which loads its receiver from RSI +0x30. It calls
+the transition at 0xbdffbd and the owner update at 0xbdffea. The owner
+then calls the time producer at 0xa2f4a8. That producer can skip the
+getter, and the getter can fall back before the registered copy.
+An enclosing return by itself does not distinguish those outcomes.
+The following indirect call at 0x6d68a8 has a different receiver at
+RSI +0x40; it has not been qualified as an observer or an exclusion
+point. These results are from static reads of the exact disk image.
+
 ## Copied owner route
 
 For the pinned image, the frame calls the transition controller at
