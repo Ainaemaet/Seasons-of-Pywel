@@ -154,6 +154,9 @@ class SeasonSession {
 public:
     explicit SeasonSession(std::optional<CalendarSettings> settings) noexcept;
 
+    // Apply a confirmed edit on the same thread that plans field frames.
+    bool update_calendar_settings(const CalendarSettings& settings) noexcept;
+
     std::optional<RoutedClientFieldSelection> select_field(
         const ClientFieldFrame& frame, const NativeFieldSite& site) noexcept;
     void clear_field(const ClientFieldFrame& frame, const NativeFieldSite& site,
@@ -184,7 +187,7 @@ private:
 
     void discard_retired_field() noexcept;
 
-    const std::optional<CalendarSettings> settings_;
+    std::optional<CalendarSettings> settings_;
     ClientFieldCollector fields_;
     std::optional<RoutedClientFieldSelection> selected_;
     std::uint64_t last_frame_ = 0;
@@ -306,6 +309,8 @@ public:
                            std::uint64_t frame_thread) noexcept;
     std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                                NativeRangeReader read, void* context) noexcept;
+    // The menu adapter delivers the confirmed draft on the owning frame thread.
+    bool update_calendar_settings(std::uint64_t thread, const CalendarSettings& settings) noexcept;
     std::optional<SeasonalFieldPlan> plan(std::uint64_t thread, const CallbackSeasonFrame& captured,
                                           const WaterSettings& water_settings, const OriginalClimateMap& original,
                                           ClimateTexelRect area);

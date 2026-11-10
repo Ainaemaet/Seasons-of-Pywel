@@ -17,6 +17,8 @@ struct CalendarSettings {
     Season first_season = Season::summer;
     unsigned changeover_days = 4;
     std::optional<Season> fixed_season;
+
+    bool operator==(const CalendarSettings&) const = default;
 };
 
 struct SeasonDay {

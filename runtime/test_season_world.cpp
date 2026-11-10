@@ -1797,7 +1797,8 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(queued && queued->frame().clock && !previous.can_reclaim(true),
             "an active callback lifetime was reclaimed or failed to observe the frame");
     previous.close();
-    require(!previous.plan(thread, *queued, {}, original, area) && !previous.can_reclaim(false)
+    require(!previous.update_calendar_settings(thread, *profiles.fixed)
+            && !previous.plan(thread, *queued, {}, original, area) && !previous.can_reclaim(false)
             && previous.can_reclaim(true), "close did not separate capture drain from native relay drain");
 
     FieldObserverCallbacks replacement(profiles.calendar, 0x140000000, thread);
@@ -1807,6 +1808,21 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             && !replacement.plan(thread, *queued, {}, original, area)
             && replacement.plan(thread, *fresh, {}, original, area).has_value(),
             "a stale frame from the same native route entered the replacement callback lifetime");
+
+    FieldObserverCallbacks edited(profiles.calendar, 0x140000000, thread);
+    SessionFieldFixture edited_native;
+    const auto edit_frame = frame(edited, edited_native, true);
+    require(edit_frame && !edited.update_calendar_settings(thread + 1, *profiles.fixed)
+            && edited.update_calendar_settings(thread, *profiles.fixed),
+            "calendar edit bypassed frame ownership or was refused on the owner");
+    const auto edited_plan = edited.plan(thread, *edit_frame, {}, original, area);
+    require(edited_plan && edited_plan->world.calendar
+            && edited_plan->world.calendar->season == *profiles.fixed->fixed_season
+            && !edited_plan->world.calendar->day,
+            "frame owner did not use the confirmed fixed selection");
+    edited.report_loss();
+    require(!edited.update_calendar_settings(thread, *profiles.calendar),
+            "a lost field callback accepted a settings edit");
 
     FieldObserverCallbacks closing(profiles.calendar, 0x140000000, thread);
     SessionFieldFixture closing_native;
@@ -1945,6 +1961,26 @@ void verify_shared_field_plan(std::span<const std::uint8_t> baseline, const Repl
     const auto summer_payload = session.prepare_climate(*newer->climate, *original, winter->climate);
     require(summer_payload && session.revalidate_climate(*summer_payload, terminal, texture),
             "a new climate request reused the wrong available payload");
+
+    CalendarSettings invalid = *profiles.calendar;
+    invalid.season_days.fill(0);
+    require(!session.update_calendar_settings(invalid)
+            && session.update_calendar_settings(*profiles.calendar)
+            && session.revalidate_climate(*summer_payload, terminal, texture),
+            "invalid or unchanged settings invalidated current climate work");
+    require(session.update_calendar_settings(*profiles.fixed)
+            && !session.revalidate_climate(*summer_payload, terminal, texture)
+            && !session.prepare_climate(*newer->climate, *original)
+            && !session.plan(frame, {}, *original, area),
+            "fixed season edit allowed old work or a duplicate frame");
+    ++frame.sequence;
+    const auto edited = session.plan(frame, {}, *original, area);
+    require(edited && edited->field == identity && edited->climate && edited->world.calendar
+            && edited->world.calendar->season == Season::winter && !edited->world.calendar->day
+            && edited->world.water[0] == WaterTarget{IceCover::thick, 0}
+            && edited->world.curtains[0] == CurtainCover::frozen,
+            "fixed Winter did not change both decisions within the same field");
+    require(session.update_calendar_settings(*profiles.calendar), "calendar mode could not be restored");
 
     auto changed = *newer->climate;
     changed.field.generation++;

@@ -190,6 +190,20 @@ SeasonSession::SeasonSession(std::optional<CalendarSettings> settings) noexcept
 {
 }
 
+bool SeasonSession::update_calendar_settings(const CalendarSettings& settings) noexcept
+{
+    if (static_cast<std::size_t>(settings.first_season) >= settings.season_days.size()
+            || std::ranges::any_of(settings.season_days, [](unsigned days) { return days > max_calendar_season_days; })
+            || !read_calendar(settings, 1)) {
+        return false;
+    }
+    if (settings_ != settings) {
+        settings_ = settings;
+        requested_climate_.reset();
+    }
+    return true;
+}
+
 std::optional<RoutedClientFieldSelection> SeasonSession::select_field(
     const ClientFieldFrame& frame, const NativeFieldSite& site) noexcept
 {
@@ -698,6 +712,16 @@ std::optional<CallbackSeasonFrame> FieldObserverCallbacks::observe(
         return std::nullopt;
     }
     return CallbackSeasonFrame{std::move(*frame), lifetime_};
+}
+
+bool FieldObserverCallbacks::update_calendar_settings(std::uint64_t thread,
+                                                      const CalendarSettings& settings) noexcept
+{
+    const auto admission = admit();
+    if (!admission || !ingress_.allow_planning(thread)) {
+        return false;
+    }
+    return session_.update_calendar_settings(settings) && open() && ingress_.allow_planning(thread);
 }
 
 std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
