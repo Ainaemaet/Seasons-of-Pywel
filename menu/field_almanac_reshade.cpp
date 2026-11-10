@@ -35,6 +35,7 @@ using QueryImgui = const imgui_function_table*(*)(std::uint32_t);
 using OverlayFunction = void(*)(const char*, OverlayCallback);
 
 constinit pywel::CalendarSettings draft{};
+constinit int preview_day = 1;
 constinit const char* notice = "Preview. Copy your profile to use it outside this panel.";
 constinit HMODULE active_addon = nullptr;
 constinit HMODULE active_host = nullptr;
@@ -122,12 +123,38 @@ void load_saved_profile()
     }
 }
 
+void draw_calendar_preview()
+{
+    ImGui::Separator();
+    ImGui::TextUnformatted("Calendar preview");
+    if (ImGui::InputInt("Preview game day", &preview_day, 1, 10)) {
+        preview_day = std::max(1, preview_day);
+    }
+
+    const auto reading = pywel::read_calendar(draft, preview_day);
+    if (!reading) {
+        ImGui::TextUnformatted("Enable a season to preview the calendar.");
+        return;
+    }
+
+    const auto season = static_cast<std::size_t>(reading->season);
+    draw_plate(plates[season]);
+    if (const auto day = reading->day) {
+        ImGui::Text("%s, day %u of %u", season_names[season], day->number, day->length);
+        if (reading->previous_season != reading->season && reading->changeover < 1.0f) {
+            const auto previous = static_cast<std::size_t>(reading->previous_season);
+            ImGui::Text("Changing from %s", season_names[previous]);
+            ImGui::ProgressBar(reading->changeover);
+        }
+    } else {
+        ImGui::Text("Fixed %s", season_names[season]);
+    }
+    ImGui::Text("Seasonal temperature shift %+.1f C", static_cast<double>(reading->temperature_shift_c));
+}
+
 void draw_almanac(reshade::api::effect_runtime*)
 {
     const AlmanacStyle style;
-    const auto reading = pywel::read_calendar(draft, 1);
-    const auto scene = static_cast<std::size_t>(reading ? reading->season : draft.first_season);
-    draw_plate(plates[scene]);
     ImGui::TextColored(ImVec4(0.84f, 0.71f, 0.51f, 1.0f), "PYWEL CLIMATE");
     ImGui::TextUnformatted("Field Almanac");
     ImGui::Separator();
@@ -165,9 +192,11 @@ void draw_almanac(reshade::api::effect_runtime*)
     ImGui::SameLine();
     if (ImGui::Button("Reset draft")) {
         draft = {};
+        preview_day = 1;
         notice = "Draft reset.";
     }
     ImGui::TextWrapped("%s", notice);
+    draw_calendar_preview();
 }
 
 }  // namespace

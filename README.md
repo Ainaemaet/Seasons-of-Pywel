@@ -166,8 +166,10 @@ It shows the original illustrated Almanac and edits an in-memory draft.
 Place the optional add-on beside the ASI to share its calendar profile.
 Load saved profile reads `PywelClimate.calendar` from that folder and
 replaces the draft only if the profile is valid. Copy profile puts
-validated calendar text on the clipboard. The live field adapter still
-needs a qualified game callback.
+validated calendar text on the clipboard. Enter a day in Calendar preview
+to see the draft's season, changeover, and seasonal temperature shift.
+The preview day is separate from the saved profile. The live field
+adapter still needs a qualified game callback.
 
 Build `menu/field_almanac_reshade.cpp`, `runtime/calendar_profile.cpp`,
 and `runtime/calendar.cpp` as a DLL with the pinned ReShade and Dear ImGui
