@@ -450,9 +450,38 @@ body identity together. Its result reports the hit position in
 the converted packet's frame. The height stays separate from the
 authored render height and the stored collision shape top.
 
-The current player-owned caller and the consumer of its final
-contact state still need qualification. No live capture has linked
-this route to the Nas River body or to player movement.
+The default presence path keeps the generation bits. The converter
+passes the raw hit key from +0x60 to 0x3d0c940. Physics proxy slot +0x70
+resolves to 0x3509790. On the default lane it dispatches to 0x3ccfef0
+through the world +0x20 interface. A direct key supplies its packed
+handle. An indirect key uses the world's resolver. The low 24 bits
+choose the row, and 0x3ccff72 compares the full 32-bit handle to row
++0x50 after checking allocation flags.
+
+The classified fallback keeps the key only within the first query
+packet. It reads result +0x40 for the class check at 0x7d80c9. The
+clearance query at 0x7d816a reuses that packet. On success the helper
+copies the saved XYZ and sets its output flag at 0x7d8184. Neither
+the first key nor the resolved object from result +0x50 is returned
+to its actor caller. The first result is the body-identity witness.
+
+The actor status builder can take that fallback at 0x7d62ef. Its
+depth branches store a normalized value at status +0x48 and
+comparison flags at +0x50 and +0x52. The update at 0x7e0eb9 works on
+the status at receiver +0x1478. At 0x7e065c the update caller starts
+copying that record back to +0x108 under an actor guard. The consumer
+at 0x9763d0 reads the cached record and can recompute it when needed.
+Its result depends on status +0x50 and other actor flags. One caller
+at 0x98cb59 uses that result to gate a path that updates two actor
+scalars at +0x3d4 and +0x3d8.
+
+The upstream dispatcher iterates actor records. Its branch compares
+an actor identity with a session value, with a separate predicate
+that can also enter the path. The checked bytes do not qualify that
+session value as the local player or the downstream scalar updates as
+the authoritative swim or footing transition. A player-owned result
+must be tied to the first classified hit and the final movement
+decision in the same lifetime. The native water gate stays closed.
 
 ### Native water observation lifetime
 
