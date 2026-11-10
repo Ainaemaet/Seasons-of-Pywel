@@ -475,13 +475,36 @@ Its result depends on status +0x50 and other actor flags. One caller
 at 0x98cb59 uses that result to gate a path that updates two actor
 scalars at +0x3d4 and +0x3d8.
 
-The upstream dispatcher iterates actor records. Its branch compares
-an actor identity with a session value, with a separate predicate
-that can also enter the path. The checked bytes do not qualify that
-session value as the local player or the downstream scalar updates as
-the authoritative swim or footing transition. A player-owned result
-must be tied to the first classified hit and the final movement
-decision in the same lifetime. The native water gate stays closed.
+The upstream dispatcher iterates actor records. Its actor update
+can enter through the session identity test or a separate predicate.
+The identity test compares ClientActor +0xa0 to the selected pointer
+at session actor manager +0x58 and checks ClientActor +0x94. Slot
++0x178 on the three typed ClientActor-family tables implements the
+same comparison at 0x5b3aa0. The guard table 0x5946978 identifies
+the selected pointer as a CommonUserActor. The independently named
+main-player error path at 0x6f49da uses 0x192d830 to follow that user
+pointer to its +0xd0 actor and acquire a guard. The identity test at
+0x5e2185 also calls this helper. A copied owner witness can require
+the session selection and the guarded actor to agree, without
+admitting the alternate predicate by itself.
+
+The scalar update is part of position correction. The actor-list
+update reaches 0x976b70 through 0x9463d0. One of its paths reaches
+0x98cad0 through 0x9775a0 and 0x960460. The correction uses the
+cached-water predicate and a separate query at 0x98ccef. The
+result packet's +0x40 key must classify as 0x38 or 0x39 on that path.
+This packet has its own body identity, separate from the first
+class-8 water hit. The correction clamps a scalar step with the
+frame interval, retains the scalar and decay value at +0x3d4 and
++0x3d8, and can write XYZ and tile fields into its output packet.
+It sets packet +0x101 at 0x98ceb8. One caller passes the same stack
+packet to 0x979240, whose guarded handler branch copies the flag to
+receiver +0x630 at 0x979487.
+
+The position correction supplies a concrete movement observation.
+The authoritative swim and footing transition and the protected
+lifetime of the first water hit still need evidence. The native
+water gate stays closed.
 
 ### Native water observation lifetime
 
