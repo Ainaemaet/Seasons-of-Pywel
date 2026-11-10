@@ -7,6 +7,7 @@
 
 struct ID3D12CommandQueue;
 struct ID3D12DescriptorHeap;
+struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
 
 namespace pywel::menu {
@@ -17,6 +18,13 @@ struct AlmanacD3D12Target {
     std::uint32_t width;
     std::uint32_t height;
     std::uint32_t dxgi_format;
+};
+
+struct AlmanacD3D12Context {
+    ID3D12CommandQueue* queue;
+    ID3D12Device* device;
+    std::uint32_t dxgi_format;
+    std::uint32_t buffer_count;
 };
 
 using AlmanacD3D12Draw = AlmanacRecordResult (*)(void*, const AlmanacD3D12Target&) noexcept;
@@ -34,6 +42,8 @@ public:
     void execute(std::uint32_t buffer_index) noexcept override;
     bool signal(std::uint64_t value) noexcept override;
     void release() noexcept override;
+    // Borrowed until this backend releases the prepared frame resources.
+    std::optional<AlmanacD3D12Context> prepared_context() const noexcept;
 
 private:
     struct Resources;

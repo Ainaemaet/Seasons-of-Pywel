@@ -216,8 +216,12 @@ records them only against the supplied command list. The frame owner
 must confirm the matching allocator fence before writing into a buffer.
 The HLSL in menu/almanac_geometry.hlsl is compiled offline as root
 signature 1.0, vertex shader 5.0 and pixel shader 5.0. The CPU fixture
-checks the recording ABI. The integrated frame and atlas replay, live
-input and resize adapter, and pixel output still need verification.
+checks the recording ABI. NativeAlmanac composes the frame, atlas and
+geometry behind one serialized owner. It retains the direct queue
+through atlas retirement and waits for frame completion before
+releasing geometry. The combined CPU replay drives the original
+Almanac view through this owner. Live input, the ordinary resize
+interval, and pixel output still need verification.
 
 ## Optional ReShade Field Almanac preview
 

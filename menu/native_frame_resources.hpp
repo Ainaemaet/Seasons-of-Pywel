@@ -39,6 +39,7 @@ public:
 
     bool accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept;
     bool prepare() noexcept;
+    bool ready() const noexcept;
     AlmanacFrameResult draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept;
     bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;
     bool try_release_retired() noexcept;

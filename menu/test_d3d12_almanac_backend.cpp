@@ -7,6 +7,7 @@
 
 #include "almanac_font_atlas.hpp"
 #include "d3d12_almanac_geometry.hpp"
+#include "native_almanac.hpp"
 
 #include <imgui.h>
 
@@ -89,7 +90,7 @@ struct GraphicsDouble {
     std::uint32_t allocator_count = 0;
     std::uint32_t rtv_count = 0;
     std::uint32_t frame_index = 0;
-    std::array<Step, 32> steps{};
+    std::array<Step, 128> steps{};
     std::size_t step_count = 0;
     static constexpr SIZE_T first_rtv = 0x300;
     static constexpr UINT stride = 0x20;
@@ -372,7 +373,11 @@ struct FontDouble : GraphicsDouble {
     unsigned heaps = 0;
     unsigned fences = 0;
     std::uint64_t replacement_completed = 0;
-    std::array<std::byte, 512> mapped{};
+    std::vector<std::byte> mapped = std::vector<std::byte>(512);
+    UINT atlas_width = 3;
+    UINT atlas_height = 2;
+    UINT atlas_pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    bool variable_size = false;
     bool map_fails = false;
     bool close_fails = false;
     bool descriptor_available = true;
@@ -433,8 +438,22 @@ struct FontDouble : GraphicsDouble {
                 && props->CreationNodeMask == 1 && props->VisibleNodeMask == 1 && desc->DepthOrArraySize == 1
                 && desc->MipLevels == 1 && desc->SampleDesc.Count == 1;
             if (props->Type == D3D12_HEAP_TYPE_DEFAULT) {
-                d.valid &= desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Width == width
-                    && desc->Height == height && desc->Format == DXGI_FORMAT_R8G8B8A8_UNORM
+                if (d.variable_size) {
+                    if (desc->Width == 0 || desc->Width > AlmanacD3D12FontUpload::max_dimension
+                        || desc->Height == 0 || desc->Height > AlmanacD3D12FontUpload::max_dimension) {
+                        return E_INVALIDARG;
+                    }
+                    d.atlas_width = static_cast<UINT>(desc->Width);
+                    d.atlas_height = desc->Height;
+                    d.atlas_pitch = ((d.atlas_width * 4 + pitch - 1) / pitch) * pitch;
+                    try {
+                        d.mapped.resize(static_cast<std::size_t>(d.atlas_pitch) * d.atlas_height);
+                    } catch (...) {
+                        return E_OUTOFMEMORY;
+                    }
+                }
+                d.valid &= desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Width == d.atlas_width
+                    && desc->Height == d.atlas_height && desc->Format == DXGI_FORMAT_R8G8B8A8_UNORM
                     && initial == D3D12_RESOURCE_STATE_COPY_DEST;
                 return give(d.texture, out);
             }
@@ -492,7 +511,7 @@ struct FontDouble : GraphicsDouble {
                 && from->pResource == &d.staging.api && from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
                 && from->PlacedFootprint.Offset == 0;
             const auto& f = from->PlacedFootprint.Footprint;
-            d.valid &= f.Width == width && f.Height == height && f.Depth == 1 && f.RowPitch == pitch
+            d.valid &= f.Width == d.atlas_width && f.Height == d.atlas_height && f.Depth == 1 && f.RowPitch == d.atlas_pitch
                 && f.Format == DXGI_FORMAT_R8G8B8A8_UNORM && !d.mapped_atlas;
             d.log(Step::copy_atlas);
         };
@@ -710,7 +729,8 @@ struct GeometryDouble : GraphicsDouble {
         INT base_vertex;
         UINT64 texture;
     };
-    std::array<Draw, 4> draws{};
+    std::array<Draw, 256> draws{};
+    ID3D12DescriptorHeap* composed_font_heap = nullptr;
     std::size_t created_buffers = 0;
     unsigned commands_seen = 0;
     unsigned draw_count = 0;
@@ -840,8 +860,9 @@ struct GeometryDouble : GraphicsDouble {
                                                          D3D12_GPU_DESCRIPTOR_HANDLE handle) {
             auto& d = fixture(self);
             ++d.commands_seen;
-            d.valid &= index == 1 && (handle.ptr == font_1 ? d.active_heap == &d.heap.api
-                                                        : d.active_heap == &d.second_heap.api);
+            const auto expected = d.composed_font_heap ? d.composed_font_heap
+                : (handle.ptr == font_1 ? &d.heap.api : &d.second_heap.api);
+            d.valid &= index == 1 && handle.ptr != 0 && d.active_heap == expected;
             d.texture = handle.ptr;
         };
         commands_api.RSSetScissorRects = [](ID3D12GraphicsCommandList* self, UINT count, const D3D12_RECT* rect) {
@@ -992,6 +1013,215 @@ void check_geometry_prepare_failure(const AlmanacGeometryBytecode& bytecode)
             "partial geometry preparation retained COM references");
 }
 
+// The outward queue and device are shared by all production components.
+// The mock delegates font and geometry allocation to their focused fixtures.
+struct ComposedGraphics : GeometryDouble {
+    ID3D12DeviceVtbl frame_device_api = device_api;
+    ID3D12CommandQueueVtbl frame_queue_api = queue_api;
+    FontDouble font;
+    bool font_maintenance = false;
+    bool fail_frame_signal = false;
+    bool fail_frame_reset = false;
+    unsigned frame_executes = 0;
+    unsigned atlas_executes = 0;
+
+    template<class Interface>
+    static ComposedGraphics& composed(Interface* self) noexcept
+    {
+        return static_cast<ComposedGraphics&>(*mock(self).owner);
+    }
+
+    ComposedGraphics()
+    {
+        font.variable_size = true;
+        composed_font_heap = &font.heap.api;
+        allocator_api.Reset = [](ID3D12CommandAllocator* self) -> HRESULT {
+            auto& d = composed(self);
+            d.frame_index = self == &d.allocators[0].api ? 0u : 1u;
+            d.log(Step::reset_allocator);
+            return d.fail_frame_reset ? E_FAIL : S_OK;
+        };
+        device_api.CreateCommittedResource = [](ID3D12Device* self, const D3D12_HEAP_PROPERTIES* props,
+                                                D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
+                                                D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
+                                                REFIID iid, void** out) -> HRESULT {
+            auto& d = composed(self);
+            return d.font_maintenance
+                ? d.font.device_api.CreateCommittedResource(&d.font.device.api, props, flags, desc, state, clear, iid, out)
+                : d.frame_device_api.CreateCommittedResource(self, props, flags, desc, state, clear, iid, out);
+        };
+        device_api.CreateDescriptorHeap = [](ID3D12Device* self, const D3D12_DESCRIPTOR_HEAP_DESC* desc,
+                                             REFIID iid, void** out) -> HRESULT {
+            auto& d = composed(self);
+            return desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+                ? d.font.device_api.CreateDescriptorHeap(&d.font.device.api, desc, iid, out)
+                : d.frame_device_api.CreateDescriptorHeap(self, desc, iid, out);
+        };
+        device_api.CreateShaderResourceView = [](ID3D12Device* self, ID3D12Resource* resource,
+                                                 const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
+                                                 D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+            auto& d = composed(self);
+            d.valid &= d.font_maintenance;
+            d.font.device_api.CreateShaderResourceView(&d.font.device.api, resource, desc, handle);
+        };
+        device_api.CreateFence = [](ID3D12Device* self, UINT64 initial, D3D12_FENCE_FLAGS flags,
+                                    REFIID iid, void** out) -> HRESULT {
+            auto& d = composed(self);
+            return d.font_maintenance
+                ? d.font.device_api.CreateFence(&d.font.device.api, initial, flags, iid, out)
+                : d.frame_device_api.CreateFence(self, initial, flags, iid, out);
+        };
+        device_api.CreateCommandAllocator = [](ID3D12Device* self, D3D12_COMMAND_LIST_TYPE type,
+                                               REFIID iid, void** out) -> HRESULT {
+            auto& d = composed(self);
+            return d.font_maintenance
+                ? d.font.device_api.CreateCommandAllocator(&d.font.device.api, type, iid, out)
+                : d.frame_device_api.CreateCommandAllocator(self, type, iid, out);
+        };
+        device_api.CreateCommandList = [](ID3D12Device* self, UINT node, D3D12_COMMAND_LIST_TYPE type,
+                                          ID3D12CommandAllocator* allocator, ID3D12PipelineState* state,
+                                          REFIID iid, void** out) -> HRESULT {
+            auto& d = composed(self);
+            return d.font_maintenance
+                ? d.font.device_api.CreateCommandList(&d.font.device.api, node, type, allocator, state, iid, out)
+                : d.frame_device_api.CreateCommandList(self, node, type, allocator, state, iid, out);
+        };
+        queue_api.ExecuteCommandLists = [](ID3D12CommandQueue* self, UINT count, ID3D12CommandList* const* lists) {
+            auto& d = composed(self);
+            if (count == 1 && lists[0] == reinterpret_cast<ID3D12CommandList*>(&d.font.commands.api)) {
+                d.valid &= d.font_maintenance;
+                ++d.atlas_executes;
+                d.font.queue_api.ExecuteCommandLists(&d.font.queue.api, count, lists);
+            } else {
+                ++d.frame_executes;
+                d.frame_queue_api.ExecuteCommandLists(self, count, lists);
+            }
+        };
+        queue_api.Signal = [](ID3D12CommandQueue* self, ID3D12Fence* target, UINT64 value) -> HRESULT {
+            auto& d = composed(self);
+            if (target == &d.font.fence.api) {
+                d.valid &= d.font_maintenance;
+                return d.font.queue_api.Signal(&d.font.queue.api, target, value);
+            }
+            d.signal_succeeds = !d.fail_frame_signal;
+            return d.frame_queue_api.Signal(self, target, value);
+        };
+    }
+
+    bool advance_fonts(NativeAlmanac& menu) noexcept
+    {
+        font_maintenance = true;
+        const bool ok = menu.maintain();
+        font_maintenance = false;
+        return ok;
+    }
+
+    bool retire(NativeAlmanac& menu) noexcept
+    {
+        font_maintenance = true;
+        const bool ok = menu.try_release_retired();
+        font_maintenance = false;
+        return ok;
+    }
+};
+
+struct ComposedEvents {
+    static constexpr std::uint64_t window = 0x1100;
+    std::array<std::uint8_t, 0xb0> wrapper{};
+    std::array<std::uint8_t, 0x3f0> queue_owner{};
+    std::array<std::uint8_t, 0x958> graphics_owner{};
+    NativeAlmanacFrameCreation creation{};
+    NativeAlmanacPresent present{};
+    NativeAlmanacTeardown teardown{};
+
+    explicit ComposedEvents(ComposedGraphics& d)
+    {
+        const auto write = [](auto& buffer, std::size_t offset, std::uint64_t address) {
+            std::memcpy(buffer.data() + offset, &address, sizeof(address));
+        };
+        const auto chain = reinterpret_cast<std::uint64_t>(&d.chain.api);
+        const auto queue = reinterpret_cast<std::uint64_t>(&d.queue.api);
+        const auto device = reinterpret_cast<std::uint64_t>(&d.identity.api);
+        constexpr std::uint64_t factory = 0x5500;
+        constexpr std::uint64_t chain1 = 0x6600;
+        write(wrapper, 0x08, window);
+        write(wrapper, 0x38, 0x2200);
+        write(wrapper, 0x40, 0x3300);
+        write(wrapper, 0xa8, chain);
+        write(queue_owner, 0x3e8, queue);
+        write(graphics_owner, 0x950, factory);
+        creation = {{{1, {0x4400, wrapper}}, {0x2200, queue_owner}},
+                    {0x3300, graphics_owner}, 0x40f62fc, 0, factory, window, queue, chain1,
+                    0x40f6378, 0, chain1, chain, 0, device, device};
+        present = {creation.frame, 0x40f6b0b, chain, 0};
+        teardown = {creation.frame.chain, 0x40f6780};
+    }
+};
+
+void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_frame_signal)
+{
+    ComposedGraphics d;
+    ComposedEvents events{d};
+    NativeAlmanac menu{events.window};
+    using Result = AlmanacFrameResult;
+    require(!menu.prepare(GetModuleHandleW(nullptr), bytecode) && !menu.maintain()
+            && menu.draw(events.present, 0) == Result::skipped, "unowned frame touched the renderer");
+    require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode)
+            && d.valid && d.created_buffers == 2 && d.queue.references == 3, "owned renderer did not prepare");
+    require(!menu.prepare(GetModuleHandleW(nullptr), bytecode), "duplicate preparation replaced the renderer");
+
+    require(menu.draw(events.present, 0) == Result::skipped && d.commands_seen == 0
+            && d.frame_executes == 0 && d.atlas_executes == 0, "first frame drew or uploaded inside Present");
+    require(d.advance_fonts(menu) && d.atlas_executes == 1 && d.font.valid && d.font.srv_created,
+            "maintenance did not upload the real ImGui font");
+    require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0,
+            "draw ignored the unfinished atlas fence");
+    d.font.completed = 1;
+    require(d.advance_fonts(menu), "atlas completion maintenance failed");
+
+    d.fail_frame_signal = lose_frame_signal;
+    const auto first = menu.draw(events.present, 0);
+    require(first == (lose_frame_signal ? Result::submitted_without_fence : Result::submitted)
+            && d.valid && d.draw_count > 0 && d.frame_executes == 1
+            && d.vertex_view.BufferLocation == GeometryDouble::address, "real Almanac geometry did not submit");
+    const auto after_first = d.draw_count;
+    require(menu.draw(events.present, 0) == Result::skipped && d.draw_count == after_first,
+            "in-flight geometry storage was overwritten");
+    if (!lose_frame_signal) {
+        require(menu.draw(events.present, 1) == Result::submitted && d.frame_executes == 2
+                && d.vertex_view.BufferLocation == GeometryDouble::address + GeometryDouble::stride,
+                "second back buffer did not have independent geometry");
+    }
+
+    require(!d.retire(menu) && menu.begin_teardown(events.teardown) && !d.advance_fonts(menu)
+            && menu.draw(events.present, 1) == Result::skipped, "teardown admitted a new frame");
+    require(!d.retire(menu) && d.font.last_signal == 2 && d.font.heap.references == 2
+            && d.buffers[0].references == 3, "teardown released resources before atlas retirement");
+    d.font.completed = 2;
+    d.fail_frame_signal = false;
+    require(!d.retire(menu) && d.font.heap.references == 1 && d.queue.references == 3
+            && d.buffers[0].references == 3, "frame retirement released an unfenced or unfinished geometry buffer");
+    d.completed = lose_frame_signal ? 1 : 2;
+    require(d.retire(menu) && d.valid && d.font.valid && d.all_released() && d.font.all_released(),
+            "combined renderer did not release after the matching queue fences");
+}
+
+void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
+{
+    ComposedGraphics d;
+    ComposedEvents events{d};
+    NativeAlmanac menu{events.window};
+    using Result = AlmanacFrameResult;
+    require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode),
+            "recording failure fixture could not prepare");
+    d.fail_frame_reset = true;
+    require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
+            && !d.advance_fonts(menu) && d.atlas_executes == 0,
+            "failed command recording left the renderer active");
+    require(menu.begin_teardown(events.teardown) && d.retire(menu) && d.valid && d.all_released(),
+            "failed command recording did not retire");
+}
+
 }  // namespace
 
 int main()
@@ -1009,7 +1239,10 @@ try {
     const AlmanacGeometryBytecode bytecode{root, vertex, pixel};
     check_geometry_recording(bytecode);
     check_geometry_prepare_failure(bytecode);
-    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas updates, geometry and COM retirement with CPU doubles\n";
+    check_composed_menu(bytecode, false);
+    check_composed_menu(bytecode, true);
+    check_composed_recording_failure(bytecode);
+    std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

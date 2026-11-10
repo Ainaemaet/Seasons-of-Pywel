@@ -224,6 +224,15 @@ void AlmanacD3D12Backend::release() noexcept
     resources_.reset();
 }
 
+std::optional<AlmanacD3D12Context> AlmanacD3D12Backend::prepared_context() const noexcept
+{
+    if (!resources_) {
+        return std::nullopt;
+    }
+    return AlmanacD3D12Context{resources_->queue.get(), resources_->device.get(),
+                              static_cast<std::uint32_t>(resources_->desc.Format), resources_->desc.BufferCount};
+}
+
 struct AlmanacD3D12FontUpload::Resources {
     ComOwner<ID3D12CommandQueue> queue;
     ComOwner<ID3D12Device> device;

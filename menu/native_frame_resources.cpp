@@ -43,6 +43,11 @@ bool NativeAlmanacFrameResources::prepare() noexcept
     return resources_live_;
 }
 
+bool NativeAlmanacFrameResources::ready() const noexcept
+{
+    return state_ == State::ready;
+}
+
 AlmanacFrameResult NativeAlmanacFrameResources::draw(
     const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept
 {
