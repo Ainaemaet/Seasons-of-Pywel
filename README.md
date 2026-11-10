@@ -179,6 +179,13 @@ The observed ResizeBuffers call is part of teardown. Ordinary resizing,
 alternate presentation wrappers and keyboard or controller ownership
 still need evidence before wiring the live adapter.
 
+The offline resource lifecycle prepares the overlay outside Present,
+skips busy back buffers and tracks submissions on its own completion
+fence. Retirement stops new draws immediately. It keeps references
+until completion or confirmed device loss, including when a submitted
+frame needs a recovery fence. This is tested with a CPU backend. The
+game adapter still needs a qualified retirement interval.
+
 ## Optional ReShade Field Almanac preview
 
 The independent in-game preview builds as a separate x64 ReShade add-on.

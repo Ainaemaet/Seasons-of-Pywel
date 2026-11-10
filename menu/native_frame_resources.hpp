@@ -1,0 +1,60 @@
+#pragma once
+
+#include "native_frame.hpp"
+
+#include <array>
+
+namespace pywel::menu {
+
+struct AlmanacFrameCompletion {
+    std::uint64_t value;
+    bool device_lost;
+};
+
+enum class AlmanacFrameResult { skipped, submitted, submitted_without_fence };
+
+// Each preparation starts a private fence at zero on the bound direct queue.
+// A failed preparation releases its partial resources. A failed recording
+// submits nothing. Device loss is reported only once the backend confirms it.
+class AlmanacFrameBackend {
+public:
+    virtual ~AlmanacFrameBackend() = default;
+    virtual bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept = 0;
+    virtual AlmanacFrameCompletion completion() noexcept = 0;
+    virtual bool record(std::uint32_t buffer_index) noexcept = 0;
+    virtual void execute(std::uint32_t buffer_index) noexcept = 0;
+    virtual bool signal(std::uint64_t value) noexcept = 0;
+    virtual void release() noexcept = 0;
+};
+
+// Callbacks are serialized by the owner. Schedule prepare outside Present.
+// Retire and release before the game replaces the back buffers.
+class NativeAlmanacFrameResources {
+public:
+    NativeAlmanacFrameResources(std::uint64_t game_window, AlmanacFrameBackend& backend) noexcept;
+    NativeAlmanacFrameResources(const NativeAlmanacFrameResources&) = delete;
+    NativeAlmanacFrameResources& operator=(const NativeAlmanacFrameResources&) = delete;
+
+    bool accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept;
+    bool prepare() noexcept;
+    AlmanacFrameResult draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept;
+    bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;
+    bool try_release_retired() noexcept;
+
+private:
+    enum class State { empty, bound, ready, stopped, retiring };
+    static constexpr std::size_t max_buffers = 16;  // DXGI_MAX_SWAP_CHAIN_BUFFERS
+
+    NativeAlmanacFrameOwner owner_;
+    AlmanacFrameBackend& backend_;
+    State state_ = State::empty;
+    std::uint64_t queue_ = 0;
+    std::uint64_t chain_ = 0;
+    std::uint32_t buffer_count_ = 0;
+    std::array<std::uint64_t, max_buffers> buffer_fences_{};
+    std::uint64_t last_fence_ = 0;
+    bool resources_live_ = false;
+    bool unfenced_ = false;
+};
+
+}  // namespace pywel::menu

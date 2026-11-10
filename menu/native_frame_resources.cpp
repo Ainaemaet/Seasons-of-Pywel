@@ -1,0 +1,117 @@
+#include "native_frame_resources.hpp"
+
+#include <limits>
+
+namespace pywel::menu {
+namespace {
+
+constexpr std::uint32_t dxgi_present_do_not_wait = 0x8;
+constexpr auto max_fence = std::numeric_limits<std::uint64_t>::max() - 1;
+
+}  // namespace
+
+NativeAlmanacFrameResources::NativeAlmanacFrameResources(
+    std::uint64_t game_window, AlmanacFrameBackend& backend) noexcept
+    : owner_(game_window), backend_(backend)
+{
+}
+
+bool NativeAlmanacFrameResources::accept_creation(
+    const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept
+{
+    if (state_ != State::empty || buffer_count == 0 || buffer_count > buffer_fences_.size()
+        || !owner_.accept_creation(creation)) {
+        return false;
+    }
+    queue_ = creation.queue_argument;
+    chain_ = creation.returned_chain4;
+    buffer_count_ = buffer_count;
+    buffer_fences_.fill(0);
+    last_fence_ = 0;
+    unfenced_ = false;
+    state_ = State::bound;
+    return true;
+}
+
+bool NativeAlmanacFrameResources::prepare() noexcept
+{
+    if (state_ != State::bound) {
+        return false;
+    }
+    resources_live_ = backend_.prepare(queue_, chain_, buffer_count_);
+    state_ = resources_live_ ? State::ready : State::stopped;
+    return resources_live_;
+}
+
+AlmanacFrameResult NativeAlmanacFrameResources::draw(
+    const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept
+{
+    if (state_ != State::ready || buffer_index >= buffer_count_
+        || (present.flags & dxgi_present_do_not_wait) != 0 || !owner_.matches_present(present)) {
+        return AlmanacFrameResult::skipped;
+    }
+
+    const auto completed = backend_.completion();
+    if (completed.device_lost) {
+        backend_.release();
+        resources_live_ = false;
+        state_ = State::stopped;
+        return AlmanacFrameResult::skipped;
+    }
+    if (completed.value > last_fence_ || completed.value < buffer_fences_[buffer_index]
+        || last_fence_ == max_fence) {
+        return AlmanacFrameResult::skipped;
+    }
+    if (!backend_.record(buffer_index)) {
+        state_ = State::stopped;
+        return AlmanacFrameResult::skipped;
+    }
+
+    backend_.execute(buffer_index);
+    if (!backend_.signal(last_fence_ + 1)) {
+        unfenced_ = true;
+        state_ = State::stopped;
+        return AlmanacFrameResult::submitted_without_fence;
+    }
+
+    buffer_fences_[buffer_index] = ++last_fence_;
+    return AlmanacFrameResult::submitted;
+}
+
+bool NativeAlmanacFrameResources::begin_teardown(const NativeAlmanacTeardown& teardown) noexcept
+{
+    if (!owner_.accept_teardown(teardown)) {
+        return false;
+    }
+    state_ = State::retiring;
+    return true;
+}
+
+bool NativeAlmanacFrameResources::try_release_retired() noexcept
+{
+    if (state_ != State::retiring) {
+        return false;
+    }
+    if (resources_live_) {
+        const auto completed = backend_.completion();
+        if (!completed.device_lost) {
+            if (unfenced_) {
+                // Fence the earlier execution on the same queue before dropping references.
+                if (backend_.signal(last_fence_ + 1)) {
+                    ++last_fence_;
+                    unfenced_ = false;
+                }
+                return false;
+            }
+            if (completed.value != last_fence_) {
+                return false;
+            }
+        }
+        backend_.release();
+        resources_live_ = false;
+    }
+    state_ = State::empty;
+    return true;
+}
+
+}  // namespace pywel::menu
