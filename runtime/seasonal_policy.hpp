@@ -26,6 +26,8 @@ std::optional<float> compose_day_high(
 enum class WaterKind { unknown, lake_or_pond, river, swamp, sea };
 enum class IceCover { open, thin, thick, solid };
 
+inline constexpr double max_water_level_offset = 3.0;
+
 // An unavailable result leaves any currently committed water state alone.
 std::optional<IceCover> choose_auto_ice(
     Season season, WaterKind kind, std::optional<float> high_c,

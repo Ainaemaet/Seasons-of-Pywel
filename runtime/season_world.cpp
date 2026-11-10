@@ -34,7 +34,7 @@ bool valid_water_identity(const AuthoredWaterIdentity& body) noexcept
 
 bool valid_level_offset(double offset) noexcept
 {
-    return std::abs(offset) <= 3.0;
+    return std::abs(offset) <= max_water_level_offset;
 }
 
 bool valid_ice_cover(IceCover ice) noexcept

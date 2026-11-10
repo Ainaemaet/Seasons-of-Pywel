@@ -4,10 +4,12 @@
 #include <reshade.hpp>
 
 #include "calendar_profile_windows.hpp"
+#include "seasonal_policy.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 
 namespace {
 
@@ -15,6 +17,11 @@ constexpr char overlay_title[] = "Field Almanac##PywelClimate";
 constexpr std::array season_names{"Spring", "Summer", "Autumn", "Winter"};
 constexpr std::array mode_names{"Follow the calendar", "Spring", "Summer", "Autumn", "Winter"};
 constexpr std::array day_labels{"Spring days", "Summer days", "Autumn days", "Winter days"};
+constexpr std::array ice_names{"Auto", "Off", "Thin", "Thick", "Solid"};
+constexpr std::array<std::optional<pywel::IceCover>, ice_names.size()> ice_modes{
+    std::nullopt, pywel::IceCover::open, pywel::IceCover::thin, pywel::IceCover::thick, pywel::IceCover::solid
+};
+constexpr std::array height_names{"Authored height", "Fixed offset"};
 constexpr auto brass = IM_COL32(213, 180, 131, 255);
 constexpr auto ink = IM_COL32(33, 39, 36, 255);
 
@@ -36,6 +43,9 @@ using OverlayFunction = void(*)(const char*, OverlayCallback);
 
 constinit pywel::CalendarSettings draft{};
 constinit int preview_day = 1;
+constinit std::optional<pywel::IceCover> draft_ice{};
+constinit bool fixed_height = false;
+constinit float draft_offset = 0.0f;
 constinit const char* notice = "Preview. Copy your profile to use it outside this panel.";
 constinit HMODULE active_addon = nullptr;
 constinit HMODULE active_host = nullptr;
@@ -152,6 +162,34 @@ void draw_calendar_preview()
     ImGui::Text("Seasonal temperature shift %+.1f C", static_cast<double>(reading->temperature_shift_c));
 }
 
+void draw_water_draft()
+{
+    ImGui::Separator();
+    ImGui::TextUnformatted("Water draft");
+    const auto ice = std::ranges::find(ice_modes, draft_ice);
+    int ice_mode = static_cast<int>(ice - ice_modes.begin());
+    if (ImGui::Combo("Inland ice", &ice_mode, ice_names.data(), static_cast<int>(ice_names.size()))) {
+        draft_ice = ice_modes[static_cast<std::size_t>(ice_mode)];
+    }
+
+    int height_mode = fixed_height ? 1 : 0;
+    if (ImGui::Combo("Inland water level", &height_mode, height_names.data(), static_cast<int>(height_names.size()))) {
+        fixed_height = height_mode == 1;
+    }
+    if (fixed_height) {
+        constexpr float limit = static_cast<float>(pywel::max_water_level_offset);
+        float offset = draft_offset;
+        if (ImGui::SliderFloat("Height offset (world units)", &offset, -limit, limit, "%+.2f",
+                               ImGuiSliderFlags_AlwaysClamp) && std::isfinite(offset)) {
+            draft_offset = std::clamp(offset, -limit, limit);
+        }
+        ImGui::Text("Draft inland height %+.2f world units", static_cast<double>(draft_offset));
+    } else {
+        ImGui::TextUnformatted("Draft inland height uses the authored water level.");
+    }
+    ImGui::TextWrapped("Water choices are for preview. The sea stays open at its authored height.");
+}
+
 void draw_almanac(reshade::api::effect_runtime*)
 {
     const AlmanacStyle style;
@@ -193,9 +231,13 @@ void draw_almanac(reshade::api::effect_runtime*)
     if (ImGui::Button("Reset draft")) {
         draft = {};
         preview_day = 1;
+        draft_ice.reset();
+        fixed_height = false;
+        draft_offset = 0.0f;
         notice = "Draft reset.";
     }
     ImGui::TextWrapped("%s", notice);
+    draw_water_draft();
     draw_calendar_preview();
 }
 

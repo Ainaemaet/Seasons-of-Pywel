@@ -168,8 +168,13 @@ Load saved profile reads `PywelClimate.calendar` from that folder and
 replaces the draft only if the profile is valid. Copy profile puts
 validated calendar text on the clipboard. Enter a day in Calendar preview
 to see the draft's season, changeover, and seasonal temperature shift.
-The preview day is separate from the saved profile. The live field
-adapter still needs a qualified game callback.
+The preview day is separate from the saved profile. The Water draft
+offers Auto, Off, Thin, Thick and Solid inland ice, plus authored water
+height or a fixed offset in world units. The preview keeps a fixed
+offset when you switch back to authored height. Reset draft clears
+both sections. The profile buttons still handle the calendar profile.
+Live water changes require a qualified game callback and native
+publication.
 
 Build `menu/field_almanac_reshade.cpp`, `runtime/calendar_profile.cpp`,
 and `runtime/calendar.cpp` as a DLL with the pinned ReShade and Dear ImGui
