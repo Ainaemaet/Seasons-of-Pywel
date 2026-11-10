@@ -593,6 +593,79 @@ struct WaterSourceFixture {
                 "body pose admitted a nonfinite translation");
         put(body, 0x34, static_cast<float>(translation[1]));
 
+        constexpr std::uint64_t query_receiver = 0x3d0000;
+        constexpr std::uint64_t raw_hit_address = 0x3e0000;
+        constexpr std::uint64_t converted_hit_address = 0x3f0000;
+        std::array<std::uint8_t, 0xa0> raw_hit{};
+        std::array<std::uint8_t, 0x58> converted_hit{};
+        std::array<std::uint8_t, 8> origin{};
+        constexpr double raw_y = 508.2500001;
+        constexpr float origin_y = 6.125f;
+        constexpr float world_y = 514.375f;
+        put(raw_hit, 0x18, raw_y);
+        put(raw_hit, 0x60, token.token);
+        put(converted_hit, 0x0c, world_y);
+        put(converted_hit, 0x40, token.token);
+        put(origin, 4, origin_y);
+        const NativeWaterSurfaceHitCopy surface_hit{
+            0x7d80a7, 0x3cfc743, 0x7d80cf, 0x3cfad2a, 0x3513d27, true, 8,
+            query_receiver, query_receiver, token.token, converted_hit_address, raw_hit_address,
+            converted_hit_address, active.receiver, token.token, active.body.address, shape_address,
+            dispatch.body_resolution, {raw_hit_address, raw_hit}, {converted_hit_address, converted_hit},
+            {image + 0x71c08f0, origin}
+        };
+        const auto match_surface = [&](const NativeWaterSurfaceHitCopy& copy) {
+            return match_native_water_surface_hit(*bound, active, copy, copied_world);
+        };
+        const auto surface = match_surface(surface_hit);
+        require(surface && surface->body == active.body.address && surface->handle == handle
+                && surface->top_shape == shape_address && surface->world_y == world_y
+                && surface->world_y != translation[1],
+                "classified water hit did not yield its converted Y");
+        auto unrelated_hit = surface_hit;
+        unrelated_hit.query_return_rva = 0x7d816f;
+        require(!match_surface(unrelated_hit), "clearance query admitted as a water surface");
+        unrelated_hit = surface_hit;
+        unrelated_hit.hit = false;
+        require(!match_surface(unrelated_hit), "unsuccessful query admitted as a water surface");
+        unrelated_hit = surface_hit;
+        unrelated_hit.classification = 7;
+        require(!match_surface(unrelated_hit), "unrelated hit category admitted as a water surface");
+        unrelated_hit = surface_hit;
+        unrelated_hit.classification_receiver++;
+        require(!match_surface(unrelated_hit), "classification from another receiver admitted");
+        unrelated_hit = surface_hit;
+        unrelated_hit.converter_output++;
+        require(!match_surface(unrelated_hit), "another conversion admitted");
+        unrelated_hit = surface_hit;
+        unrelated_hit.body_resolution->handle += 0x01000000;
+        require(!match_surface(unrelated_hit), "water surface admitted a recycled body");
+        unrelated_hit = surface_hit;
+        unrelated_hit.returned_top_shape++;
+        require(!match_surface(unrelated_hit), "water surface admitted a different top shape");
+        unrelated_hit = surface_hit;
+        unrelated_hit.origin.address += 8;
+        require(!match_surface(unrelated_hit), "water surface admitted a different origin");
+        put(converted_hit, 0x40, token.token + 1);
+        require(!match_surface(surface_hit), "water surface admitted a different converted key");
+        put(converted_hit, 0x40, token.token);
+        put(converted_hit, 0x0c, world_y + 1.0f);
+        require(!match_surface(surface_hit), "water surface admitted a different converted height");
+        put(converted_hit, 0x0c, world_y);
+        put(raw_hit, 0x18, std::numeric_limits<double>::max());
+        require(!match_surface(surface_hit), "water surface admitted an out-of-range raw height");
+        put(raw_hit, 0x18, std::numeric_limits<double>::quiet_NaN());
+        require(!match_surface(surface_hit), "water surface admitted a nonfinite raw height");
+        put(raw_hit, 0x18, raw_y);
+        const auto direct_hit_key = (std::uint64_t{1} << 63) | handle;
+        auto direct_hit = surface_hit;
+        direct_hit.classified_key = direct_hit_key;
+        direct_hit.body_key = direct_hit_key;
+        direct_hit.body_resolution.reset();
+        put(raw_hit, 0x60, direct_hit_key);
+        put(converted_hit, 0x40, direct_hit_key);
+        require(match_surface(direct_hit).has_value(), "water surface refused the exact direct body handle");
+
         constexpr std::uint64_t provider_address = 0x380000;
         constexpr std::uint64_t sample_address = 0x390000;
         constexpr std::uint64_t list_address = 0x3a0000;

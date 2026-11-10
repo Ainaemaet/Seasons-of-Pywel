@@ -186,6 +186,45 @@ std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterSurfaceHitCopy {
+    std::uint32_t query_return_rva;
+    std::uint32_t converter_return_rva;
+    std::uint32_t classification_return_rva;
+    std::uint32_t shape_return_rva;
+    std::uint32_t body_return_rva;
+    bool hit;
+    std::uint32_t classification;
+    std::uint64_t query_receiver;
+    std::uint64_t classification_receiver;
+    std::uint64_t classified_key;
+    std::uint64_t query_output;
+    std::uint64_t converter_input;
+    std::uint64_t converter_output;
+    std::uint64_t body_receiver;
+    std::uint64_t body_key;
+    std::uint64_t returned_body;
+    std::uint64_t returned_top_shape;
+    std::optional<NativeWaterHandleResolution> body_resolution;
+    CopiedNativeBytes raw_hit;
+    CopiedNativeBytes converted_hit;
+    CopiedNativeBytes origin;
+};
+
+struct ObservedWaterSurfaceHit {
+    BoundNativeWaterToken token;
+    std::uint32_t handle;
+    std::uint64_t body;
+    std::uint64_t top_shape;
+    float world_y;
+};
+
+// Copies come from one guarded query and its classification. The caller
+// retains the native lifetimes. This reports the hit Y before the clearance
+// query, independently of authored geometry or player movement.
+std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

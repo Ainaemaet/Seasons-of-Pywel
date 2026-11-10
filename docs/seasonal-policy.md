@@ -407,10 +407,20 @@ the TLS lane and calls through world +0x20. Its current default
 target at 0x45b4ec0 reads +0xb70 and +0xbc0 relative to that subobject.
 The fields are +0xb90 and +0xbe0 relative to the whole world.
 
+In the pinned executable, the query returning at 0x7d80a7 requires a
+hit and classification 8 from the same receiver. Classification
+takes the converted packet's key at +0x40. The route reads the
+original hit's Y at +0x0c before its separate clearance query.
+The converter rounds raw +0x18 to float, then adds the current
+origin Y at RVA 0x71c08f4. Its +0x60 raw key reaches the top-shape
+accessor, which reads body +0x78 before any child selection. The
+offline matcher checks the copied query, classification and active
+body identity together. Its result reports this hit's Y, separate
+from the authored render height and the stored collision shape top.
+
 The current player-owned caller and the consumer of its final
-contact state still need qualification. An earlier game build's
-movement caller and the navigation head test each provide separate
-evidence.
+contact state still need qualification. No live capture has linked
+this route to the Nas River body or to player movement.
 
 ### Navigation tile selection
 

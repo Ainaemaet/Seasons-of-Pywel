@@ -30,6 +30,11 @@ constexpr std::uint32_t shape_body_return = 0x3cbcd8d;
 constexpr std::uint32_t shape_dispatch_call = 0x3cbcdb1;
 constexpr std::uint32_t body_resolver_return = 0x3ccfe92;
 constexpr std::uint64_t shape_dispatch_table_slot = 0x704f550;
+constexpr std::uint32_t water_query_return = 0x7d80a7;
+constexpr std::uint32_t water_hit_converter_return = 0x3cfc743;
+constexpr std::uint32_t water_classification_return = 0x7d80cf;
+constexpr std::uint32_t water_hit_shape_return = 0x3cfad2a;
+constexpr std::uint64_t water_hit_origin = 0x71c08f0;
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
@@ -47,7 +52,7 @@ constexpr std::uint64_t navigation_simd_owner_vtable = 0x56c4b40;
 constexpr std::uint64_t navigation_simd_query = 0x46a7200;
 constexpr std::uint32_t navigation_candidate_sample_return = 0x3ce2c91;
 constexpr std::uint32_t navigation_shape_return = 0x3ce7910;
-constexpr std::uint32_t navigation_body_return = 0x3513d27;
+constexpr std::uint32_t top_shape_body_return = 0x3513d27;
 constexpr auto direct_token_bit = std::uint64_t{1} << 63;
 constexpr std::uint64_t physics_context_slot = 0x70dc2f0;
 constexpr std::uint64_t fallback_world_slot = 0x71ac260;
@@ -74,6 +79,23 @@ constexpr std::size_t max_path_bytes = 256;
 
 using native_bytes::present;
 using native_bytes::value_at;
+
+// The caller has already matched the active row and its world.
+bool matches_active_body_key(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+                             std::uint64_t key, const std::optional<NativeWaterHandleResolution>& resolution) noexcept
+{
+    const auto handle = value_at<std::uint32_t>(active.body.bytes, 0x50);
+    if (key == max_address) {
+        return false;
+    }
+    if ((key & direct_token_bit) != 0) {
+        return !resolution && static_cast<std::uint32_t>(key) == handle;
+    }
+    return key == token.token.token && resolution && resolution->resolved
+        && resolution->resolver_return_rva == body_resolver_return
+        && resolution->receiver == active.receiver + 0x10c8
+        && resolution->token_argument == key && resolution->handle == handle;
+}
 
 bool matches_weak_owner(std::uint64_t link, CopiedNativeBytes copied_link,
                         std::uint64_t owner) noexcept
@@ -478,6 +500,47 @@ std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
     return pose;
 }
 
+std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    if (copy.query_return_rva != water_query_return || !copy.hit
+        || copy.converter_return_rva != water_hit_converter_return
+        || copy.classification_return_rva != water_classification_return || copy.classification != 8
+        || copy.query_receiver == 0 || copy.classification_receiver != copy.query_receiver
+        || copy.shape_return_rva != water_hit_shape_return || copy.body_return_rva != top_shape_body_return
+        || match_native_water_membership(token, active, world) != NativeWaterMembership::active
+        || copy.body_receiver != active.receiver || copy.returned_body != active.body.address
+        || copy.returned_top_shape == 0
+        || copy.returned_top_shape != value_at<std::uint64_t>(active.body.bytes, 0x78)
+        || !present(copy.raw_hit, 0xa0) || copy.converter_input != copy.raw_hit.address
+        || !present(copy.converted_hit, 0x48) || copy.query_output != copy.converted_hit.address
+        || copy.converter_output != copy.query_output
+        || !present(copy.origin, 8) || image > max_address - water_hit_origin - 7
+        || copy.origin.address != image + water_hit_origin) {
+        return std::nullopt;
+    }
+
+    const auto key = value_at<std::uint64_t>(copy.raw_hit.bytes, 0x60);
+    if (key != value_at<std::uint64_t>(copy.converted_hit.bytes, 0x40) || key != copy.classified_key
+        || key != copy.body_key || !matches_active_body_key(token, active, key, copy.body_resolution)) {
+        return std::nullopt;
+    }
+
+    const auto raw_y = value_at<double>(copy.raw_hit.bytes, 0x18);
+    const auto origin_y = value_at<float>(copy.origin.bytes, 4);
+    const auto world_y = value_at<float>(copy.converted_hit.bytes, 0x0c);
+    if (!std::isfinite(raw_y) || std::abs(raw_y) > std::numeric_limits<float>::max()
+        || !std::isfinite(origin_y) || !std::isfinite(world_y)
+        || static_cast<float>(raw_y) + origin_y != world_y) {
+        return std::nullopt;
+    }
+
+    return ObservedWaterSurfaceHit{token, value_at<std::uint32_t>(active.body.bytes, 0x50),
+                                   copy.returned_body, copy.returned_top_shape, world_y};
+}
+
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
     const NativeNavigationTileReadCopy& copy) noexcept
 {
@@ -675,7 +738,7 @@ bool matches_native_navigation_shape_sample(
     const NativeNavigationShapeSampleCopy& copy) noexcept
 {
     if (copy.sample_return_rva != navigation_candidate_sample_return
-        || copy.shape_return_rva != navigation_shape_return || copy.body_return_rva != navigation_body_return
+        || copy.shape_return_rva != navigation_shape_return || copy.body_return_rva != top_shape_body_return
         || !matches_navigation_generation(token.token.attachment.image_base, generation)
         || copy.provider_receiver != generation.provider_receiver || copy.sample_argument != generation.sample.address
         || match_native_water_membership(token, active, world) != NativeWaterMembership::active
@@ -697,21 +760,9 @@ bool matches_native_navigation_shape_sample(
     const auto packed = value_at<std::uint32_t>(copy.candidate.bytes, 8);
     if (copy.candidate_index >= count || count > capacity || entries == 0
         || entries > max_address - offset - (candidate_stride - 1)
-        || copy.candidate.address != entries + offset || key == max_address || key != copy.body_key
-        || packed != static_cast<std::uint32_t>(key) || (packed & invalid_index) == invalid_index) {
-        return false;
-    }
-
-    const auto handle = value_at<std::uint32_t>(active.body.bytes, 0x50);
-    const auto& resolution = copy.body_resolution;
-    if ((key & direct_token_bit) != 0) {
-        if (resolution || packed != handle) {
-            return false;
-        }
-    } else if (key != token.token.token || !resolution || !resolution->resolved
-               || resolution->resolver_return_rva != body_resolver_return
-               || resolution->receiver != active.receiver + 0x10c8
-               || resolution->token_argument != key || resolution->handle != handle) {
+        || copy.candidate.address != entries + offset || key != copy.body_key
+        || packed != static_cast<std::uint32_t>(key) || (packed & invalid_index) == invalid_index
+        || !matches_active_body_key(token, active, key, copy.body_resolution)) {
         return false;
     }
 
