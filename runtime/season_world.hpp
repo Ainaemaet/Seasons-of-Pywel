@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string_view>
 #include <utility>
 
@@ -270,6 +271,7 @@ class FieldCaptureIngress {
 public:
     FieldCaptureIngress(SeasonSession& session, std::uint64_t image_base, std::uint64_t frame_thread) noexcept;
     void report_loss() noexcept;
+    bool accepting() const noexcept;
     bool allow_planning(std::uint64_t thread) noexcept;
     std::optional<CopiedSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                              NativeRangeReader read, void* context) noexcept;
@@ -309,8 +311,9 @@ public:
                            std::uint64_t frame_thread) noexcept;
     std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                                NativeRangeReader read, void* context) noexcept;
-    // The menu adapter delivers the confirmed draft on the owning frame thread.
-    bool update_calendar_settings(std::uint64_t thread, const CalendarSettings& settings) noexcept;
+    // Accept a confirmed menu edit from another thread. The newest valid edit
+    // replaces the pending one. Only the owning frame thread applies it.
+    bool queue_calendar_settings(const CalendarSettings& settings);
     std::optional<SeasonalFieldPlan> plan(std::uint64_t thread, const CallbackSeasonFrame& captured,
                                           const WaterSettings& water_settings, const OriginalClimateMap& original,
                                           ClimateTexelRect area);
@@ -342,6 +345,8 @@ private:
     const std::uint64_t lifetime_;
     SeasonSession session_;
     FieldCaptureIngress ingress_;
+    std::mutex calendar_mutex_;
+    std::optional<CalendarSettings> pending_calendar_;
     std::atomic<std::uint64_t> admissions_{0};
     std::atomic_flag relay_claimed_ = ATOMIC_FLAG_INIT;
 };

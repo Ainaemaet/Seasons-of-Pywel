@@ -10,6 +10,13 @@
 namespace pywel {
 namespace {
 
+bool valid_calendar_settings(const CalendarSettings& settings) noexcept
+{
+    return static_cast<std::size_t>(settings.first_season) < settings.season_days.size()
+        && std::ranges::all_of(settings.season_days, [](unsigned days) { return days <= max_calendar_season_days; })
+        && read_calendar(settings, 1).has_value();
+}
+
 std::optional<SeasonReading> read_field_calendar(
     const CalendarSettings& settings, const NativeFieldCapture& field) noexcept
 {
@@ -192,9 +199,7 @@ SeasonSession::SeasonSession(std::optional<CalendarSettings> settings) noexcept
 
 bool SeasonSession::update_calendar_settings(const CalendarSettings& settings) noexcept
 {
-    if (static_cast<std::size_t>(settings.first_season) >= settings.season_days.size()
-            || std::ranges::any_of(settings.season_days, [](unsigned days) { return days > max_calendar_season_days; })
-            || !read_calendar(settings, 1)) {
+    if (!valid_calendar_settings(settings)) {
         return false;
     }
     if (settings_ != settings) {
@@ -538,12 +543,17 @@ void FieldCaptureIngress::report_loss() noexcept
     lost_.store(true, std::memory_order_release);
 }
 
+bool FieldCaptureIngress::accepting() const noexcept
+{
+    return !lost_.load(std::memory_order_acquire);
+}
+
 bool FieldCaptureIngress::allow_planning(std::uint64_t thread) noexcept
 {
     if (thread == 0 || thread != frame_thread_ || observing_) {
         return false;
     }
-    if (!lost_.load(std::memory_order_acquire)) {
+    if (accepting()) {
         return true;
     }
     if (!retired_) {
@@ -714,14 +724,18 @@ std::optional<CallbackSeasonFrame> FieldObserverCallbacks::observe(
     return CallbackSeasonFrame{std::move(*frame), lifetime_};
 }
 
-bool FieldObserverCallbacks::update_calendar_settings(std::uint64_t thread,
-                                                      const CalendarSettings& settings) noexcept
+bool FieldObserverCallbacks::queue_calendar_settings(const CalendarSettings& settings)
 {
     const auto admission = admit();
-    if (!admission || !ingress_.allow_planning(thread)) {
+    if (!admission || !valid_calendar_settings(settings)) {
         return false;
     }
-    return session_.update_calendar_settings(settings) && open() && ingress_.allow_planning(thread);
+    const std::lock_guard lock(calendar_mutex_);
+    if (!open() || !ingress_.accepting()) {
+        return false;
+    }
+    pending_calendar_ = settings;
+    return true;
 }
 
 std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
@@ -731,6 +745,17 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     const auto admission = admit();
     if (!admission || captured.lifetime_ != lifetime_ || !ingress_.allow_planning(thread)) {
         return std::nullopt;
+    }
+    std::optional<CalendarSettings> edit;
+    {
+        // The game frame may skip a pending edit while the UI is writing it.
+        const std::unique_lock lock(calendar_mutex_, std::try_to_lock);
+        if (lock) {
+            edit = std::exchange(pending_calendar_, std::nullopt);
+        }
+    }
+    if (edit) {
+        session_.update_calendar_settings(*edit);
     }
     auto planned = session_.plan(captured.frame_, water_settings, original, area);
     return open() && ingress_.allow_planning(thread) ? std::move(planned) : std::nullopt;

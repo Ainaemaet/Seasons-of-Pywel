@@ -94,11 +94,12 @@ mark. It supplies synthetic contacts, weather, feed links and clock records to
 verify the combined decision path. The game integration must still qualify
 actual field snapshots, upstream ownership, and publication.
 
-A confirmed calendar edit can replace the season settings on the existing
-field frame thread. A changed setting retires pending climate preparation
-without resetting field identity or frame order. The next qualified frame
-evaluates climate and water together under the new setting. This interface
-leaves controller input and native publication to the game adapter.
+The menu thread can queue its newest confirmed calendar edit for the existing
+field frame thread. A frame that finds the edit being written can continue
+with the existing settings. A changed setting retires pending climate
+preparation without resetting field identity or frame order. The owning
+frame evaluates climate and water together under the new setting. This
+interface leaves controller input and native publication to the game adapter.
 
 The session returns the paired CPU words and RGBA rows with the request
 that generated them. Before publication, it checks an authoritative

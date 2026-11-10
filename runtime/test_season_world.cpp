@@ -1797,7 +1797,7 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(queued && queued->frame().clock && !previous.can_reclaim(true),
             "an active callback lifetime was reclaimed or failed to observe the frame");
     previous.close();
-    require(!previous.update_calendar_settings(thread, *profiles.fixed)
+    require(!previous.queue_calendar_settings(*profiles.fixed)
             && !previous.plan(thread, *queued, {}, original, area) && !previous.can_reclaim(false)
             && previous.can_reclaim(true), "close did not separate capture drain from native relay drain");
 
@@ -1812,16 +1812,28 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     FieldObserverCallbacks edited(profiles.calendar, 0x140000000, thread);
     SessionFieldFixture edited_native;
     const auto edit_frame = frame(edited, edited_native, true);
-    require(edit_frame && !edited.update_calendar_settings(thread + 1, *profiles.fixed)
-            && edited.update_calendar_settings(thread, *profiles.fixed),
-            "calendar edit bypassed frame ownership or was refused on the owner");
+    require(edit_frame.has_value(), "settings queue fixture could not capture a field");
+    bool queued_latest = false;
+    {
+        std::jthread menu_thread([&] {
+            CalendarSettings spring = *profiles.fixed;
+            spring.fixed_season = Season::spring;
+            CalendarSettings invalid = *profiles.calendar;
+            invalid.season_days.fill(0);
+            queued_latest = edited.queue_calendar_settings(spring)
+                && edited.queue_calendar_settings(*profiles.fixed)
+                && !edited.queue_calendar_settings(invalid);
+        });
+    }
+    require(queued_latest && !edited.plan(thread + 1, *edit_frame, {}, original, area),
+            "settings queue rejected a valid draft, accepted an invalid draft or let a foreign frame consume it");
     const auto edited_plan = edited.plan(thread, *edit_frame, {}, original, area);
     require(edited_plan && edited_plan->world.calendar
             && edited_plan->world.calendar->season == *profiles.fixed->fixed_season
             && !edited_plan->world.calendar->day,
             "frame owner did not use the confirmed fixed selection");
     edited.report_loss();
-    require(!edited.update_calendar_settings(thread, *profiles.calendar),
+    require(!edited.queue_calendar_settings(*profiles.calendar),
             "a lost field callback accepted a settings edit");
 
     FieldObserverCallbacks closing(profiles.calendar, 0x140000000, thread);
