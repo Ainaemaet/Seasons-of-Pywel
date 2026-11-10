@@ -437,6 +437,35 @@ The current player-owned caller and the consumer of its final
 contact state still need qualification. No live capture has linked
 this route to the Nas River body or to player movement.
 
+### Native water observation lifetime
+
+The marked-point caller writes zero to query descriptor +0x28 before
+0x7d80a2. The ray helper's object-specific scope at 0x3cf9444 requires
+type 4. Its destructor runs at 0x3cf94a8, before the hit conversion.
+That scope does not cover this marked-point route.
+
+The ray dispatcher and top-shape accessor both branch on 0x7174b28.
+Their alternate paths enter 0x34eaa70 with flags 0x42 and release
+through 0x34eae20 before returning. The helper may take a native lock
+or rely on the current thread's existing scope. The ray and shape
+scopes are separate. The default branches have no corresponding
+scope around the dispatch. Body removal has its own conditional
+0x40 scope at 0x34f280c and a path that bypasses it.
+
+The top-shape accessor stores body +0x78 and calls 0x44272c0. When
+shape +0x08 is nonzero, that helper increments the reference at +0x10
+atomically. A successful converter call can therefore hold the top
+shape from 0x3cfad2a to its release at 0x3cfad91. This covers the
+shape allocation. Body membership, Scene ownership and the hit's
+origin still need independent lifetime evidence. The caller classifies
+the hit after the converter releases the reference.
+
+A live collector must establish an outer native owner scope that
+covers the selected operations, or separately prove their lifetimes
+and reject changes before joining the copies. Scope entry on a
+conditional branch and a retained shape are insufficient to admit
+an opening.
+
 ### Navigation tile selection
 
 The position query at 0x20b3a80 visits copied candidate records with
