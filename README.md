@@ -209,8 +209,15 @@ the copy and retention rules. The atlas bridge copies ImGui's pending
 RGBA8 pixels, verifies they still match after completion, and retires
 superseded descriptors behind a second marker on the direct queue.
 The owner must run bridge maintenance between frame submissions.
-The geometry sink, live frame and input adapter, and pixel output still
-need verification.
+
+The geometry sink prepares a pipeline and mapped vertex and index storage
+per back buffer. It resolves atlas descriptors, clips draw commands and
+records them only against the supplied command list. The frame owner
+must confirm the matching allocator fence before writing into a buffer.
+The HLSL in menu/almanac_geometry.hlsl is compiled offline as root
+signature 1.0, vertex shader 5.0 and pixel shader 5.0. The CPU fixture
+checks the recording ABI. The integrated frame and atlas replay, live
+input and resize adapter, and pixel output still need verification.
 
 ## Optional ReShade Field Almanac preview
 

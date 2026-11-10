@@ -6,14 +6,18 @@
 #include <dxgi1_5.h>
 
 #include "almanac_font_atlas.hpp"
+#include "d3d12_almanac_geometry.hpp"
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -685,6 +689,309 @@ void check_abandoned_atlas()
             "abandoned snapshot did not release after upload without a draw retirement marker");
 }
 
+struct GeometryDouble : GraphicsDouble {
+    MockObject<ID3D12RootSignature> root;
+    MockObject<ID3D12PipelineState> pipeline;
+    MockObject<ID3D12DescriptorHeap> second_heap;
+    ID3D12RootSignatureVtbl root_api{};
+    ID3D12PipelineStateVtbl pipeline_api{};
+    std::array<std::vector<std::byte>, 2> storage;
+    std::array<float, 4> transform{};
+    D3D12_VIEWPORT viewport{};
+    D3D12_VERTEX_BUFFER_VIEW vertex_view{};
+    D3D12_INDEX_BUFFER_VIEW index_view{};
+    D3D12_RECT scissor{};
+    UINT64 texture = 0;
+    ID3D12DescriptorHeap* active_heap = nullptr;
+    struct Draw {
+        D3D12_RECT clip;
+        UINT count;
+        UINT first_index;
+        INT base_vertex;
+        UINT64 texture;
+    };
+    std::array<Draw, 4> draws{};
+    std::size_t created_buffers = 0;
+    unsigned commands_seen = 0;
+    unsigned draw_count = 0;
+    int fail_map = -1;
+    static constexpr UINT64 address = 0x10000000;
+    static constexpr UINT64 stride = 0x01000000;
+    static constexpr UINT64 font_1 = 0x500;
+    static constexpr UINT64 font_2 = 0x600;
+
+    template<class Interface>
+    static GeometryDouble& fixture(Interface* self) noexcept
+    {
+        return static_cast<GeometryDouble&>(*mock(self).owner);
+    }
+
+    GeometryDouble()
+    {
+        attach(root, root_api);
+        attach(pipeline, pipeline_api);
+        attach(second_heap, heap_api);
+        device_api.CreateRootSignature = [](ID3D12Device* self, UINT node, const void* data, SIZE_T size,
+                                             REFIID iid, void** out) -> HRESULT {
+            auto& d = fixture(self);
+            d.valid &= node == 0 && data && size > 0 && IsEqualIID(iid, IID_ID3D12RootSignature);
+            return give(d.root, out);
+        };
+        device_api.CreateGraphicsPipelineState = [](ID3D12Device* self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pso,
+                                                    REFIID iid, void** out) -> HRESULT {
+            auto& d = fixture(self);
+            d.valid &= IsEqualIID(iid, IID_ID3D12PipelineState) && pso->pRootSignature == &d.root.api
+                && pso->NumRenderTargets == 1 && pso->RTVFormats[0] == DXGI_FORMAT_R10G10B10A2_UNORM
+                && pso->VS.BytecodeLength && pso->PS.BytecodeLength && pso->InputLayout.NumElements == 3
+                && pso->InputLayout.pInputElementDescs[0].AlignedByteOffset == offsetof(ImDrawVert, pos)
+                && pso->InputLayout.pInputElementDescs[1].AlignedByteOffset == offsetof(ImDrawVert, uv)
+                && pso->InputLayout.pInputElementDescs[2].AlignedByteOffset == offsetof(ImDrawVert, col)
+                && pso->SampleDesc.Count == 1 && pso->PrimitiveTopologyType == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+                && pso->BlendState.RenderTarget[0].BlendEnable
+                && pso->BlendState.RenderTarget[0].DestBlend == D3D12_BLEND_INV_SRC_ALPHA
+                && !pso->DepthStencilState.DepthEnable && !pso->DepthStencilState.StencilEnable;
+            return give(d.pipeline, out);
+        };
+        device_api.CreateCommittedResource = [](ID3D12Device* self, const D3D12_HEAP_PROPERTIES* props,
+                                                D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
+                                                D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
+                                                REFIID iid, void** out) -> HRESULT {
+            auto& d = fixture(self);
+            const auto index = d.created_buffers++;
+            if (index >= d.buffers.size() || desc->Width < 4096 || desc->Width > stride) {
+                return E_INVALIDARG;
+            }
+            d.valid &= props->Type == D3D12_HEAP_TYPE_UPLOAD && props->CreationNodeMask == 1
+                && flags == D3D12_HEAP_FLAG_NONE && state == D3D12_RESOURCE_STATE_GENERIC_READ && !clear
+                && IsEqualIID(iid, IID_ID3D12Resource) && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
+                && desc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && desc->Height == 1;
+            try {
+                d.storage[index].resize(static_cast<std::size_t>(desc->Width));
+            } catch (...) {
+                return E_OUTOFMEMORY;
+            }
+            return give(d.buffers[index], out);
+        };
+        buffer_api.GetGPUVirtualAddress = [](ID3D12Resource* self) -> D3D12_GPU_VIRTUAL_ADDRESS {
+            auto& d = fixture(self);
+            return self == &d.buffers[0].api ? address : address + stride;
+        };
+        buffer_api.Map = [](ID3D12Resource* self, UINT index, const D3D12_RANGE* reads, void** out) -> HRESULT {
+            auto& d = fixture(self);
+            const auto buffer = self == &d.buffers[0].api ? 0 : 1;
+            d.valid &= index == 0 && reads && reads->Begin == 0 && reads->End == 0;
+            if (d.fail_map == buffer) {
+                return E_FAIL;
+            }
+            *out = d.storage[buffer].data();
+            return S_OK;
+        };
+        commands_api.SetGraphicsRootSignature = [](ID3D12GraphicsCommandList* self, ID3D12RootSignature* input) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= input == &d.root.api;
+        };
+        commands_api.SetPipelineState = [](ID3D12GraphicsCommandList* self, ID3D12PipelineState* input) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= input == &d.pipeline.api;
+        };
+        commands_api.SetGraphicsRoot32BitConstants = [](ID3D12GraphicsCommandList* self, UINT root_index,
+                                                        UINT count, const void* values, UINT offset) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= root_index == 0 && count == d.transform.size() && offset == 0;
+            if (values && count == d.transform.size()) {
+                std::memcpy(d.transform.data(), values, sizeof(d.transform));
+            }
+        };
+        commands_api.RSSetViewports = [](ID3D12GraphicsCommandList* self, UINT count, const D3D12_VIEWPORT* data) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= count == 1;
+            d.viewport = *data;
+        };
+        commands_api.IASetPrimitiveTopology = [](ID3D12GraphicsCommandList* self, D3D12_PRIMITIVE_TOPOLOGY topology) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+        };
+        commands_api.IASetVertexBuffers = [](ID3D12GraphicsCommandList* self, UINT first, UINT count,
+                                            const D3D12_VERTEX_BUFFER_VIEW* view) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= first == 0 && count == 1 && view->StrideInBytes == sizeof(ImDrawVert);
+            d.vertex_view = *view;
+        };
+        commands_api.IASetIndexBuffer = [](ID3D12GraphicsCommandList* self, const D3D12_INDEX_BUFFER_VIEW* view) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= view->Format == (sizeof(ImDrawIdx) == 2 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT);
+            d.index_view = *view;
+        };
+        commands_api.SetDescriptorHeaps = [](ID3D12GraphicsCommandList* self, UINT count,
+                                            ID3D12DescriptorHeap* const* heaps) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= count == 1;
+            d.active_heap = heaps[0];
+        };
+        commands_api.SetGraphicsRootDescriptorTable = [](ID3D12GraphicsCommandList* self, UINT index,
+                                                         D3D12_GPU_DESCRIPTOR_HANDLE handle) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= index == 1 && (handle.ptr == font_1 ? d.active_heap == &d.heap.api
+                                                        : d.active_heap == &d.second_heap.api);
+            d.texture = handle.ptr;
+        };
+        commands_api.RSSetScissorRects = [](ID3D12GraphicsCommandList* self, UINT count, const D3D12_RECT* rect) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            d.valid &= count == 1;
+            d.scissor = *rect;
+        };
+        commands_api.DrawIndexedInstanced = [](ID3D12GraphicsCommandList* self, UINT count, UINT instances,
+                                               UINT first, INT base, UINT instance) {
+            auto& d = fixture(self);
+            ++d.commands_seen;
+            if (d.draw_count >= d.draws.size() || instances != 1 || instance != 0) {
+                d.valid = false;
+                return;
+            }
+            d.draws[d.draw_count++] = {d.scissor, count, first, base, d.texture};
+        };
+    }
+
+    bool all_released() const noexcept
+    {
+        return GraphicsDouble::all_released() && root.references == 1 && pipeline.references == 1
+            && second_heap.references == 1;
+    }
+
+    static std::optional<AlmanacFontBinding> lookup(void* context, std::uint64_t texture_id) noexcept
+    {
+        auto& d = *static_cast<GeometryDouble*>(context);
+        if (texture_id == font_1) {
+            return AlmanacFontBinding{&d.heap.api, font_1};
+        }
+        if (texture_id == font_2) {
+            return AlmanacFontBinding{&d.second_heap.api, font_2};
+        }
+        return std::nullopt;
+    }
+};
+
+std::vector<std::byte> read_compiled_shader(const char* path)
+{
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    require(input.good(), "compiled shader could not be opened");
+    const auto size = input.tellg();
+    require(size >= 32 && size <= 65536, "compiled shader size was invalid");
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    require(input.good() && std::memcmp(bytes.data(), "DXBC", 4) == 0, "compiled shader header was invalid");
+    return bytes;
+}
+
+void check_geometry_recording(const AlmanacGeometryBytecode& bytecode)
+{
+    GeometryDouble d;
+    AlmanacD3D12Geometry geometry{GeometryDouble::lookup, &d};
+    constexpr auto format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    require(!geometry.prepare(d.device.api, DXGI_FORMAT_UNKNOWN, 2, bytecode)
+            && !geometry.prepare(d.device.api, format, 0, bytecode)
+            && d.created_buffers == 0, "invalid geometry preparation allocated resources");
+    require(geometry.prepare(d.device.api, format, 2, bytecode) && d.created_buffers == 2,
+            "valid geometry preparation failed");
+
+    ImDrawList first{nullptr};
+    ImDrawList second{nullptr};
+    for (int i = 0; i < 4; ++i) {
+        first.VtxBuffer.push_back({{static_cast<float>(i), 1}, {0.25f, 0.5f}, 0xff123456});
+    }
+    for (int i = 0; i < 3; ++i) {
+        second.VtxBuffer.push_back({{9, static_cast<float>(i)}, {0.5f, 0.25f}, 0xffabdef1});
+        first.IdxBuffer.push_back(static_cast<ImDrawIdx>(i));
+        second.IdxBuffer.push_back(static_cast<ImDrawIdx>(i));
+    }
+    for (ImDrawIdx i = 0; i < 3; ++i) {
+        first.IdxBuffer.push_back(i);
+    }
+    ImDrawCmd command;
+    command.TexRef = ImTextureRef(GeometryDouble::font_1);
+    command.ClipRect = {-100, -100, 0, 0};
+    command.ElemCount = 3;
+    first.CmdBuffer.push_back(command);
+    command.ClipRect = {12.25f, 21.25f, 1000, 1000};
+    command.IdxOffset = 3;
+    command.VtxOffset = 1;
+    first.CmdBuffer.push_back(command);
+    command.TexRef = ImTextureRef(GeometryDouble::font_2);
+    command.ClipRect = {10, 20, 22, 32};
+    command.IdxOffset = 0;
+    command.VtxOffset = 0;
+    second.CmdBuffer.push_back(command);
+    ImDrawData data;
+    data.Valid = true;
+    data.DisplayPos = {10, 20};
+    data.DisplaySize = {60, 40};
+    data.FramebufferScale = {2, 2};
+    data.CmdLists.push_back(&first);
+    data.CmdLists.push_back(&second);
+    data.CmdListsCount = data.CmdLists.Size;
+    data.TotalVtxCount = 7;
+    data.TotalIdxCount = 9;
+    const AlmanacD3D12Target target{&d.commands.api, 1, 120, 80, format};
+    require(geometry.record(target, data) && d.valid && d.draw_count == 2,
+            "valid geometry did not record exactly two visible draws");
+    require(d.viewport.Width == 120 && d.viewport.Height == 80
+            && std::abs(d.transform[0] * 10 + d.transform[2] + 1) < 0.0001f
+            && std::abs(d.transform[1] * 20 + d.transform[3] - 1) < 0.0001f,
+            "projection or viewport did not match the origin and scale");
+    const auto& a = d.draws[0];
+    const auto& b = d.draws[1];
+    require(a.count == 3 && a.first_index == 3 && a.base_vertex == 1 && a.texture == GeometryDouble::font_1
+            && a.clip.left == 4 && a.clip.top == 2 && a.clip.right == 120 && a.clip.bottom == 80
+            && b.count == 3 && b.first_index == 6 && b.base_vertex == 4 && b.texture == GeometryDouble::font_2
+            && b.clip.left == 0 && b.clip.top == 0 && b.clip.right == 24 && b.clip.bottom == 24,
+            "scissors, list offsets, or per-draw atlas binding differed");
+    const auto gpu = GeometryDouble::address + GeometryDouble::stride;
+    require(d.vertex_view.BufferLocation == gpu && d.vertex_view.SizeInBytes == 7 * sizeof(ImDrawVert)
+            && d.index_view.BufferLocation > gpu && d.index_view.SizeInBytes == 9 * sizeof(ImDrawIdx),
+            "geometry used the wrong back-buffer upload allocation");
+    const auto* first_buffer = d.storage[1].data();
+    const auto* index_data = first_buffer + (d.index_view.BufferLocation - gpu);
+    require(std::memcmp(first_buffer, first.VtxBuffer.Data, 4 * sizeof(ImDrawVert)) == 0
+            && std::memcmp(first_buffer + 4 * sizeof(ImDrawVert), second.VtxBuffer.Data, 3 * sizeof(ImDrawVert)) == 0
+            && std::memcmp(index_data, first.IdxBuffer.Data, 6 * sizeof(ImDrawIdx)) == 0
+            && std::memcmp(index_data + 6 * sizeof(ImDrawIdx), second.IdxBuffer.Data, 3 * sizeof(ImDrawIdx)) == 0
+            && std::all_of(d.storage[0].begin(), d.storage[0].end(), [](std::byte value) { return value == std::byte{}; }),
+            "geometry copy corrupted a list or touched another back buffer");
+
+    const auto before = d.commands_seen;
+    second.CmdBuffer[0].TexRef = ImTextureRef(ImTextureID{0xdead});
+    require(!geometry.record(target, data) && d.commands_seen == before, "unowned descriptor recorded commands");
+    second.CmdBuffer[0].TexRef = ImTextureRef(GeometryDouble::font_2);
+    second.IdxBuffer[2] = 3;
+    require(!geometry.record(target, data) && d.commands_seen == before, "out-of-range index recorded commands");
+    second.IdxBuffer[2] = 2;
+    ++data.TotalIdxCount;
+    require(!geometry.record(target, data) && d.commands_seen == before, "inconsistent list totals recorded commands");
+    geometry.release();
+    require(d.all_released(), "geometry retirement retained COM references");
+}
+
+void check_geometry_prepare_failure(const AlmanacGeometryBytecode& bytecode)
+{
+    GeometryDouble d;
+    d.fail_map = 1;
+    AlmanacD3D12Geometry geometry{GeometryDouble::lookup, &d};
+    require(!geometry.prepare(d.device.api, DXGI_FORMAT_R10G10B10A2_UNORM, 2, bytecode)
+            && d.created_buffers == 2 && d.valid && d.all_released(),
+            "partial geometry preparation retained COM references");
+}
+
 }  // namespace
 
 int main()
@@ -696,7 +1003,13 @@ try {
     check_font_upload_failures();
     check_atlas_bridge();
     check_abandoned_atlas();
-    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas updates and COM retirement with CPU doubles\n";
+    const auto root = read_compiled_shader("almanac-root.cso");
+    const auto vertex = read_compiled_shader("almanac-vs.cso");
+    const auto pixel = read_compiled_shader("almanac-ps.cso");
+    const AlmanacGeometryBytecode bytecode{root, vertex, pixel};
+    check_geometry_recording(bytecode);
+    check_geometry_prepare_failure(bytecode);
+    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas updates, geometry and COM retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

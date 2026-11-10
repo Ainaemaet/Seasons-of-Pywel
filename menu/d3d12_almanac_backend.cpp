@@ -6,6 +6,7 @@
 #include <dxgi1_5.h>
 
 #include "d3d12_almanac_backend.hpp"
+#include "d3d12_almanac_com.hpp"
 
 #include <cstring>
 #include <limits>
@@ -14,28 +15,8 @@
 namespace pywel::menu {
 namespace {
 
-struct ReleaseCom {
-    template<class Interface>
-    void operator()(Interface* object) const noexcept
-    {
-        object->lpVtbl->Release(object);
-    }
-};
-
-template<class Interface>
-using ComOwner = std::unique_ptr<Interface, ReleaseCom>;
-
-template<class Interface, class Acquire>
-ComOwner<Interface> acquire_com(Acquire acquire) noexcept
-{
-    Interface* object = nullptr;
-    const auto result = acquire(reinterpret_cast<void**>(&object));
-    ComOwner<Interface> owned{object};
-    if (FAILED(result)) {
-        return {};
-    }
-    return owned;
-}
+using d3d12::acquire_com;
+using d3d12::ComOwner;
 
 template<class Interface>
 ComOwner<ID3D12Device> device_of(Interface* object) noexcept
