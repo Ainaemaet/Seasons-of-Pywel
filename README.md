@@ -186,6 +186,13 @@ until completion or confirmed device loss, including when a submitted
 frame needs a recovery fence. This is tested with a CPU backend. The
 game adapter still needs a qualified retirement interval.
 
+The Windows backend prepares private render-target views, per-buffer
+allocators, a command list and a fence from the bound game device. It
+records the transition into render-target state and back to present,
+then submits on the same direct queue. The CPU COM fixture exercises
+this path without creating a graphics device. The Almanac draw callback
+and live frame and input transport still need integration.
+
 ## Optional ReShade Field Almanac preview
 
 The independent in-game preview builds as a separate x64 ReShade add-on.
