@@ -185,6 +185,8 @@ and the startup result. The detached-observer status distinguishes a
 matching image profile from active game observation. On the qualified host the
 bootstrap also samples its current return stack. It reports a named deferred
 wrapper when the exact loader return chain and mapped proxy windows match.
+The fingerprint excludes the eight-byte PE ImageBase field that Windows can
+rewrite on mapping. The other header, code, and name bytes are checked.
 When available, it includes the triggering game's return RVA or classifies
 the caller as another image. A refusal names its stage and records up to six
 module-relative returns from the initiating thread. The log records raw dynamic-code, control-flow
