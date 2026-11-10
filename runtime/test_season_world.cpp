@@ -2246,6 +2246,47 @@ void verify(std::span<const std::uint32_t> climate)
             && off_plan->curtains[0] == CurtainCover::flowing,
             "fixed off must request native height and liquid water");
 
+    const ThawOpening circle{-10141, -4437, 2};
+    WaterSettings marked = solid;
+    marked.thaw_opening = MarkedThawOpening{*sites[0].source, circle};
+    const auto marked_plan = evaluate_season_world(calendar, snapshot, marked);
+    require(marked_plan && marked_plan->water[0] == WaterTarget{IceCover::solid, 3.0, circle}
+            && marked_plan->water[1] == solid_plan->water[1] && marked_plan->water[2] == solid_plan->water[2]
+            && marked_plan->curtains == solid_plan->curtains,
+            "marked opening spilled into another placement, sea water or its curtain");
+
+    const WaterChangeRequest marked_request{identity, nas, 8, *marked_plan->water[0]};
+    PreparedWaterParts marked_parts{marked_request, marked_request, marked_request, marked_request, marked_request, marked_request};
+    require(all_water_parts_prepared(marked_request, marked_parts), "matching opening companions were refused");
+    marked_parts.collision->target.opening.reset();
+    require(!all_water_parts_prepared(marked_request, marked_parts), "solid collision was accepted for an open patch");
+
+    auto stale = marked;
+    ++stale.thaw_opening->source.registered_field.generation;
+    const auto stale_plan = evaluate_season_world(calendar, snapshot, stale);
+    require(stale_plan && stale_plan->water == solid_plan->water, "a mark crossed field lifetimes");
+
+    auto ocean = marked;
+    ocean.thaw_opening->source = *sites[2].source;
+    const auto ocean_plan = evaluate_season_world(calendar, snapshot, ocean);
+    require(ocean_plan && ocean_plan->water == solid_plan->water, "a mark changed sea water");
+
+    auto invalid_mark = marked;
+    invalid_mark.thaw_opening->circle.radius = std::numeric_limits<double>::infinity();
+    require(!evaluate_season_world(calendar, snapshot, invalid_mark), "accepted a nonfinite opening radius");
+
+    auto thin_mark = marked;
+    thin_mark.fixed_ice = IceCover::thin;
+    const auto thin_mark_plan = evaluate_season_world(calendar, snapshot, thin_mark);
+    require(thin_mark_plan && thin_mark_plan->water[0] == WaterTarget{IceCover::thin, 3.0},
+            "thin ice was treated as walkable ice for a local opening");
+
+    const auto neighboring_source = sites[1].source;
+    sites[1].source = sites[0].source;
+    const auto ambiguous_mark = evaluate_season_world(calendar, snapshot, marked);
+    require(ambiguous_mark && ambiguous_mark->water == solid_plan->water, "an ambiguous mark opened two placements");
+    sites[1].source = neighboring_source;
+
     sites[0].source.reset();
     const auto unknown_plan = evaluate_season_world(calendar, snapshot, solid);
     require(unknown_plan && !unknown_plan->water[0] && !unknown_plan->curtains[0],

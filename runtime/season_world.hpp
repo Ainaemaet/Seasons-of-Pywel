@@ -55,16 +55,32 @@ struct SeasonWorldSnapshot {
 
 enum class CurtainCover { flowing, frozen };
 
+struct ThawOpening {
+    double world_x;
+    double world_z;
+    double radius;
+
+    bool operator==(const ThawOpening&) const = default;
+};
+
+struct MarkedThawOpening {
+    // The adapter qualifies the full circle inside this placement's footprint.
+    WaterSourceBinding source;
+    ThawOpening circle;
+};
+
 struct WaterSettings {
     // Empty selects Auto. IceCover::open is the explicit Off setting.
     std::optional<IceCover> fixed_ice;
     // Delta from authored placement, in world units. Zero uses native height.
     double fixed_level_offset = 0.0;
+    std::optional<MarkedThawOpening> thaw_opening{};
 };
 
 struct WaterTarget {
     IceCover ice;
     double level_offset;
+    std::optional<ThawOpening> opening{};
 
     bool operator==(const WaterTarget&) const = default;
 };

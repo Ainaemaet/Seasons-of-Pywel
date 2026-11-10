@@ -43,11 +43,25 @@ bool valid_ice_cover(IceCover ice) noexcept
         || ice == IceCover::thick || ice == IceCover::solid;
 }
 
+bool walkable_ice(IceCover ice) noexcept
+{
+    return ice == IceCover::thick || ice == IceCover::solid;
+}
+
+bool valid_opening(const ThawOpening& opening) noexcept
+{
+    return std::isfinite(opening.world_x) && std::isfinite(opening.world_z)
+        && opening.radius >= 0.5 && opening.radius <= 8.0
+        && opening.world_x + opening.radius > opening.world_x
+        && opening.world_z + opening.radius > opening.world_z;
+}
+
 bool valid_water_request(const WaterChangeRequest& request) noexcept
 {
     return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
         && valid_water_identity(request.body)
-        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset);
+        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset)
+        && (!request.target.opening || (walkable_ice(request.target.ice) && valid_opening(*request.target.opening)));
 }
 
 using WaterBodyKey = std::tuple<WaterArchiveRoot, std::string_view, std::array<std::uint8_t, 16>>;
@@ -75,8 +89,11 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
     const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot, const WaterSettings& water_settings)
 {
     const auto fixed_ice = water_settings.fixed_ice;
+    const auto& opening = water_settings.thaw_opening;
     if (!is_qualified_native_field(snapshot.field) || !valid_level_offset(water_settings.fixed_level_offset)
-        || (fixed_ice && !valid_ice_cover(*fixed_ice))) {
+        || (fixed_ice && !valid_ice_cover(*fixed_ice))
+        || (opening && (!valid_opening(opening->circle) || !valid_water_identity(opening->source.authored)
+                       || opening->source.authored != opening->source.registered))) {
         return std::nullopt;
     }
     const auto calendar = read_field_calendar(settings, snapshot.field);
@@ -117,11 +134,29 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         covers = std::move(*automatic);
     }
 
+    std::optional<std::size_t> opening_body;
+    if (opening && opening->source.registered_field == snapshot.field.before.identity) {
+        for (std::size_t i = 0; i < sites.size(); ++i) {
+            if (sites[i].kind != WaterKind::unknown
+                    && snapshot.water[i].source->authored == opening->source.authored) {
+                if (opening_body) {
+                    opening_body.reset();
+                    break;
+                }
+                opening_body = i;
+            }
+        }
+    }
+
     std::vector<std::optional<WaterTarget>> water;
     water.reserve(covers.size());
     for (std::size_t i = 0; i < covers.size(); ++i) {
         const auto offset = sites[i].kind == WaterKind::sea ? 0.0 : water_settings.fixed_level_offset;
-        water.push_back(covers[i] ? std::optional{WaterTarget{*covers[i], offset}} : std::nullopt);
+        std::optional<ThawOpening> circle;
+        if (opening_body == i && covers[i] && walkable_ice(*covers[i])) {
+            circle = opening->circle;
+        }
+        water.push_back(covers[i] ? std::optional{WaterTarget{*covers[i], offset, circle}} : std::nullopt);
     }
 
     std::vector<std::optional<CurtainCover>> curtains;
@@ -139,8 +174,7 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
             curtains.emplace_back(std::nullopt);
             continue;
         }
-        const bool frozen = *cover == IceCover::thick || *cover == IceCover::solid;
-        curtains.emplace_back(frozen ? CurtainCover::frozen : CurtainCover::flowing);
+        curtains.emplace_back(walkable_ice(*cover) ? CurtainCover::frozen : CurtainCover::flowing);
     }
     return SeasonWorldPlan{calendar, std::move(water), std::move(curtains)};
 }

@@ -149,6 +149,14 @@ request revision. This rejects stale readiness even if it was for the same
 cover and height. The check runs offline. Connected-network coverage,
 native atomic publication and seasonal runoff are separate work.
 
+A marked thaw opening adds a bounded circle in world units to one qualified
+walkable-ice placement. The adapter must verify the full footprint and current
+field before supplying the mark. Ambiguous or stale bindings leave the
+ordinary ice target. The surface, fluid, collision, swimming queries,
+navigation and effects must agree on the opening geometry before preparation
+can pass. Native marking, preview drawing and geometry publication are
+separate adapter work.
+
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.
 
