@@ -415,6 +415,43 @@ separate swimability anchor. The records' relationship to Cold and
 Summer tokens, player movement and native lifetime synchronization
 still need qualification.
 
+The AI evaluator has a second branch. ClientActor +0x2d0 at 0x5bb180
+reads its actor state through actor +0x68, context +0x40 and owner
++0xd8. It copies the 0x70-byte record at +0x108. When status +0x58
+is zero, 0x5bb39d recomputes that stack copy with 0x7d5bf0. The
+recompute helper tests the selected user and active actor flag. A
+separate actor flag also permits the detailed builder, so reaching
+that builder does not by itself establish player ownership. This
+detailed branch can issue the class-8 fallback when its preceding
+sample leaves the fallback path eligible.
+
+The cached or recomputed condition returns 2 if status +0x57 is zero.
+Otherwise it returns 1 when +0x50 is zero, or 0 when +0x50 is nonzero.
+The named AICondition_CheckSwimable caller preserves return 2 and
+normalizes the other returns to 0 or 1. Its position-query branch
+instead uses 0x209f0a0. Keep all three condition outcomes distinct
+until the AI graph's consumer establishes what each means.
+
+The movement predicate at 0x9763d0 copies the same record layout
+through its movement receiver +0x60, context +0xd8 and status +0x108.
+It also recomputes when +0x58 is zero. Its outcome requires +0x50 to
+be zero and checks additional movement state at +0x2ee and +0x458
+on context +0x140, along with the earlier +0xf90 and +0xf70 gates.
+A return from this predicate and a return from the AI condition
+therefore describe different decisions.
+
+The native update writes the working status at +0x1478 through
+0x7d6660, then copies 0x70 bytes to +0x108 at 0x7e065c. Its detailed
+builder can take the fallback at 0x7d62ef. The fallback publishes the
+first ray's XYZ only after its clearance query misses. The builder
+reads the Y output at 0x7d62fe and uses it in its depth arithmetic.
+The condition and movement readers consume fields of the rebuilt or
+cached record. Neither reader receives the first ray's body key.
+A replay tying the two observations together needs an explicit
+producer invocation and a checked clearance outcome. The AI
+condition still needs a consumer that demonstrably selects a
+swimming or grounded state for the controlled actor.
+
 ### Actor water queries and physical contact
 
 The current CheckHeadInWater evaluator at 0x24ca850 reads a selected
