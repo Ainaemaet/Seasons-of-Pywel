@@ -134,9 +134,34 @@ the transition at 0xbdffbd and the owner update at 0xbdffea. The owner
 then calls the time producer at 0xa2f4a8. That producer can skip the
 getter, and the getter can fall back before the registered copy.
 An enclosing return by itself does not distinguish those outcomes.
-The following indirect call at 0x6d68a8 has a different receiver at
-RSI +0x40; it has not been qualified as an observer or an exclusion
-point. These results are from static reads of the exact disk image.
+### WinApp dispatch and the late callback list
+
+WinApp and WinAppLauncher both route virtual slot +0x48 to
+0x4245210. That routine pumps messages with PeekMessageW,
+TranslateMessage and DispatchMessageW before it calls 0x6d6730.
+This confirms which dispatcher reaches the enclosing field frame;
+message handling provides no exclusion across game workers.
+
+At 0x6d6893 the dispatcher calls 0x15e7db0 with WinApp +0x18.
+The inspected lock branches release their guarded objects inside
+that helper. The field call at 0x6d689c follows the helper's return,
+so those scopes cannot bracket it.
+
+The immediate indirect call at 0x6d68a8 uses WinApp +0x40, a
+separate owned object assigned at 0x6d5839. The factory constructs
+PackFileDownloadManager_Temp or PackFileDownloadManager_PASync;
+their +0x10 slots resolve to 0x14932a0 and 0x1494a10. This call
+belongs to the pack-file service and is not a field observer.
+
+There is a separate late callback loop at 0x6d6a10. Its entries come
+from 0x712e1e8, with count 0x712e1f0. A callback receives its own
+receiver and the frame delta in XMM1, with no field or clock passed
+on this route. The lock at 0x712e1b8 reaches EnterCriticalSection
+before the traversal and LeaveCriticalSection afterward. It is
+acquired after the field call and cannot protect that earlier
+execution. No supported registration or lifetime contract for a
+plugin was established. These observations are from the exact disk
+image; they do not establish live dispatch order across threads.
 
 ## Copied owner route
 
