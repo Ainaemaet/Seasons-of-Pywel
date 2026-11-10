@@ -1,7 +1,9 @@
 #include "native_water_source.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace pywel {
 namespace {
@@ -432,6 +434,49 @@ std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_disp
     }
     return ObservedWaterShapeMassDispatch{token, handle, copy.returned_body, copy.shape.address,
                                       shape_type, copy.dispatch_target};
+}
+
+std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto shape = match_native_water_shape_mass_dispatch(token, active, copy, world);
+    if (!shape) {
+        return std::nullopt;
+    }
+
+    const auto body = active.body.bytes;
+    if (!std::ranges::all_of(body.subspan(0x40, 0x10), [](auto byte) { return byte == 0; })) {
+        return std::nullopt;
+    }
+
+    ObservedWaterBodyPose pose{*shape, {}, {}};
+    constexpr double tolerance = 1e-4;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        auto& column = pose.basis[axis];
+        pose.translation[axis] = value_at<float>(body, 0x30 + axis * sizeof(float));
+        for (std::size_t component = 0; component < 3; ++component) {
+            column[component] = value_at<float>(body, axis * 0x10 + component * sizeof(float));
+        }
+        if (!std::isfinite(pose.translation[axis])
+            || !std::ranges::all_of(column, [](double value) { return std::isfinite(value); })) {
+            return std::nullopt;
+        }
+        for (std::size_t previous = 0; previous <= axis; ++previous) {
+            const auto dot = std::inner_product(column.begin(), column.end(), pose.basis[previous].begin(), 0.0);
+            if (std::abs(dot - (previous == axis ? 1.0 : 0.0)) > tolerance) {
+                return std::nullopt;
+            }
+        }
+    }
+    const auto& [x, y, z] = pose.basis;
+    const std::array cross{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2],
+                           x[0] * y[1] - x[1] * y[0]};
+    const auto handedness = std::inner_product(cross.begin(), cross.end(), z.begin(), 0.0);
+    if (handedness <= 0.0) {
+        return std::nullopt;
+    }
+    return pose;
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

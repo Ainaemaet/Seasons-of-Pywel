@@ -173,6 +173,19 @@ std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_disp
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct ObservedWaterBodyPose {
+    ObservedWaterShapeMassDispatch shape;
+    // World-space directions of the body's local X, Y and Z axes.
+    std::array<std::array<double, 3>, 3> basis;
+    std::array<double, 3> translation;
+};
+
+// Reads the body pose from the same active row as the matched shape. Refuses
+// a nondefault precise extension until that representation is qualified.
+std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

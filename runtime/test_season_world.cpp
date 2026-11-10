@@ -546,6 +546,39 @@ struct WaterSourceFixture {
         require(!match_native_water_shape_mass_dispatch(*bound, active, wrong_dispatch, copied_world),
                 "different native dispatch target admitted");
 
+        const std::array<std::array<double, 3>, 3> basis{{{0, 0, -1}, {0, 1, 0}, {1, 0, 0}}};
+        const std::array<double, 3> translation{-10175.39453125, 512.2406005859375, -4408.37255859375};
+        for (std::size_t axis = 0; axis < basis.size(); ++axis) {
+            for (std::size_t component = 0; component < basis[axis].size(); ++component) {
+                put(body, axis * 0x10 + component * sizeof(float), static_cast<float>(basis[axis][component]));
+            }
+            put(body, 0x30 + axis * sizeof(float), static_cast<float>(translation[axis]));
+        }
+        const auto pose = match_native_water_body_pose(*bound, active, dispatch, copied_world);
+        require(pose && pose->basis == basis && pose->translation == translation
+                && pose->shape.body == active.body.address && pose->shape.shape == shape_address,
+                "rotated and translated active body pose was refused");
+        auto wrong_pose = dispatch;
+        wrong_pose.body_resolution->handle += 0x01000000;
+        require(!match_native_water_body_pose(*bound, active, wrong_pose, copied_world),
+                "body pose admitted a recycled handle");
+        body[0x40] = 1;
+        require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
+                "body pose admitted an unknown precise extension");
+        body[0x40] = 0;
+        put(body, 0x08, 1.0f);
+        require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
+                "body pose admitted a mirrored basis");
+        put(body, 0x08, -1.0f);
+        put(body, 0x00, 0.125f);
+        require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
+                "body pose admitted nonorthogonal axes");
+        put(body, 0x00, 0.0f);
+        put(body, 0x34, std::numeric_limits<float>::infinity());
+        require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
+                "body pose admitted a nonfinite translation");
+        put(body, 0x34, static_cast<float>(translation[1]));
+
         constexpr std::uint64_t provider_address = 0x380000;
         constexpr std::uint64_t sample_address = 0x390000;
         constexpr std::uint64_t list_address = 0x3a0000;

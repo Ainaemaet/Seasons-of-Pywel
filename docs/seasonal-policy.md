@@ -178,9 +178,17 @@ serialized children pass that predicate and have identity transforms.
 
 Using the authored scene pose, the witness child's projected top is about
 0.025 world units below the render plane. The native body descriptor names
-its own hkPreciseTransform at offset 0 and its shape at 0x78. An owned copy
-of that pose and shape, and a qualified fluid height, are still required
-before the adapter can admit the registered footprint.
+its own 80-byte hkPreciseTransform at offset 0 and its shape at 0x78.
+A native basis consumer reads the columns at 0, 0x10 and 0x20 from the
+body accessor. A separate query reads the translation at 0x30 from the
+same accessor. The offline pose matcher verifies the existing active
+body and shape witness before reading the pose. It accepts a finite,
+right-handed rigid basis and only the zero default bytes at 0x40 through
+0x4f. The interpretation of a populated extension remains open.
+
+The gameplay adapter still needs an owned copy of the live body, its
+compound shape and the matching fluid height before it can admit the
+registered footprint.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.
