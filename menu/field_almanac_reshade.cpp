@@ -4,7 +4,7 @@
 #include <reshade.hpp>
 
 #include "calendar_profile_windows.hpp"
-#include "seasonal_policy.hpp"
+#include "water_profile_windows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -45,7 +45,8 @@ constinit pywel::CalendarSettings draft{};
 constinit int preview_day = 1;
 constinit std::optional<pywel::IceCover> draft_ice{};
 constinit bool fixed_height = false;
-constinit float draft_offset = 0.0f;
+constinit double draft_offset = 0.0;
+constinit const char* water_notice = "";
 constinit const char* notice = "Preview. Copy your profile to use it outside this panel.";
 constinit HMODULE active_addon = nullptr;
 constinit HMODULE active_host = nullptr;
@@ -162,6 +163,37 @@ void draw_calendar_preview()
     ImGui::Text("Seasonal temperature shift %+.1f C", static_cast<double>(reading->temperature_shift_c));
 }
 
+void load_water_draft()
+{
+    try {
+        const auto addon = pywel::module_path(active_addon);
+        if (!addon.has_parent_path()) {
+            water_notice = "Could not find the Almanac folder.";
+            return;
+        }
+        const auto file = pywel::read_water_profile_file(addon.parent_path());
+        switch (file.status) {
+        case pywel::LocalProfileFileStatus::loaded:
+            draft_ice = file.preferences->fixed_ice;
+            fixed_height = file.preferences->fixed_level_offset.has_value();
+            draft_offset = file.preferences->fixed_level_offset.value_or(0.0);
+            water_notice = "Saved water profile loaded into the draft.";
+            break;
+        case pywel::LocalProfileFileStatus::missing:
+            water_notice = "No saved water profile beside the Almanac.";
+            break;
+        case pywel::LocalProfileFileStatus::unreadable:
+            water_notice = "Could not read the saved water profile.";
+            break;
+        case pywel::LocalProfileFileStatus::invalid:
+            water_notice = "The saved water profile is invalid.";
+            break;
+        }
+    } catch (...) {
+        water_notice = "Could not load the saved water profile.";
+    }
+}
+
 void draw_water_draft()
 {
     ImGui::Separator();
@@ -170,24 +202,48 @@ void draw_water_draft()
     int ice_mode = static_cast<int>(ice - ice_modes.begin());
     if (ImGui::Combo("Inland ice", &ice_mode, ice_names.data(), static_cast<int>(ice_names.size()))) {
         draft_ice = ice_modes[static_cast<std::size_t>(ice_mode)];
+        water_notice = "Water draft edited.";
     }
 
     int height_mode = fixed_height ? 1 : 0;
     if (ImGui::Combo("Inland water level", &height_mode, height_names.data(), static_cast<int>(height_names.size()))) {
         fixed_height = height_mode == 1;
+        water_notice = "Water draft edited.";
     }
     if (fixed_height) {
         constexpr float limit = static_cast<float>(pywel::max_water_level_offset);
-        float offset = draft_offset;
+        float offset = static_cast<float>(draft_offset);
         if (ImGui::SliderFloat("Height offset (world units)", &offset, -limit, limit, "%+.2f",
                                ImGuiSliderFlags_AlwaysClamp) && std::isfinite(offset)) {
             draft_offset = std::clamp(offset, -limit, limit);
+            water_notice = "Water draft edited.";
         }
-        ImGui::Text("Draft inland height %+.2f world units", static_cast<double>(draft_offset));
+        ImGui::Text("Draft inland height %+.2f world units", draft_offset);
     } else {
         ImGui::TextUnformatted("Draft inland height uses the authored water level.");
     }
+    if (ImGui::Button("Load water profile")) {
+        load_water_draft();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Copy water profile")) {
+        try {
+            const auto text = pywel::serialize_water_profile(
+                {draft_ice, fixed_height ? std::optional{draft_offset} : std::nullopt});
+            if (text) {
+                ImGui::SetClipboardText(text->c_str());
+                water_notice = "Water profile copied. Save it as PywelClimate.water beside the Almanac.";
+            } else {
+                water_notice = "The water draft is invalid.";
+            }
+        } catch (...) {
+            water_notice = "Could not copy water profile.";
+        }
+    }
     ImGui::TextWrapped("Water choices are for preview. The sea stays open at its authored height.");
+    if (*water_notice) {
+        ImGui::TextWrapped("%s", water_notice);
+    }
 }
 
 void draw_almanac(reshade::api::effect_runtime*)
@@ -233,7 +289,8 @@ void draw_almanac(reshade::api::effect_runtime*)
         preview_day = 1;
         draft_ice.reset();
         fixed_height = false;
-        draft_offset = 0.0f;
+        draft_offset = 0.0;
+        water_notice = "Water draft reset.";
         notice = "Draft reset.";
     }
     ImGui::TextWrapped("%s", notice);

@@ -172,13 +172,25 @@ The preview day is separate from the saved profile. The Water draft
 offers Auto, Off, Thin, Thick and Solid inland ice, plus authored water
 height or a fixed offset in world units. The preview keeps a fixed
 offset when you switch back to authored height. Reset draft clears
-both sections. The profile buttons still handle the calendar profile.
-Live water changes require a qualified game callback and native
-publication.
+both sections. **Copy water profile** copies the draft for saving as
+`PywelClimate.water` beside the add-on. **Load water profile** reads
+that file back into the draft. It is separate from the calendar profile.
+A water profile can contain the following settings.
+
+```ini
+[pywel-water-v1]
+ice=thick
+height=-1.25
+```
+
+Use `ice=auto` for climate-driven ice and `height=authored` for the
+native level. Omitted keys use those defaults. Height offsets range
+from -3 to 3 world units. Live water changes require a qualified game
+callback and native publication.
 
 Build `menu/field_almanac_reshade.cpp`, `runtime/calendar_profile.cpp`,
-and `runtime/calendar.cpp` as a DLL with the pinned ReShade and Dear ImGui
-include paths. The SDK headers are build inputs. Include their license
+`runtime/calendar.cpp`, and `runtime/water_profile.cpp` as a DLL with the
+pinned ReShade and Dear ImGui include paths. The SDK headers are build inputs. Include their license
 notices with the optional preview binary. ReShade remains optional for
 the independent core.
 

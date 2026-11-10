@@ -384,6 +384,7 @@ public:
     // Accept a confirmed menu edit from another thread. The newest valid edit
     // replaces the pending one. Only the owning frame thread applies it.
     bool queue_calendar_settings(const CalendarSettings& settings);
+    bool queue_water_preferences(const WaterPreferences& preferences);
     std::optional<SeasonalFieldPlan> plan(std::uint64_t thread, const CallbackSeasonFrame& captured,
                                           const WaterSettings& water_settings, const OriginalClimateMap& original,
                                           ClimateTexelRect area,
@@ -416,8 +417,11 @@ private:
     const std::uint64_t lifetime_;
     SeasonSession session_;
     FieldCaptureIngress ingress_;
-    std::mutex calendar_mutex_;
+    std::mutex preferences_mutex_;
     std::optional<CalendarSettings> pending_calendar_;
+    std::optional<WaterPreferences> pending_water_;
+    // Only the owning frame thread reads or updates the active preferences.
+    std::optional<WaterPreferences> active_water_;
     std::atomic<std::uint64_t> admissions_{0};
     std::atomic_flag relay_claimed_ = ATOMIC_FLAG_INIT;
 };

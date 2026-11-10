@@ -2,12 +2,11 @@
 
 #include "calendar_profile.hpp"
 
-#include <filesystem>
-#include <windows.h>
+#include "local_profile_windows.hpp"
 
 namespace pywel {
 
-enum class CalendarProfileFileStatus { missing, unreadable, invalid, loaded };
+using CalendarProfileFileStatus = LocalProfileFileStatus;
 
 struct CalendarProfileFileResult {
     CalendarProfileFileStatus status;

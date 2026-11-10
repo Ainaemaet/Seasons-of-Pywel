@@ -32,17 +32,6 @@ bool valid_water_identity(const AuthoredWaterIdentity& body) noexcept
         && std::ranges::any_of(body.scene_uuid, [](auto byte) { return byte != 0; });
 }
 
-bool valid_level_offset(double offset) noexcept
-{
-    return std::abs(offset) <= max_water_level_offset;
-}
-
-bool valid_ice_cover(IceCover ice) noexcept
-{
-    return ice == IceCover::open || ice == IceCover::thin
-        || ice == IceCover::thick || ice == IceCover::solid;
-}
-
 bool walkable_ice(IceCover ice) noexcept
 {
     return ice == IceCover::thick || ice == IceCover::solid;
@@ -113,7 +102,7 @@ bool valid_water_request(const WaterChangeRequest& request) noexcept
 {
     return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
         && valid_water_identity(request.body)
-        && valid_ice_cover(request.target.ice) && valid_level_offset(request.target.level_offset)
+        && valid_ice_cover(request.target.ice) && valid_water_level_offset(request.target.level_offset)
         && (!request.target.opening || (walkable_ice(request.target.ice) && valid_opening(*request.target.opening)));
 }
 
@@ -143,7 +132,7 @@ std::optional<MarkedThawOpening> MarkedThawOpening::qualify(
 {
     if (!valid_opening(circle) || !valid_water_identity(authored.body) || authored.body != registered.cell.body
         || registered.field.generation == 0 || registered.field.index == 0xffff
-        || !valid_level_offset(authored.level_offset) || authored.level_offset != registered.cell.level_offset
+        || !valid_water_level_offset(authored.level_offset) || authored.level_offset != registered.cell.level_offset
         || !cell_contains_opening(authored.boundary, circle) || !cell_contains_opening(registered.cell.boundary, circle)) {
         return std::nullopt;
     }
@@ -155,7 +144,7 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
 {
     const auto fixed_ice = water_settings.fixed_ice;
     const auto& opening = water_settings.thaw_opening;
-    if (!is_qualified_native_field(snapshot.field) || !valid_level_offset(water_settings.fixed_level_offset)
+    if (!is_qualified_native_field(snapshot.field) || !valid_water_level_offset(water_settings.fixed_level_offset)
         || (fixed_ice && !valid_ice_cover(*fixed_ice))) {
         return std::nullopt;
     }
@@ -845,11 +834,25 @@ bool FieldObserverCallbacks::queue_calendar_settings(const CalendarSettings& set
     if (!admission || !valid_calendar_settings(settings)) {
         return false;
     }
-    const std::lock_guard lock(calendar_mutex_);
+    const std::lock_guard lock(preferences_mutex_);
     if (!open() || !ingress_.accepting()) {
         return false;
     }
     pending_calendar_ = settings;
+    return true;
+}
+
+bool FieldObserverCallbacks::queue_water_preferences(const WaterPreferences& preferences)
+{
+    const auto admission = admit();
+    if (!admission || !valid_water_preferences(preferences)) {
+        return false;
+    }
+    const std::lock_guard lock(preferences_mutex_);
+    if (!open() || !ingress_.accepting()) {
+        return false;
+    }
+    pending_water_ = preferences;
     return true;
 }
 
@@ -879,15 +882,24 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     std::optional<CalendarSettings> edit;
     {
         // Only a qualified frame may consume an edit. A contended lock leaves it queued.
-        const std::unique_lock lock(calendar_mutex_, std::try_to_lock);
+        const std::unique_lock lock(preferences_mutex_, std::try_to_lock);
         if (lock) {
             edit = std::exchange(pending_calendar_, std::nullopt);
+            if (pending_water_) {
+                active_water_ = std::exchange(pending_water_, std::nullopt);
+            }
         }
     }
     if (edit) {
         session_.update_calendar_settings(*edit);
     }
-    auto planned = session_.plan_qualified(frame, *field, water_settings, original, area);
+    std::optional<WaterSettings> override_water;
+    if (active_water_) {
+        override_water.emplace(WaterSettings{active_water_->fixed_ice,
+            active_water_->fixed_level_offset.value_or(0.0), water_settings.thaw_opening});
+    }
+    const auto& effective_water = override_water ? *override_water : water_settings;
+    auto planned = session_.plan_qualified(frame, *field, effective_water, original, area);
     return open() && ingress_.allow_planning(thread, frame.sequence) ? std::move(planned) : std::nullopt;
 }
 

@@ -28,6 +28,31 @@ enum class IceCover { open, thin, thick, solid };
 
 inline constexpr double max_water_level_offset = 3.0;
 
+constexpr bool valid_water_level_offset(double offset) noexcept
+{
+    return offset >= -max_water_level_offset && offset <= max_water_level_offset;
+}
+
+constexpr bool valid_ice_cover(IceCover ice) noexcept
+{
+    return ice == IceCover::open || ice == IceCover::thin
+        || ice == IceCover::thick || ice == IceCover::solid;
+}
+
+struct WaterPreferences {
+    std::optional<IceCover> fixed_ice;
+    // Missing uses the authored level. Fixed zero also leaves the water in place.
+    std::optional<double> fixed_level_offset;
+
+    bool operator==(const WaterPreferences&) const = default;
+};
+
+constexpr bool valid_water_preferences(const WaterPreferences& preferences) noexcept
+{
+    return (!preferences.fixed_ice || valid_ice_cover(*preferences.fixed_ice))
+        && (!preferences.fixed_level_offset || valid_water_level_offset(*preferences.fixed_level_offset));
+}
+
 // An unavailable result leaves any currently committed water state alone.
 std::optional<IceCover> choose_auto_ice(
     Season season, WaterKind kind, std::optional<float> high_c,

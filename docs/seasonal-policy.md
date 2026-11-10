@@ -107,7 +107,12 @@ preparation without resetting field identity or frame order. The owning
 frame evaluates climate and water together under the new setting. A
 duplicate, unqualified or superseded callback cannot consume the edit.
 The adapter must plan synchronously before a later captured owner event.
-This interface leaves controller input and native publication to the game adapter.
+It can queue validated water preferences through the same owner-frame
+boundary. The latest confirmed ice and height settings carry forward
+to later plans in that callback lifetime. The opening still comes from
+the adapter's marked world position and must match the qualified site
+and height. Native profile delivery and publication belong to the game
+adapter.
 
 The session returns the paired CPU words and RGBA rows with the request
 that generated them. Before publication, it checks an authoritative

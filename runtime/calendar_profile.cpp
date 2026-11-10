@@ -187,32 +187,12 @@ std::filesystem::path module_path(HMODULE module)
 CalendarProfileFileResult read_calendar_profile_file(const std::filesystem::path& directory)
 {
     using Status = CalendarProfileFileStatus;
-    const auto path = directory / calendar_profile_filename;
-    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return {GetLastError() == ERROR_FILE_NOT_FOUND ? Status::missing : Status::unreadable};
-    }
-    struct CloseProfile {
-        HANDLE handle;
-        ~CloseProfile() { CloseHandle(handle); }
-    } close{handle};
-
-    BY_HANDLE_FILE_INFORMATION info{};
-    LARGE_INTEGER size{};
-    std::array<char, calendar_profile_limit + 1> bytes{};
-    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info)
-        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-        || !GetFileSizeEx(handle, &size) || size.QuadPart < 0) {
-        return {Status::unreadable};
-    }
-    const auto wanted = static_cast<DWORD>(std::min<LONGLONG>(size.QuadPart, static_cast<LONGLONG>(bytes.size())));
-    DWORD read = 0;
-    if (!ReadFile(handle, bytes.data(), wanted, &read, nullptr) || read != wanted) {
-        return {Status::unreadable};
+    const auto bytes = read_local_profile_bytes<calendar_profile_limit>(directory / calendar_profile_filename);
+    if (bytes.status != Status::loaded) {
+        return {bytes.status};
     }
 
-    std::istringstream input(std::string(bytes.data(), read));
+    std::istringstream input{std::string(bytes.view())};
     auto profile = read_calendar_profile(input);
     return {profile.settings ? Status::loaded : Status::invalid, profile};
 }

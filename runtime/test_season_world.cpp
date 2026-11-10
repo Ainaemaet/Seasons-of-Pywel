@@ -2,6 +2,7 @@
 #include "climate_grid.hpp"
 #include "native_water_source.hpp"
 #include "season_world.hpp"
+#include "water_profile.hpp"
 
 #ifdef _WIN32
 #include "bootstrap_windows.hpp"
@@ -2106,6 +2107,49 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             && water_plan->world.curtains == std::vector<std::optional<CurtainCover>>{
                 CurtainCover::frozen, CurtainCover::flowing, std::nullopt},
             "owner frame did not plan climate, inland water, sea and curtains together");
+
+    const auto preferences = read_water_profile("[pywel-water-v1]\nice=thick\nheight=-1.25\n");
+    bool queued_water = false;
+    {
+        std::jthread menu_thread([&] {
+            queued_water = preferences && with_water.queue_water_preferences({IceCover::thin, 2.0})
+                && with_water.queue_water_preferences(*preferences)
+                && !with_water.queue_water_preferences({IceCover::solid, 3.1})
+                && !with_water.queue_water_preferences({static_cast<IceCover>(99), 0.0});
+        });
+    }
+    require(queued_water && !with_water.plan(thread, *water_frame, solid_water, original, area, water),
+            "duplicate frame or invalid preferences accepted");
+    const auto current = frame(with_water, water_native, true, nullptr, nullptr, true);
+    require(current && current->frame().selection == frame_identity.selection,
+            "could not capture a second frame with matching water ownership");
+    auto current_water = water;
+    current_water.sequence = current->frame().sequence;
+    require(!with_water.plan(thread + 1, *current, solid_water, original, area, current_water),
+            "foreign thread could plan the pending preferences");
+    const auto preferred = with_water.plan(thread, *current, solid_water, original, area, current_water);
+    require(preferred && preferred->world.water == std::vector<std::optional<WaterTarget>>{
+                WaterTarget{IceCover::thick, -1.25}, WaterTarget{IceCover::open, 0}}
+            && preferred->world.curtains[0] == CurtainCover::frozen,
+            "owner did not apply the latest profile to inland water while preserving the sea");
+
+    const auto later = frame(with_water, water_native, true, nullptr, nullptr, true);
+    require(later.has_value(), "could not observe a later owner frame");
+    current_water.sequence = later->frame().sequence;
+    const auto persistent = with_water.plan(thread, *later, solid_water, original, area, current_water);
+    require(persistent && persistent->world.water == preferred->world.water,
+            "confirmed preferences did not persist into a later frame");
+
+    const auto authored = frame(with_water, water_native, true, nullptr, nullptr, true);
+    require(authored && with_water.queue_water_preferences({IceCover::open, {}}),
+            "could not confirm Off and authored height");
+    current_water.sequence = authored->frame().sequence;
+    const auto open = with_water.plan(thread, *authored, solid_water, original, area, current_water);
+    require(open && open->world.water[0] == WaterTarget{IceCover::open, 0.0}
+            && open->world.curtains[0] == CurtainCover::flowing,
+            "authored height or explicit Off left the previous frozen target active");
+    with_water.close();
+    require(!with_water.queue_water_preferences(*preferences), "closed callback accepted a water profile");
 
     FieldObserverCallbacks closing(profiles.calendar, 0x140000000, thread);
     SessionFieldFixture closing_native;
