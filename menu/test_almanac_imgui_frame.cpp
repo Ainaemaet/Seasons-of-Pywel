@@ -4,6 +4,7 @@
 #include <imgui.h>
 
 #include "almanac_imgui_frame.hpp"
+#include "almanac_input.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -136,12 +137,168 @@ void check_imgui_frame()
     require(ImGui::GetCurrentContext() == unrelated, "closing the Almanac destroyed another context");
 }
 
+class InputReplay {
+public:
+    InputReplay() : previous_(ImGui::GetCurrentContext()), context_(ImGui::CreateContext())
+    {
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.DisplaySize = {960, 540};
+        io.DeltaTime = 1.0f / 60.0f;
+        io.ConfigInputTrickleEventQueue = false;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.ConfigNavCursorVisibleAlways = true;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    }
+
+    ~InputReplay()
+    {
+        ImGui::DestroyContext(context_);
+        ImGui::SetCurrentContext(previous_);
+    }
+
+    bool begin(AlmanacInput& input)
+    {
+        const bool focused = input.apply(ImGui::GetIO());
+        ImGui::NewFrame();
+        return focused;
+    }
+
+private:
+    ImGuiContext* previous_;
+    ImGuiContext* context_;
+};
+
+void check_focused_input()
+{
+    constexpr std::uint64_t window = 0x1234;
+    using Key = AlmanacKey;
+    InputReplay replay;
+    AlmanacInput input{window};
+    require(!input.set_focus(window + 1, true) && !input.set_open(window, true)
+            && !input.key(window, Key::enter, true), "input was captured before the menu was ready");
+    input.set_renderer_ready(true);
+    const std::array held{Key::enter, Key::tab};
+    require(input.set_focus(window, true, held) && input.set_open(window, true) && input.visible(),
+            "focused menu could not open");
+    require(!input.key(window + 1, Key::down, true) && !input.key(window, Key::tab, true)
+            && !input.key(window, Key::tab, false) && !input.key(window, Key::enter, false),
+            "a held or foreign key was redirected while opening");
+    require(!input.key(window, static_cast<Key>(255), true) && input.key(window, Key::down, true)
+            && input.key(window, Key::down, true), "active input did not preserve key ownership");
+    require(input.key(window, Key::one, true) && !input.text(window + 1, Key::one, U'8')
+            && !input.text(window, Key::two, U'8') && input.text(window, Key::one, U'1'),
+            "typed text was accepted without a menu-owned key");
+    require(input.key(window, Key::shift, true), "keyboard modifier was not captured");
+    require(replay.begin(input), "opening the menu did not request ImGui focus");
+    const auto& io = ImGui::GetIO();
+    require(ImGui::IsKeyDown(ImGuiKey_DownArrow) && !ImGui::IsKeyDown(ImGuiKey_Enter)
+            && io.KeyShift && io.InputQueueCharacters.Size == 1 && io.InputQueueCharacters[0] == '1',
+            "keyboard input was not delivered to the ImGui frame");
+    ImGui::EndFrame();
+
+    require(input.set_open(window, false) && input.key(window, Key::down, false)
+            && input.key(window, Key::shift, false) && input.key(window, Key::one, false)
+            && !input.key(window, Key::down, true),
+            "closing passed captured key releases to the game or swallowed a new gameplay press");
+    replay.begin(input);
+    require(!ImGui::IsKeyDown(ImGuiKey_DownArrow) && !io.KeyShift && io.AppFocusLost,
+            "closed menu retained keyboard focus or held input");
+    ImGui::EndFrame();
+
+    require(input.set_open(window, true) && !input.key(window, Key::down, false)
+            && input.key(window, Key::right, true) && input.set_focus(window, false)
+            && !input.visible(), "focus loss did not hide the open menu");
+    require(input.set_focus(window, true, {}) && input.visible(), "focus regain did not reconcile released keys");
+    require(replay.begin(input) && !ImGui::IsKeyDown(ImGuiKey_RightArrow) && !io.AppFocusLost,
+            "stale keys were replayed after focus returned");
+    ImGui::EndFrame();
+    require(input.key(window, Key::right, true), "a released key did not rearm after focus returned");
+    input.set_renderer_ready(false);
+    require(!input.visible() && input.key(window, Key::right, false) && !input.key(window, Key::right, true),
+            "renderer failure lost the paired release or captured another press");
+}
+
+void check_controller_and_overflow()
+{
+    constexpr std::uint64_t window = 0x5678;
+    using Key = AlmanacKey;
+    InputReplay replay;
+    AlmanacInput input{window};
+    input.set_renderer_ready(true);
+    require(input.set_focus(window, true) && input.set_open(window, true)
+            && !input.key(window, Key::pad_accept, true), "a disconnected controller was captured");
+    const std::array held{Key::pad_accept};
+    require(input.set_controller(window, true, held) && !input.key(window, Key::pad_accept, true)
+            && !input.key(window, Key::pad_accept, false) && input.key(window, Key::pad_accept, true)
+            && input.key(window, Key::pad_left, true), "controller connection did not seed held buttons");
+    replay.begin(input);
+    const auto& io = ImGui::GetIO();
+    require((io.BackendFlags & ImGuiBackendFlags_HasGamepad)
+            && ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown) && ImGui::IsKeyDown(ImGuiKey_GamepadDpadLeft),
+            "controller navigation was not delivered");
+    ImGui::EndFrame();
+    require(input.set_controller(window, false) && !input.key(window, Key::pad_accept, false),
+            "controller disconnect left a routed button");
+    replay.begin(input);
+    require(!(io.BackendFlags & ImGuiBackendFlags_HasGamepad) && !ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown)
+            && !ImGui::IsKeyDown(ImGuiKey_GamepadDpadLeft), "controller disconnect left stale ImGui state");
+    ImGui::EndFrame();
+
+    for (unsigned i = 0; i < 33; ++i) {
+        require(input.key(window, Key::up, true) && input.key(window, Key::up, false),
+                "queue overflow changed ownership");
+    }
+    require(input.key(window, Key::enter, true), "overflow passed an owned press to gameplay");
+    replay.begin(input);
+    require(!ImGui::IsKeyDown(ImGuiKey_Enter) && !ImGui::IsKeyDown(ImGuiKey_UpArrow),
+            "overflow delivered a partial key sequence");
+    ImGui::EndFrame();
+    require(input.key(window, Key::enter, false) && input.key(window, Key::left, true),
+            "post-overflow release was lost or new input did not resume");
+    replay.begin(input);
+    require(ImGui::IsKeyDown(ImGuiKey_LeftArrow), "fresh input was lost after the overflow reset");
+    ImGui::EndFrame();
+}
+
+void check_controller_activation()
+{
+    constexpr std::uint64_t window = 0x9abc;
+    using Key = AlmanacKey;
+    InputReplay replay;
+    AlmanacInput input{window};
+    input.set_renderer_ready(true);
+    require(input.set_focus(window, true) && input.set_controller(window, true) && input.set_open(window, true),
+            "controller activation fixture could not open");
+    const auto draw = [&] {
+        if (replay.begin(input)) {
+            ImGui::SetNextWindowFocus();
+        }
+        ImGui::Begin("Almanac activation fixture");
+        const bool activated = ImGui::Button("Confirm");
+        ImGui::SetItemDefaultFocus();
+        ImGui::End();
+        ImGui::EndFrame();
+        return activated;
+    };
+    require(!draw() && !draw(), "opening activated a control without input");
+    require(input.key(window, Key::pad_accept, true), "menu did not own controller confirm");
+    const bool pressed = draw();
+    require(input.key(window, Key::pad_accept, false), "menu did not own controller confirm release");
+    const bool released = draw();
+    require(pressed != released, "controller confirm did not activate the focused control exactly once");
+}
+
 }  // namespace
 
 int main()
 try {
     check_imgui_frame();
-    std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing and context isolation\n";
+    check_focused_input();
+    check_controller_and_overflow();
+    check_controller_activation();
+    std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

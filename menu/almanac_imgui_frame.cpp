@@ -1,6 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "almanac_imgui_frame.hpp"
+#include "almanac_input.hpp"
 
 #include "field_almanac_view.hpp"
 
@@ -41,8 +42,8 @@ struct AlmanacImGuiFrame::View {
 };
 
 AlmanacImGuiFrame::AlmanacImGuiFrame(void* profile_module, AlmanacTextureRequests textures,
-                                     AlmanacDrawDataSink sink, void* sink_context) noexcept
-    : profile_module_(profile_module), textures_(textures), sink_(sink), sink_context_(sink_context)
+                                     AlmanacDrawDataSink sink, void* sink_context, AlmanacInput* input) noexcept
+    : profile_module_(profile_module), textures_(textures), sink_(sink), sink_context_(sink_context), input_(input)
 {
 }
 
@@ -68,6 +69,7 @@ bool AlmanacImGuiFrame::initialize() noexcept
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigNavCursorVisibleAlways = true;
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     auto& platform = ImGui::GetPlatformIO();
     platform.Renderer_TextureMaxWidth = AlmanacD3D12FontUpload::max_dimension;
@@ -106,7 +108,11 @@ AlmanacRecordResult AlmanacImGuiFrame::render(const AlmanacD3D12Target& target) 
     view_->last_frame = now;
     io.DisplaySize = ImVec2(static_cast<float>(target.width), static_cast<float>(target.height));
 
+    const bool focus_menu = input_ && input_->apply(io);
     ImGui::NewFrame();
+    if (focus_menu) {
+        ImGui::SetNextWindowFocus();
+    }
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(std::min(io.DisplaySize.x * 0.94f, 900.0f),

@@ -1169,6 +1169,10 @@ void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_fram
     require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode)
             && d.valid && d.created_buffers == 2 && d.queue.references == 3, "owned renderer did not prepare");
     require(!menu.prepare(GetModuleHandleW(nullptr), bytecode), "duplicate preparation replaced the renderer");
+    require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
+            && !menu.input().set_open(events.window, true), "closed or unfocused menu submitted a frame");
+    require(menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
+            "the prepared menu could not open");
 
     require(menu.draw(events.present, 0) == Result::skipped && d.commands_seen == 0
             && d.frame_executes == 0 && d.atlas_executes == 0, "first frame drew or uploaded inside Present");
@@ -1193,8 +1197,14 @@ void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_fram
                 "second back buffer did not have independent geometry");
     }
 
+    if (!lose_frame_signal) {
+        require(menu.input().key(events.window, AlmanacKey::down, true), "visible renderer did not own the key");
+    }
     require(!d.retire(menu) && menu.begin_teardown(events.teardown) && !d.advance_fonts(menu)
             && menu.draw(events.present, 1) == Result::skipped, "teardown admitted a new frame");
+    require(!menu.input().visible() && !menu.input().set_open(events.window, true)
+            && (lose_frame_signal || menu.input().key(events.window, AlmanacKey::down, false)),
+            "teardown left input capture active or lost the paired release");
     require(!d.retire(menu) && d.font.last_signal == 2 && d.font.heap.references == 2
             && d.buffers[0].references == 3, "teardown released resources before atlas retirement");
     d.font.completed = 2;
@@ -1212,7 +1222,8 @@ void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
     ComposedEvents events{d};
     NativeAlmanac menu{events.window};
     using Result = AlmanacFrameResult;
-    require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode),
+    require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode)
+            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
             "recording failure fixture could not prepare");
     d.fail_frame_reset = true;
     require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0

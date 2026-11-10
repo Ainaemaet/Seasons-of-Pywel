@@ -220,7 +220,13 @@ checks the recording ABI. NativeAlmanac composes the frame, atlas and
 geometry behind one serialized owner. It retains the direct queue
 through atlas retirement and waits for frame completion before
 releasing geometry. The combined CPU replay drives the original
-Almanac view through this owner. Live input, the ordinary resize
+Almanac view through this owner. The input router delivers normalized
+keyboard and controller events only while the menu is open in the
+focused game window. It keeps repeats and releases with the owner of
+the press. On focus gain or controller connection it reconciles a
+complete held-key snapshot from the event source. Numeric text must
+carry its originating menu-owned key. The router is tested with real
+ImGui input processing. Native input capture, the ordinary resize
 interval, and pixel output still need verification.
 
 ## Optional ReShade Field Almanac preview

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "almanac_input.hpp"
 #include "d3d12_almanac_geometry.hpp"
 
 namespace pywel::menu {
@@ -13,6 +14,7 @@ public:
     NativeAlmanac(const NativeAlmanac&) = delete;
     NativeAlmanac& operator=(const NativeAlmanac&) = delete;
 
+    AlmanacInput& input() noexcept;
     bool accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept;
     bool prepare(void* profile_module, const AlmanacGeometryBytecode& bytecode) noexcept;
     // Run maintenance outside Present between completed CPU frame callbacks.
@@ -29,6 +31,7 @@ private:
 
     AlmanacD3D12Backend backend_;
     NativeAlmanacFrameResources frames_;
+    AlmanacInput input_;
     std::unique_ptr<Renderer> renderer_;
     bool retiring_ = false;
     bool drawing_ = false;

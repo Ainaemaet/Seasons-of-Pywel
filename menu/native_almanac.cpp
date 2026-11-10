@@ -24,9 +24,9 @@ d3d12::ComOwner<ID3D12CommandQueue> retain_queue(ID3D12CommandQueue& queue) noex
 }  // namespace
 
 struct NativeAlmanac::Renderer {
-    Renderer(ID3D12CommandQueue& direct_queue, void* module) noexcept
+    Renderer(ID3D12CommandQueue& direct_queue, void* module, AlmanacInput& input) noexcept
         : queue(retain_queue(direct_queue)), atlas(*queue),
-          geometry(lookup, this), frame(module, observe, draw_data, this)
+          geometry(lookup, this), frame(module, observe, draw_data, this, &input)
     {
     }
 
@@ -52,11 +52,16 @@ struct NativeAlmanac::Renderer {
 };
 
 NativeAlmanac::NativeAlmanac(std::uint64_t window) noexcept
-    : backend_(record, this), frames_(window, backend_)
+    : backend_(record, this), frames_(window, backend_), input_(window)
 {
 }
 
 NativeAlmanac::~NativeAlmanac() = default;
+
+AlmanacInput& NativeAlmanac::input() noexcept
+{
+    return input_;
+}
 
 bool NativeAlmanac::accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept
 {
@@ -72,13 +77,14 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
     if (!context) {
         return false;
     }
-    std::unique_ptr<Renderer> next{new (std::nothrow) Renderer(*context->queue, profile_module)};
+    std::unique_ptr<Renderer> next{new (std::nothrow) Renderer(*context->queue, profile_module, input_)};
     if (!next || !next->geometry.prepare(*context->device, context->dxgi_format, context->buffer_count, bytecode)
         || !next->frame.initialize()) {
         return false;
     }
     renderer_ = std::move(next);
     drawing_ = true;
+    input_.set_renderer_ready(true);
     return true;
 }
 
@@ -88,16 +94,18 @@ bool NativeAlmanac::maintain() noexcept
         return false;
     }
     drawing_ = renderer_->atlas.maintain();
+    input_.set_renderer_ready(drawing_);
     return drawing_;
 }
 
 AlmanacFrameResult NativeAlmanac::draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept
 {
-    if (!drawing_) {
+    if (!drawing_ || !input_.visible()) {
         return AlmanacFrameResult::skipped;
     }
     const auto result = frames_.draw(present, buffer_index);
     drawing_ = frames_.ready();
+    input_.set_renderer_ready(drawing_);
     return result;
 }
 
@@ -113,6 +121,7 @@ bool NativeAlmanac::begin_teardown(const NativeAlmanacTeardown& teardown) noexce
         return false;
     }
     drawing_ = false;
+    input_.set_renderer_ready(false);
     retiring_ = true;
     return true;
 }
