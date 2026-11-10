@@ -170,11 +170,17 @@ height. This checks authored render coverage for one placement.
 The optional HKX check follows all 15 convex children of the matching base
 asset and verifies the stored point sets against their linked planes. One
 child's side planes enclose the witness square through the entire stored Y
-range under the identity projection. Its projected top is about 0.025
-world units below the authored render plane. These are serialized shape
-planes and a conditional projection. The live adapter still has to identify
-the active body and measure the instance and body transforms and the fluid
-height before it can admit a registered footprint.
+range. The pinned executable's shape-instance descriptor at 0x6ce6250
+names quaternion, translation, leaf flags, scale and relative child shape
+at offsets 0, 0x10, 0x1c, 0x20 and 0x30. The compound walk uses a 0x40-byte
+stride and skips a child when bit 0 in the leaf flags is set. All 15
+serialized children pass that predicate and have identity transforms.
+
+Using the authored scene pose, the witness child's projected top is about
+0.025 world units below the render plane. The native body descriptor names
+its own hkPreciseTransform at offset 0 and its shape at 0x78. An owned copy
+of that pose and shape, and a qualified fluid height, are still required
+before the adapter can admit the registered footprint.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.

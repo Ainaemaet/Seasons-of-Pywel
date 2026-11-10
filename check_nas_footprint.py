@@ -178,8 +178,8 @@ def audit_nas_collision(hkx, render):
     by_offset = {data + offset: (kind, count) for kind, offset, count in items if kind}
     next_offset = dict(zip(sorted(by_offset), sorted(by_offset)[1:] + [12848]))
 
-    def relative_item(field, kind, count, stride):
-        target = field + unpack_from("<i", hkx, field)[0]
+    def relative_item(field, kind, count, stride, link_format):
+        target = field + unpack_from(link_format, hkx, field)[0]
         require(by_offset.get(target) == (kind, count) and target + count * stride <= next_offset[target],
                 "shape link disagrees with the item table")
         return target
@@ -189,7 +189,7 @@ def audit_nas_collision(hkx, render):
     compound = data + offset
     children = unpack_from("<I", hkx, compound + 0x40)[0]
     require(children == 15, "unexpected shape instance count")
-    instances = relative_item(compound + 0x38, 0x20000006, children, 64)
+    instances = relative_item(compound + 0x38, 0x20000006, children, 64, "<q")
 
     def plane_value(plane, point):
         a, b, c, d = plane
@@ -199,7 +199,7 @@ def audit_nas_collision(hkx, render):
     def array(shape, field, kind, format, stride):
         count = unpack_from("<I", hkx, shape + field + 4)[0]
         require(count > 0, "empty convex shape array")
-        start = relative_item(shape + field, kind, count, stride)
+        start = relative_item(shape + field, kind, count, stride, "<i")
         return [unpack_from(format, hkx, start + i * stride) for i in range(count)]
 
     ox, oy, oz = render["origin_xyz"]
@@ -208,11 +208,16 @@ def audit_nas_collision(hkx, render):
     covered = []
     for child in range(children):
         instance = instances + child * 64
-        shape = relative_item(instance + 0x30, 0x10000009, 1, 0x48)
+        shape = relative_item(instance + 0x30, 0x10000009, 1, 0x48, "<q")
         require(shape == data + items[6 + child][1], "unexpected child shape order")
-        require(unpack_from("<7f", hkx, instance) == (0, 0, 0, 1, 0, 0, 0)
-                and unpack_from("<3f", hkx, instance + 0x20) == (1, 1, 1),
-                "instance prefix differs from the identity candidate")
+        # Named fields in the pinned runtime type descriptor at RVA 0x6ce6250.
+        rotation = unpack_from("<4f", hkx, instance)
+        translation = unpack_from("<3f", hkx, instance + 0x10)
+        leaf_flags = unpack_from("<I", hkx, instance + 0x1c)[0]
+        scale = unpack_from("<3f", hkx, instance + 0x20)
+        require(rotation == (0, 0, 0, 1) and translation == (0, 0, 0) and scale == (1, 1, 1),
+                "nonidentity serialized child transform")
+        require(leaf_flags & 1 == 0, "child would be skipped by the native compound walk")
         points = array(shape, 0x38, 0x2000000b, "<3f", 12)
         planes = array(shape, 0x40, 0x2000000c, "<4f", 16)
         require(all(isfinite(v) for row in points + planes for v in row), "nonfinite hull data")
@@ -224,9 +229,9 @@ def audit_nas_collision(hkx, render):
         require((0, 1, 0, -high) in planes and (0, -1, 0, low) in planes,
                 "vertical planes disagree with stored point extrema")
 
-        # Use the retained identity-like instance floats as an explicit
-        # projection hypothesis. Check all corners through the full Y span.
-        # A linear half-space reaches its maximum at one of those corners.
+        # The serialized child transform is identity. Use the authored
+        # scene origin for this projection. The live body pose may differ.
+        # A linear half-space reaches its maximum at one of the box corners.
         corners = list(product((x - ox - half_width, x - ox + half_width), (low, high),
                                (z - oz - half_width, z - oz + half_width)))
         side_planes = [plane for plane in planes if plane[0] or plane[2]]
@@ -241,10 +246,11 @@ def audit_nas_collision(hkx, render):
         "shape_instances": children,
         "covering_child": child,
         "stored_local_y": (low, high),
-        "identity_projection_world_y": (oy + low, oy + high),
+        "serialized_child_transform": "identity",
+        "authored_pose_projection_world_y": (oy + low, oy + high),
         "witness_side_plane_clearance_world_units": clearance,
         "render_plane_minus_projected_shape_top": render["surface_plane_y"] - (oy + high),
-        "scope": "Source planes only. The instance transform, body transform and loaded shape are unverified.",
+        "scope": "Serialized shape and authored scene pose. The live body pose, loaded shape and fluid height are unverified.",
     }
 
 
