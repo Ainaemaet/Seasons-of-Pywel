@@ -167,11 +167,13 @@ walkable-ice placement. Mark qualification takes separate authored and
 registered convex cells for the same placement and level. Each cell must be
 known to contain water throughout, with no dry islands. The full disc must
 clear every edge in both cells. Ambiguous bindings, field changes and level
-changes leave the ordinary ice target. The surface, fluid, collision,
-swimming queries, navigation and effects must agree on the opening geometry
-before preparation can pass. The paired shoreline replay uses synthetic cells.
-Native footprint collection, preview drawing and geometry publication are
-separate adapter work.
+changes leave the ordinary ice target. Surface and collision preparation must
+report the same request-bound contour. Its 64 chords inscribe the marked disc
+with less than 0.01 world units of inset across the allowed radii. The other
+water parts must report the same request. The offline contour replay uses the
+audited native-height Nas River square and a synthetic registration. Native
+footprint collection, preview drawing and geometry publication are separate
+adapter work.
 
 The offline Nas River footprint check reads the base 2.04.08 sector and
 named PAM/PAMI. It separates the flat Water surface from the WaterVolume

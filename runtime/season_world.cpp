@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <tuple>
 #include <utility>
 
@@ -905,9 +906,39 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     return open() && ingress_.allow_planning(thread, frame.sequence) ? std::move(planned) : std::nullopt;
 }
 
+std::optional<ThawOpeningBoundary> ThawOpeningBoundary::prepare(
+    const MarkedThawOpening& mark, const WaterChangeRequest& request)
+{
+    if (!valid_water_request(request) || request.body != mark.body() || request.field != mark.field()
+        || request.target.level_offset != mark.level_offset() || request.target.opening != mark.circle()) {
+        return std::nullopt;
+    }
+
+    ThawOpeningBoundary boundary{mark, request};
+    const double radius = mark.circle().radius;
+    const double step = 2.0 * std::numbers::pi / static_cast<double>(boundary.offsets_.size());
+    for (std::size_t i = 0; i < boundary.offsets_.size(); ++i) {
+        const double angle = static_cast<double>(i) * step;
+        boundary.offsets_[i] = {radius * std::cos(angle), radius * std::sin(angle)};
+    }
+    return boundary;
+}
+
+bool ThawOpeningBoundary::matches(const WaterChangeRequest& request) const noexcept
+{
+    return request.body == mark_.body() && request.field == mark_.field()
+        && request.revision == revision_ && request.target.ice == ice_
+        && request.target.level_offset == mark_.level_offset() && request.target.opening == mark_.circle();
+}
+
 bool all_water_parts_prepared(const WaterChangeRequest& request,
                               const PreparedWaterParts& parts) noexcept
 {
+    const auto& boundary = parts.surface_boundary;
+    if (boundary != parts.collision_boundary
+        || (request.target.opening ? !boundary || !boundary->matches(request) : bool(boundary))) {
+        return false;
+    }
     return valid_water_request(request)
         && parts.surface == request && parts.fluid == request && parts.collision == request
         && parts.queries == request && parts.navigation == request && parts.effects == request;

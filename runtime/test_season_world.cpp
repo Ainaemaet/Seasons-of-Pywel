@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -1272,6 +1273,83 @@ AuthoredWaterIdentity verify_pami_delivery(const AuthoredWaterIdentity& nas, Wat
 PreparedWaterParts prepared_parts(const WaterChangeRequest& request)
 {
     return {request, request, request, request, request, request};
+}
+
+void verify_thaw_boundary(const NativeFieldIdentity& field, const AuthoredWaterIdentity& nas)
+{
+    // The pinned authored Nas footprint audit proves this native-height square.
+    // The registered cell and both geometry consumers here are fixtures.
+    const WaterFootprintPoint cell[]{
+        {-10150, -4446}, {-10132, -4446}, {-10132, -4428}, {-10150, -4428}};
+    const WaterFootprint authored{nas, 0.0, cell};
+    const RegisteredWaterFootprint registered{authored, field};
+    for (const auto radius : {0.5, 2.0, 8.0}) {
+        const ThawOpening circle{-10141, -4437, radius};
+        const auto mark = MarkedThawOpening::qualify(authored, registered, circle);
+        require(mark.has_value(), "could not qualify the native-height test mark");
+        const WaterChangeRequest request{field, nas, 8, {IceCover::thick, 0.0, circle}};
+        const auto boundary = ThawOpeningBoundary::prepare(*mark, request);
+        require(boundary && boundary->matches(request) && boundary->circle() == circle,
+                "prepared geometry lost the qualified mark or request");
+        const auto shared = std::make_shared<const ThawOpeningBoundary>(*boundary);
+        const auto offsets = shared->offsets();
+        require(offsets.size() == 64, "opening boundary has the wrong number of edges");
+
+        // The render position stream closes implicitly. The collision edge
+        // stream lists both endpoints with the opposite winding.
+        std::vector<std::array<float, 3>> render;
+        std::vector<std::array<float, 4>> collision;
+        for (const auto& point : offsets) {
+            render.push_back({static_cast<float>(circle.world_x + point.x), 0.0f,
+                              static_cast<float>(circle.world_z + point.z)});
+        }
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            const auto& a = offsets[i];
+            const auto& b = offsets[(i + 1) % offsets.size()];
+            require(std::abs(std::hypot(a.x, a.z) - radius) < 1e-12
+                        && a.x * b.z - a.z * b.x > 0
+                        && radius - std::hypot((a.x + b.x) / 2, (a.z + b.z) / 2) < 0.01,
+                    "opening edges are malformed or too far inside the qualified disc");
+            collision.push_back({static_cast<float>(circle.world_x + b.x), static_cast<float>(circle.world_z + b.z),
+                                 static_cast<float>(circle.world_x + a.x), static_cast<float>(circle.world_z + a.z)});
+        }
+        for (std::size_t i = 0; i < render.size(); ++i) {
+            const auto& a = render[i];
+            const auto& b = render[(i + 1) % render.size()];
+            require((a[0] != b[0] || a[2] != b[2]) && collision[i] == std::array{b[0], b[2], a[0], a[2]},
+                    "render and collision edges disagreed after placement");
+        }
+
+        auto parts = prepared_parts(request);
+        require(!all_water_parts_prepared(request, parts), "circle alone qualified a thaw opening");
+        parts.surface_boundary = shared;
+        require(!all_water_parts_prepared(request, parts), "opening qualified without collision geometry");
+        parts.collision_boundary = std::make_shared<const ThawOpeningBoundary>(*boundary);
+        require(!all_water_parts_prepared(request, parts), "separate geometry reports qualified an opening");
+        parts.collision_boundary = shared;
+        require(all_water_parts_prepared(request, parts), "shared opening geometry was refused");
+
+        auto changed = request;
+        ++changed.revision;
+        parts = prepared_parts(changed);
+        parts.surface_boundary = parts.collision_boundary = shared;
+        require(!all_water_parts_prepared(changed, parts), "stale opening geometry qualified a new request");
+        changed = request;
+        ++changed.field.generation;
+        require(!ThawOpeningBoundary::prepare(*mark, changed), "mark crossed a field lifetime");
+        changed = request;
+        ++changed.body.scene_uuid[0];
+        require(!ThawOpeningBoundary::prepare(*mark, changed), "mark crossed a placement");
+        changed = request;
+        changed.target.level_offset = 1.0;
+        require(!ThawOpeningBoundary::prepare(*mark, changed), "mark crossed a change in height");
+        changed = request;
+        ++changed.target.opening->world_x;
+        require(!ThawOpeningBoundary::prepare(*mark, changed), "mark moved without requalification");
+        changed = request;
+        changed.target.ice = IceCover::thin;
+        require(!ThawOpeningBoundary::prepare(*mark, changed), "opening qualified in non-walkable ice");
+    }
 }
 
 void verify_water_level_reach(const NativeFieldCapture& field, const AuthoredWaterIdentity& nas)
@@ -2630,8 +2708,13 @@ void verify(std::span<const std::uint32_t> climate)
             && marked_plan->curtains == solid_plan->curtains,
             "marked opening spilled into another placement, sea water or its curtain");
 
+    verify_thaw_boundary(identity, nas);
     const WaterChangeRequest marked_request{identity, nas, 8, *marked_plan->water[0]};
-    PreparedWaterParts marked_parts{marked_request, marked_request, marked_request, marked_request, marked_request, marked_request};
+    const auto boundary = ThawOpeningBoundary::prepare(*marked.thaw_opening, marked_request);
+    require(boundary.has_value(), "qualified raised opening could not prepare geometry");
+    auto marked_parts = prepared_parts(marked_request);
+    marked_parts.surface_boundary = std::make_shared<const ThawOpeningBoundary>(*boundary);
+    marked_parts.collision_boundary = marked_parts.surface_boundary;
     require(all_water_parts_prepared(marked_request, marked_parts), "matching opening companions were refused");
     marked_parts.collision->target.opening.reset();
     require(!all_water_parts_prepared(marked_request, marked_parts), "solid collision was accepted for an open patch");

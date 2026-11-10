@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -435,6 +436,33 @@ struct WaterChangeRequest {
     bool operator==(const WaterChangeRequest&) const = default;
 };
 
+struct ThawBoundaryOffset {
+    double x;
+    double z;
+};
+
+class ThawOpeningBoundary {
+public:
+    static std::optional<ThawOpeningBoundary> prepare(
+        const MarkedThawOpening& mark, const WaterChangeRequest& request);
+
+    bool matches(const WaterChangeRequest& request) const noexcept;
+    ThawOpening circle() const noexcept { return mark_.circle(); }
+    // Counterclockwise in XZ, with the last point joined to the first.
+    // Offsets preserve the shape until the producer applies the world origin.
+    std::span<const ThawBoundaryOffset> offsets() const noexcept { return offsets_; }
+
+private:
+    ThawOpeningBoundary(const MarkedThawOpening& mark, const WaterChangeRequest& request)
+        : mark_(mark), revision_(request.revision), ice_(request.target.ice) {}
+
+    MarkedThawOpening mark_;
+    std::uint64_t revision_;
+    IceCover ice_;
+    // At radius 8, 64 chords keep the inset below 0.01 world units.
+    std::array<ThawBoundaryOffset, 64> offsets_{};
+};
+
 struct PreparedWaterParts {
     std::optional<WaterChangeRequest> surface;
     std::optional<WaterChangeRequest> fluid;
@@ -442,6 +470,9 @@ struct PreparedWaterParts {
     std::optional<WaterChangeRequest> queries;
     std::optional<WaterChangeRequest> navigation;
     std::optional<WaterChangeRequest> effects;
+    // For an opening, both producers must report the same prepared contour.
+    std::shared_ptr<const ThawOpeningBoundary> surface_boundary{};
+    std::shared_ptr<const ThawOpeningBoundary> collision_boundary{};
 };
 
 // Preparation proof for one body. Network coverage and native commit must
