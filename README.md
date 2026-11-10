@@ -167,6 +167,16 @@ by the game adapter. The shared view is in `menu/field_almanac_view.hpp`.
 The native frame and input adapter still needs implementation and gameplay
 validation. The ReShade add-on is an optional visual preview.
 
+For the pinned game build, the direct DXGI route creates an HWND swap
+chain at RVA 0x40f62fc. The game stores an IDXGISwapChain4 at wrapper
++0xa8, calls Present on it at 0x40f6b0b and releases it after buffer
+teardown. The creation call receives the HWND from wrapper +0x08 and
+the presentation argument from the queue owner at wrapper +0x38.
+The adapter must check the exact active chain, direct D3D12 queue and
+their lifetimes. The observed ResizeBuffers call is part of teardown.
+Ordinary resizing, alternate presentation wrappers and keyboard or
+controller ownership still need evidence.
+
 ## Optional ReShade Field Almanac preview
 
 The independent in-game preview builds as a separate x64 ReShade add-on.
