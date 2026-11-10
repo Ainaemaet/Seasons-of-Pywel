@@ -1,0 +1,92 @@
+#include "native_frame.hpp"
+
+namespace pywel::menu {
+namespace {
+
+constexpr std::uint32_t create_for_window = 0x40f62fc;
+constexpr std::uint32_t chain4_query_return = 0x40f6378;
+constexpr std::uint32_t present_call = 0x40f6b0b;
+constexpr std::uint32_t teardown_entry = 0x40f6780;
+constexpr std::uint32_t direct_queue_type = 0;
+constexpr std::uint32_t dxgi_present_test = 0x1;
+
+constexpr std::size_t wrapper_window = 0x08;
+constexpr std::size_t wrapper_queue_owner = 0x38;
+constexpr std::size_t wrapper_graphics_owner = 0x40;
+constexpr std::size_t wrapper_chain = 0xa8;
+constexpr std::size_t owner_queue = 0x3e8;
+constexpr std::size_t owner_factory = 0x950;
+
+using native_bytes::present;
+using native_bytes::value_at;
+
+bool matches_queue(const NativeAlmanacFrameCopy& frame, std::uint64_t queue) noexcept
+{
+    return present(frame.queue_owner, owner_queue + sizeof(queue))
+        && value_at<std::uint64_t>(frame.chain.wrapper.bytes, wrapper_queue_owner) == frame.queue_owner.address
+        && value_at<std::uint64_t>(frame.queue_owner.bytes, owner_queue) == queue;
+}
+
+}  // namespace
+
+NativeAlmanacFrameOwner::NativeAlmanacFrameOwner(std::uint64_t game_window) noexcept
+    : game_window_(game_window)
+{
+}
+
+bool NativeAlmanacFrameOwner::accept_creation(const NativeAlmanacFrameCreation& creation) noexcept
+{
+    const auto& frame = creation.frame;
+    const auto& wrapper = frame.chain.wrapper;
+    if (active_ || frame.chain.generation <= last_generation_
+        || creation.create_call_rva != create_for_window || creation.create_result < 0
+        || creation.query_return_rva != chain4_query_return || creation.query_result < 0
+        || game_window_ == 0 || creation.window_argument != game_window_
+        || creation.factory_receiver == 0 || creation.returned_chain1 == 0 || creation.returned_chain4 == 0
+        || creation.query_receiver != creation.returned_chain1
+        || creation.queue_argument == 0 || creation.queue_type != direct_queue_type
+        || creation.queue_device_identity == 0 || creation.queue_device_identity != creation.chain_device_identity
+        || !present(wrapper, wrapper_chain + sizeof(creation.returned_chain4))
+        || !present(creation.graphics_owner, owner_factory + sizeof(creation.factory_receiver))) {
+        return false;
+    }
+
+    if (value_at<std::uint64_t>(wrapper.bytes, wrapper_window) != game_window_
+        || value_at<std::uint64_t>(wrapper.bytes, wrapper_graphics_owner) != creation.graphics_owner.address
+        || value_at<std::uint64_t>(creation.graphics_owner.bytes, owner_factory) != creation.factory_receiver
+        || value_at<std::uint64_t>(wrapper.bytes, wrapper_chain) != creation.returned_chain4
+        || !matches_queue(frame, creation.queue_argument)) {
+        return false;
+    }
+
+    active_ = Binding{wrapper.address, creation.returned_chain4, frame.queue_owner.address, creation.queue_argument};
+    last_generation_ = frame.chain.generation;
+    return true;
+}
+
+bool NativeAlmanacFrameOwner::matches_chain(const NativeAlmanacSwapChainCopy& copy) const noexcept
+{
+    return active_ && copy.generation == last_generation_
+        && present(copy.wrapper, wrapper_chain + sizeof(active_->chain))
+        && copy.wrapper.address == active_->wrapper
+        && value_at<std::uint64_t>(copy.wrapper.bytes, wrapper_window) == game_window_
+        && value_at<std::uint64_t>(copy.wrapper.bytes, wrapper_chain) == active_->chain;
+}
+
+bool NativeAlmanacFrameOwner::matches_present(const NativeAlmanacPresent& call) const noexcept
+{
+    return call.call_rva == present_call && (call.flags & dxgi_present_test) == 0
+        && matches_chain(call.frame.chain) && call.receiver == active_->chain
+        && call.frame.queue_owner.address == active_->queue_owner && matches_queue(call.frame, active_->queue);
+}
+
+bool NativeAlmanacFrameOwner::accept_teardown(const NativeAlmanacTeardown& teardown) noexcept
+{
+    if (teardown.entry_rva != teardown_entry || !matches_chain(teardown.chain)) {
+        return false;
+    }
+    active_.reset();
+    return true;
+}
+
+}  // namespace pywel::menu

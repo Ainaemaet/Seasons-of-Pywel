@@ -172,10 +172,12 @@ chain at RVA 0x40f62fc. The game stores an IDXGISwapChain4 at wrapper
 +0xa8, calls Present on it at 0x40f6b0b and releases it after buffer
 teardown. The creation call receives the HWND from wrapper +0x08 and
 the presentation argument from the queue owner at wrapper +0x38.
-The adapter must check the exact active chain, direct D3D12 queue and
-their lifetimes. The observed ResizeBuffers call is part of teardown.
-Ordinary resizing, alternate presentation wrappers and keyboard or
-controller ownership still need evidence.
+The offline frame matcher binds that window to the captured direct queue
+and chain from the same D3D12 device. It checks the Present receiver and
+retires the binding at teardown, even if the queue has since changed.
+The observed ResizeBuffers call is part of teardown. Ordinary resizing,
+alternate presentation wrappers and keyboard or controller ownership
+still need evidence before wiring the live adapter.
 
 ## Optional ReShade Field Almanac preview
 
