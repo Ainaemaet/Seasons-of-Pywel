@@ -9,6 +9,12 @@ namespace pywel {
 namespace {
 
 constexpr std::string_view profile_header = "[pywel-calendar-v1]";
+constexpr std::array<std::string_view, 4> names{"spring", "summer", "autumn", "winter"};
+constexpr std::array<std::string_view, 7> keys{
+    "season", "year_start", "transition_days", "spring_days", "summer_days",
+    "autumn_days", "winter_days"
+};
+enum Field : std::size_t { selection, year_start, transition_days, first_duration };
 
 std::string_view trim(std::string_view text)
 {
@@ -22,7 +28,6 @@ std::string_view trim(std::string_view text)
 
 std::optional<Season> parse_season(std::string_view text)
 {
-    constexpr std::array<std::string_view, 4> names{"spring", "summer", "autumn", "winter"};
     const auto found = std::ranges::find(names, text);
     if (found == names.end()) {
         return std::nullopt;
@@ -52,11 +57,6 @@ CalendarProfileResult read_calendar_profile(std::istream& input)
         return {{}, "calendar profile contains a NUL byte", 0};
     }
 
-    constexpr std::array<std::string_view, 7> keys{
-        "season", "year_start", "transition_days", "spring_days", "summer_days",
-        "autumn_days", "winter_days"
-    };
-    enum Field : std::size_t { selection, year_start, transition_days, first_duration };
     std::array<bool, keys.size()> seen{};
     CalendarSettings settings;
     bool header_seen = false;
@@ -135,6 +135,32 @@ CalendarProfileResult read_calendar_profile(std::istream& input)
         return {{}, "day mode needs at least one enabled season", 0};
     }
     return {settings, {}, 0};
+}
+
+std::optional<std::string> serialize_calendar_profile(const CalendarSettings& settings)
+{
+    const auto first = static_cast<std::size_t>(settings.first_season);
+    if (first >= names.size()
+            || std::ranges::any_of(settings.season_days, [](unsigned days) { return days > max_calendar_season_days; })
+            || !read_calendar(settings, 1)) {
+        return std::nullopt;
+    }
+
+    std::string text(profile_header);
+    text += '\n';
+    const auto append = [&](std::string_view key, std::string_view value) {
+        text += key;
+        text += '=';
+        text += value;
+        text += '\n';
+    };
+    append(keys[selection], settings.fixed_season ? names[static_cast<std::size_t>(*settings.fixed_season)] : "calendar");
+    append(keys[year_start], names[first]);
+    append(keys[transition_days], std::to_string(settings.changeover_days));
+    for (std::size_t index = 0; index < settings.season_days.size(); ++index) {
+        append(keys[first_duration + index], std::to_string(settings.season_days[index]));
+    }
+    return text;
 }
 
 }  // namespace pywel

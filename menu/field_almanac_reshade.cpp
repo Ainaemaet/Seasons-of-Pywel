@@ -1,0 +1,182 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <imgui.h>
+#include <reshade.hpp>
+
+#include "calendar_profile.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+
+namespace {
+
+constexpr char overlay_title[] = "Field Almanac##PywelClimate";
+constexpr std::array season_names{"Spring", "Summer", "Autumn", "Winter"};
+constexpr std::array mode_names{"Follow the calendar", "Spring", "Summer", "Autumn", "Winter"};
+constexpr std::array day_labels{"Spring days", "Summer days", "Autumn days", "Winter days"};
+constexpr auto brass = IM_COL32(213, 180, 131, 255);
+constexpr auto ink = IM_COL32(33, 39, 36, 255);
+
+struct PlateColors {
+    ImU32 sky, peak, floor, light;
+};
+constexpr std::array plates{
+    PlateColors{IM_COL32(80, 99, 88, 255), IM_COL32(64, 84, 72, 255), IM_COL32(47, 69, 59, 255), IM_COL32(199, 210, 171, 255)},
+    PlateColors{IM_COL32(81, 77, 55, 255), IM_COL32(76, 84, 56, 255), IM_COL32(56, 65, 44, 255), IM_COL32(240, 201, 142, 255)},
+    PlateColors{IM_COL32(98, 71, 64, 255), IM_COL32(95, 71, 58, 255), IM_COL32(58, 53, 42, 255), IM_COL32(237, 184, 143, 255)},
+    PlateColors{IM_COL32(53, 72, 83, 255), IM_COL32(60, 82, 96, 255), IM_COL32(38, 55, 59, 255), IM_COL32(212, 229, 235, 255)},
+};
+
+using OverlayCallback = void(*)(reshade::api::effect_runtime*);
+using RegisterAddon = bool(*)(void*, std::uint32_t);
+using UnregisterAddon = void(*)(void*);
+using QueryImgui = const imgui_function_table*(*)(std::uint32_t);
+using OverlayFunction = void(*)(const char*, OverlayCallback);
+
+constinit pywel::CalendarSettings draft{};
+constinit const char* notice = "Preview. Copy your profile to use it outside this panel.";
+constinit HMODULE active_addon = nullptr;
+constinit HMODULE active_host = nullptr;
+constinit UnregisterAddon unregister_addon = nullptr;
+constinit OverlayFunction unregister_overlay = nullptr;
+
+template<class Function>
+Function find_export(HMODULE module, const char* name) noexcept
+{
+    return std::bit_cast<Function>(GetProcAddress(module, name));
+}
+
+class AlmanacStyle {
+public:
+    AlmanacStyle()
+    {
+        ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(64, 54, 40, 255));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ink);
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(83, 64, 42, 255));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(116, 87, 55, 255));
+    }
+    ~AlmanacStyle() { ImGui::PopStyleColor(4); }
+};
+
+void draw_plate(const PlateColors& colors)
+{
+    const float width = std::min(ImGui::GetContentRegionAvail().x, 560.0f);
+    if (width < 80.0f) {
+        return;
+    }
+    const float height = width * 0.40f;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const auto point = [&](float x, float y) { return ImVec2(origin.x + x * width, origin.y + y * height); };
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(point(0, 0), point(1, 1), colors.sky);
+    draw->AddCircleFilled(point(0.72f, 0.29f), height * 0.16f, colors.light);
+    draw->AddTriangleFilled(point(0.02f, 0.79f), point(0.36f, 0.22f), point(0.66f, 0.79f), colors.peak);
+    draw->AddTriangleFilled(point(0.45f, 0.79f), point(0.76f, 0.42f), point(0.98f, 0.79f), colors.peak);
+    draw->AddLine(point(0.02f, 0.79f), point(0.36f, 0.22f), colors.light);
+    draw->AddLine(point(0.36f, 0.22f), point(0.65f, 0.77f), colors.light);
+    draw->AddLine(point(0.45f, 0.79f), point(0.76f, 0.42f), colors.light);
+    draw->AddLine(point(0.76f, 0.42f), point(0.98f, 0.79f), colors.light);
+    draw->AddRectFilled(point(0, 0.77f), point(1, 1), colors.floor);
+    draw->AddBezierCubic(point(0.71f, 0.77f), point(0.22f, 0.84f), point(0.71f, 0.88f),
+                         point(0.61f, 0.98f), colors.light, 1.2f);
+    draw->AddRect(point(0.012f, 0.03f), point(0.988f, 0.97f), brass);
+    ImGui::Dummy(ImVec2(width, height));
+}
+
+void days_input(const char* label, unsigned& days)
+{
+    int value = static_cast<int>(days);
+    if (ImGui::InputInt(label, &value, 1, 10)) {
+        days = static_cast<unsigned>(std::clamp(value, 0, static_cast<int>(pywel::max_calendar_season_days)));
+        notice = "Draft edited.";
+    }
+}
+
+void draw_almanac(reshade::api::effect_runtime*)
+{
+    const AlmanacStyle style;
+    const auto reading = pywel::read_calendar(draft, 1);
+    const auto scene = static_cast<std::size_t>(reading ? reading->season : draft.first_season);
+    draw_plate(plates[scene]);
+    ImGui::TextColored(ImVec4(0.84f, 0.71f, 0.51f, 1.0f), "PYWEL CLIMATE");
+    ImGui::TextUnformatted("Field Almanac");
+    ImGui::Separator();
+
+    int mode = draft.fixed_season ? static_cast<int>(*draft.fixed_season) + 1 : 0;
+    if (ImGui::Combo("Season mode", &mode, mode_names.data(), static_cast<int>(mode_names.size()))) {
+        draft.fixed_season = mode ? std::optional{static_cast<pywel::Season>(mode - 1)} : std::nullopt;
+        notice = "Draft edited.";
+    }
+    int first = static_cast<int>(draft.first_season);
+    if (ImGui::Combo("First season", &first, season_names.data(), static_cast<int>(season_names.size()))) {
+        draft.first_season = static_cast<pywel::Season>(first);
+        notice = "Draft edited.";
+    }
+    days_input("Days to change over", draft.changeover_days);
+    for (std::size_t index = 0; index < draft.season_days.size(); ++index) {
+        days_input(day_labels[index], draft.season_days[index]);
+    }
+    ImGui::TextWrapped("Set a season to 0 days to skip it. Changes stay in this draft.");
+    if (ImGui::Button("Copy profile")) {
+        try {
+            if (const auto text = pywel::serialize_calendar_profile(draft)) {
+                ImGui::SetClipboardText(text->c_str());
+                notice = "Profile copied.";
+            } else {
+                notice = "Enable at least one season to use the calendar.";
+            }
+        } catch (...) {
+            notice = "Could not copy profile.";
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset draft")) {
+        draft = {};
+        notice = "Draft reset.";
+    }
+    ImGui::TextWrapped("%s", notice);
+}
+
+}  // namespace
+
+extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE host)
+{
+    if (!addon || !host || active_addon) {
+        return false;
+    }
+    const auto register_addon = find_export<RegisterAddon>(host, "ReShadeRegisterAddon");
+    const auto remove_addon = find_export<UnregisterAddon>(host, "ReShadeUnregisterAddon");
+    const auto register_overlay = find_export<OverlayFunction>(host, "ReShadeRegisterOverlay");
+    const auto remove_overlay = find_export<OverlayFunction>(host, "ReShadeUnregisterOverlay");
+    const auto query_imgui = find_export<QueryImgui>(host, "ReShadeGetImGuiFunctionTable");
+    if (!register_addon || !remove_addon || !register_overlay || !remove_overlay || !query_imgui
+            || !register_addon(addon, RESHADE_API_VERSION)) {
+        return false;
+    }
+    const auto table = query_imgui(IMGUI_VERSION_NUM);
+    if (!table) {
+        remove_addon(addon);
+        return false;
+    }
+
+    imgui_function_table_instance() = table;
+    unregister_addon = remove_addon;
+    unregister_overlay = remove_overlay;
+    active_addon = addon;
+    active_host = host;
+    register_overlay(overlay_title, draw_almanac);
+    return true;
+}
+
+extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE host)
+{
+    if (!active_addon || active_addon != addon || active_host != host) {
+        return;
+    }
+    unregister_overlay(overlay_title, draw_almanac);
+    unregister_addon(addon);
+    active_addon = nullptr;
+    active_host = nullptr;
+    imgui_function_table_instance() = nullptr;
+}

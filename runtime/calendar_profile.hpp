@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <iosfwd>
+#include <string>
 #include <string_view>
 
 namespace pywel {
@@ -18,5 +19,6 @@ struct CalendarProfileResult {
 };
 
 CalendarProfileResult read_calendar_profile(std::istream& input);
+std::optional<std::string> serialize_calendar_profile(const CalendarSettings& settings);
 
 }  // namespace pywel

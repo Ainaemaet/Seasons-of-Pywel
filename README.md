@@ -159,6 +159,24 @@ uses the same profile format as the calendar checker. The editor runs from
 the local file and exports a draft for review. In-game drawing, input and
 settings application still need a verified adapter.
 
+## Optional ReShade Field Almanac preview
+
+The independent in-game preview builds as a separate x64 ReShade add-on.
+It shows the original illustrated Almanac and edits an in-memory draft.
+Copy profile puts validated calendar text on the clipboard. The live
+field adapter will connect the confirmed draft to the existing field
+thread queue once the game callback is qualified.
+
+Build `menu/field_almanac_reshade.cpp`, `runtime/calendar_profile.cpp`,
+and `runtime/calendar.cpp` as a DLL with the pinned ReShade and Dear ImGui
+include paths. The SDK headers are build inputs. Include their license
+notices with the optional preview binary. ReShade remains optional for
+the independent core.
+
+- [ReShade 6.8.0 SDK](https://github.com/crosire/reshade/tree/18deaa52de0c425a78b329e9cb3c497281cd00ec/include)
+- [ReShade license](https://github.com/crosire/reshade/blob/18deaa52de0c425a78b329e9cb3c497281cd00ec/LICENSE.md)
+- [Pinned Dear ImGui headers and license](https://github.com/ocornut/imgui/tree/3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c)
+
 ## Windows ASI bootstrap
 
 The independent x64 ASI uses the deferred `InitializeASI` entry point of
