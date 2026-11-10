@@ -180,8 +180,8 @@ struct ObservedWaterBodyPose {
     std::array<double, 3> translation;
 };
 
-// Reads the body pose from the same active row as the matched shape. Refuses
-// a nondefault precise extension until that representation is qualified.
+// Reads the body pose from the same active row as the matched shape. The
+// translation preserves both stored parts of the native precise transform.
 std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterShapeMassDispatchCopy& copy, const NativePhysicsWorldCopy& world) noexcept;

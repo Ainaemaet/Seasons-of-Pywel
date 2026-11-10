@@ -446,15 +446,14 @@ std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
     }
 
     const auto body = active.body.bytes;
-    if (!std::ranges::all_of(body.subspan(0x40, 0x10), [](auto byte) { return byte == 0; })) {
-        return std::nullopt;
-    }
-
     ObservedWaterBodyPose pose{*shape, {}, {}};
     constexpr double tolerance = 1e-4;
     for (std::size_t axis = 0; axis < 3; ++axis) {
         auto& column = pose.basis[axis];
-        pose.translation[axis] = value_at<float>(body, 0x30 + axis * sizeof(float));
+        const auto offset = axis * sizeof(float);
+        const auto position = static_cast<double>(value_at<float>(body, 0x30 + offset));
+        const auto residual = static_cast<double>(value_at<float>(body, 0x40 + offset));
+        pose.translation[axis] = position + residual;
         for (std::size_t component = 0; component < 3; ++component) {
             column[component] = value_at<float>(body, axis * 0x10 + component * sizeof(float));
         }

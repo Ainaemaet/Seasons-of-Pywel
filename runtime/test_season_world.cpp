@@ -562,10 +562,24 @@ struct WaterSourceFixture {
         wrong_pose.body_resolution->handle += 0x01000000;
         require(!match_native_water_body_pose(*bound, active, wrong_pose, copied_world),
                 "body pose admitted a recycled handle");
-        body[0x40] = 1;
+        constexpr std::array<float, 3> residual{0x1p-16f, -0x1p-17f, 0x1p-16f};
+        std::array<double, 3> precise_translation{};
+        for (std::size_t axis = 0; axis < residual.size(); ++axis) {
+            put(body, 0x40 + axis * sizeof(float), residual[axis]);
+            precise_translation[axis] = translation[axis] + residual[axis];
+        }
+        put(body, 0x4c, std::numeric_limits<float>::quiet_NaN());
+        const auto precise_pose = match_native_water_body_pose(*bound, active, dispatch, copied_world);
+        require(precise_pose && precise_pose->translation == precise_translation
+                && precise_pose->translation != translation,
+                "native translation residual was lost or the unused lane was interpreted");
+        put(body, 0x44, std::numeric_limits<float>::quiet_NaN());
         require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
-                "body pose admitted an unknown precise extension");
-        body[0x40] = 0;
+                "body pose admitted a nonfinite translation residual");
+        for (std::size_t axis = 0; axis < residual.size(); ++axis) {
+            put(body, 0x40 + axis * sizeof(float), 0.0f);
+        }
+        put(body, 0x4c, 0.0f);
         put(body, 0x08, 1.0f);
         require(!match_native_water_body_pose(*bound, active, dispatch, copied_world),
                 "body pose admitted a mirrored basis");
