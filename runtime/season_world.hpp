@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -63,10 +64,45 @@ struct ThawOpening {
     bool operator==(const ThawOpening&) const = default;
 };
 
-struct MarkedThawOpening {
-    // The adapter qualifies the full circle inside this placement's footprint.
-    WaterSourceBinding source;
-    ThawOpening circle;
+struct WaterFootprintPoint {
+    double world_x;
+    double world_z;
+};
+
+struct WaterFootprint {
+    AuthoredWaterIdentity body;
+    double level_offset;
+    // An ordered convex cell known to be entirely water at this level.
+    // The last edge closes the cell, so omit a repeated first vertex.
+    std::span<const WaterFootprintPoint> boundary;
+};
+
+struct RegisteredWaterFootprint {
+    WaterFootprint cell;
+    NativeFieldIdentity field;
+};
+
+class MarkedThawOpening {
+public:
+    static std::optional<MarkedThawOpening> qualify(
+        const WaterFootprint& authored, const RegisteredWaterFootprint& registered, ThawOpening circle);
+
+    AuthoredWaterIdentity body() const noexcept { return {root_, pami_path_, scene_uuid_}; }
+    NativeFieldIdentity field() const noexcept { return field_; }
+    double level_offset() const noexcept { return level_offset_; }
+    ThawOpening circle() const noexcept { return circle_; }
+
+private:
+    MarkedThawOpening(const WaterFootprint& authored, NativeFieldIdentity field, ThawOpening circle)
+        : root_(authored.body.root), pami_path_(authored.body.pami_path), scene_uuid_(authored.body.scene_uuid),
+          field_(field), level_offset_(authored.level_offset), circle_(circle) {}
+
+    WaterArchiveRoot root_;
+    std::string pami_path_;
+    std::array<std::uint8_t, 16> scene_uuid_;
+    NativeFieldIdentity field_;
+    double level_offset_;
+    ThawOpening circle_;
 };
 
 struct WaterSettings {

@@ -2247,8 +2247,45 @@ void verify(std::span<const std::uint32_t> climate)
             "fixed off must request native height and liquid water");
 
     const ThawOpening circle{-10141, -4437, 2};
+    // Synthetic, independently supplied shoreline bounds for this fixture.
+    const WaterFootprintPoint authored_cell[]{
+        {-10145, -4441}, {-10137, -4441}, {-10137, -4433}, {-10145, -4433}};
+    const WaterFootprintPoint registered_cell[]{
+        {-10144, -4440}, {-10144, -4434}, {-10138, -4434}, {-10138, -4440}};
+    const WaterFootprint authored{nas, solid.fixed_level_offset, authored_cell};
+    const RegisteredWaterFootprint registered{{rooted, solid.fixed_level_offset, registered_cell}, identity};
     WaterSettings marked = solid;
-    marked.thaw_opening = MarkedThawOpening{*sites[0].source, circle};
+    marked.thaw_opening = MarkedThawOpening::qualify(authored, registered, circle);
+    require(marked.thaw_opening.has_value(), "refused an opening contained by both shoreline bounds");
+
+    require(!MarkedThawOpening::qualify(authored, registered, {-10143, -4437, 2}),
+            "accepted an opening with its center inside but radius crossing the native shoreline");
+    require(!MarkedThawOpening::qualify(authored, registered, {-10141, -4437, 3}),
+            "accepted an opening tangent to the native shoreline");
+    require(!MarkedThawOpening::qualify(registered.cell, {authored, identity}, {-10143, -4437, 2}),
+            "accepted a circle that exceeded the authored shoreline");
+
+    auto other = registered;
+    other.cell.body.scene_uuid[0]++;
+    require(!MarkedThawOpening::qualify(authored, other, circle), "accepted a different registration");
+    other = registered;
+    other.cell.level_offset = 0;
+    require(!MarkedThawOpening::qualify(authored, other, circle), "accepted geometry for a different height");
+
+    const WaterFootprintPoint crossed[]{
+        {-10144, -4440}, {-10138, -4434}, {-10138, -4440}, {-10144, -4434}};
+    const WaterFootprintPoint concave[]{
+        {-10146, -4442}, {-10136, -4442}, {-10136, -4432}, {-10141, -4434}, {-10146, -4432}};
+    const WaterFootprintPoint repeated[]{
+        {-10144, -4440}, {-10144, -4434}, {-10138, -4434}, {-10138, -4440}, {-10144, -4440}};
+    for (const auto boundary : {std::span<const WaterFootprintPoint>{crossed},
+                                std::span<const WaterFootprintPoint>{concave},
+                                std::span<const WaterFootprintPoint>{repeated},
+                                std::span<const WaterFootprintPoint>{}}) {
+        other = registered;
+        other.cell.boundary = boundary;
+        require(!MarkedThawOpening::qualify(authored, other, circle), "accepted an invalid convex cell");
+    }
     const auto marked_plan = evaluate_season_world(calendar, snapshot, marked);
     require(marked_plan && marked_plan->water[0] == WaterTarget{IceCover::solid, 3.0, circle}
             && marked_plan->water[1] == solid_plan->water[1] && marked_plan->water[2] == solid_plan->water[2]
@@ -2262,18 +2299,32 @@ void verify(std::span<const std::uint32_t> climate)
     require(!all_water_parts_prepared(marked_request, marked_parts), "solid collision was accepted for an open patch");
 
     auto stale = marked;
-    ++stale.thaw_opening->source.registered_field.generation;
+    other = registered;
+    ++other.field.generation;
+    stale.thaw_opening = MarkedThawOpening::qualify(authored, other, circle);
+    require(stale.thaw_opening.has_value(), "refused the otherwise valid next-generation footprint");
     const auto stale_plan = evaluate_season_world(calendar, snapshot, stale);
     require(stale_plan && stale_plan->water == solid_plan->water, "a mark crossed field lifetimes");
 
     auto ocean = marked;
-    ocean.thaw_opening->source = *sites[2].source;
+    auto ocean_authored = authored;
+    ocean_authored.body = sites[2].source->authored;
+    other = registered;
+    other.cell.body = sites[2].source->registered;
+    ocean.thaw_opening = MarkedThawOpening::qualify(ocean_authored, other, circle);
+    require(ocean.thaw_opening.has_value(), "refused the otherwise valid sea footprint");
     const auto ocean_plan = evaluate_season_world(calendar, snapshot, ocean);
     require(ocean_plan && ocean_plan->water == solid_plan->water, "a mark changed sea water");
 
-    auto invalid_mark = marked;
-    invalid_mark.thaw_opening->circle.radius = std::numeric_limits<double>::infinity();
-    require(!evaluate_season_world(calendar, snapshot, invalid_mark), "accepted a nonfinite opening radius");
+    auto invalid_circle = circle;
+    invalid_circle.radius = std::numeric_limits<double>::infinity();
+    require(!MarkedThawOpening::qualify(authored, registered, invalid_circle), "accepted a nonfinite opening radius");
+
+    auto raised = marked;
+    raised.fixed_level_offset = 1;
+    const auto raised_plan = evaluate_season_world(calendar, snapshot, raised);
+    require(raised_plan && raised_plan->water[0] == WaterTarget{IceCover::solid, 1},
+            "an opening persisted at a different height without a matching footprint");
 
     auto thin_mark = marked;
     thin_mark.fixed_ice = IceCover::thin;

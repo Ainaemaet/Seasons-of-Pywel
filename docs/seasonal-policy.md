@@ -150,12 +150,15 @@ cover and height. The check runs offline. Connected-network coverage,
 native atomic publication and seasonal runoff are separate work.
 
 A marked thaw opening adds a bounded circle in world units to one qualified
-walkable-ice placement. The adapter must verify the full footprint and current
-field before supplying the mark. Ambiguous or stale bindings leave the
-ordinary ice target. The surface, fluid, collision, swimming queries,
-navigation and effects must agree on the opening geometry before preparation
-can pass. Native marking, preview drawing and geometry publication are
-separate adapter work.
+walkable-ice placement. Mark qualification takes separate authored and
+registered convex cells for the same placement and level. Each cell must be
+known to contain water throughout, with no dry islands. The full disc must
+clear every edge in both cells. Ambiguous bindings, field changes and level
+changes leave the ordinary ice target. The surface, fluid, collision,
+swimming queries, navigation and effects must agree on the opening geometry
+before preparation can pass. The shoreline fixtures are synthetic. Native
+footprint collection, preview drawing and geometry publication are separate
+adapter work.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.

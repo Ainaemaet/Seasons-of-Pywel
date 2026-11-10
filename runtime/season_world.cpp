@@ -56,6 +56,59 @@ bool valid_opening(const ThawOpening& opening) noexcept
         && opening.world_z + opening.radius > opening.world_z;
 }
 
+bool cell_contains_opening(std::span<const WaterFootprintPoint> boundary, const ThawOpening& circle) noexcept
+{
+    constexpr std::size_t max_vertices = 64;
+    if (boundary.size() < 3 || boundary.size() > max_vertices
+        || !std::ranges::all_of(boundary, [](const auto& point) {
+               return std::isfinite(point.world_x) && std::isfinite(point.world_z);
+           })) {
+        return false;
+    }
+
+    double interior_sign = 0;
+    for (std::size_t i = 0; i < boundary.size(); ++i) {
+        const auto next = (i + 1) % boundary.size();
+        const auto& start = boundary[i];
+        const auto& end = boundary[next];
+        const auto dx = end.world_x - start.world_x;
+        const auto dz = end.world_z - start.world_z;
+        const auto length = std::hypot(dx, dz);
+        if (!std::isnormal(length)) {
+            return false;
+        }
+
+        const auto normal_x = -dz / length;
+        const auto normal_z = dx / length;
+        const auto clearance = [&](double x, double z, double minimum) {
+            const auto local_x = x - start.world_x;
+            const auto local_z = z - start.world_z;
+            const auto distance = normal_x * local_x + normal_z * local_z;
+            // Reject close calls due to roundoff or a nearly degenerate edge.
+            const auto scale = std::max({1.0, length, std::abs(local_x), std::abs(local_z)});
+            const auto margin = 32.0 * std::numeric_limits<double>::epsilon() * scale;
+            return std::isfinite(distance) && std::abs(distance) > minimum + margin ? distance : 0.0;
+        };
+        const auto center_distance = clearance(circle.world_x, circle.world_z, circle.radius);
+        if (i == 0) {
+            interior_sign = std::copysign(1.0, center_distance);
+        }
+        if (center_distance * interior_sign <= 0) {
+            return false;
+        }
+
+        // Every other vertex must be strictly on the same side as the disc.
+        // This rejects concave and self-intersecting input in either winding.
+        for (std::size_t j = 0; j < boundary.size(); ++j) {
+            if (j != i && j != next
+                && clearance(boundary[j].world_x, boundary[j].world_z, 0) * interior_sign <= 0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool valid_water_request(const WaterChangeRequest& request) noexcept
 {
     return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
@@ -85,15 +138,25 @@ std::optional<IceCover> fixed_water_cover(WaterKind kind, IceCover selected) noe
 
 }  // namespace
 
+std::optional<MarkedThawOpening> MarkedThawOpening::qualify(
+    const WaterFootprint& authored, const RegisteredWaterFootprint& registered, ThawOpening circle)
+{
+    if (!valid_opening(circle) || !valid_water_identity(authored.body) || authored.body != registered.cell.body
+        || registered.field.generation == 0 || registered.field.index == 0xffff
+        || !valid_level_offset(authored.level_offset) || authored.level_offset != registered.cell.level_offset
+        || !cell_contains_opening(authored.boundary, circle) || !cell_contains_opening(registered.cell.boundary, circle)) {
+        return std::nullopt;
+    }
+    return MarkedThawOpening{authored, registered.field, circle};
+}
+
 std::optional<SeasonWorldPlan> evaluate_season_world(
     const CalendarSettings& settings, const SeasonWorldSnapshot& snapshot, const WaterSettings& water_settings)
 {
     const auto fixed_ice = water_settings.fixed_ice;
     const auto& opening = water_settings.thaw_opening;
     if (!is_qualified_native_field(snapshot.field) || !valid_level_offset(water_settings.fixed_level_offset)
-        || (fixed_ice && !valid_ice_cover(*fixed_ice))
-        || (opening && (!valid_opening(opening->circle) || !valid_water_identity(opening->source.authored)
-                       || opening->source.authored != opening->source.registered))) {
+        || (fixed_ice && !valid_ice_cover(*fixed_ice))) {
         return std::nullopt;
     }
     const auto calendar = read_field_calendar(settings, snapshot.field);
@@ -135,10 +198,11 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
     }
 
     std::optional<std::size_t> opening_body;
-    if (opening && opening->source.registered_field == snapshot.field.before.identity) {
+    if (opening && opening->field() == snapshot.field.before.identity
+        && opening->level_offset() == water_settings.fixed_level_offset) {
         for (std::size_t i = 0; i < sites.size(); ++i) {
             if (sites[i].kind != WaterKind::unknown
-                    && snapshot.water[i].source->authored == opening->source.authored) {
+                    && snapshot.water[i].source->authored == opening->body()) {
                 if (opening_body) {
                     opening_body.reset();
                     break;
@@ -154,7 +218,7 @@ std::optional<SeasonWorldPlan> evaluate_season_world(
         const auto offset = sites[i].kind == WaterKind::sea ? 0.0 : water_settings.fixed_level_offset;
         std::optional<ThawOpening> circle;
         if (opening_body == i && covers[i] && walkable_ice(*covers[i])) {
-            circle = opening->circle;
+            circle = opening->circle();
         }
         water.push_back(covers[i] ? std::optional{WaterTarget{*covers[i], offset, circle}} : std::nullopt);
     }
