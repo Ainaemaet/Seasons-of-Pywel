@@ -45,6 +45,16 @@ std::optional<AlmanacKey> decode_key(std::uintptr_t key) noexcept
     }
 }
 
+bool valid_scan(std::uint16_t scan) noexcept
+{
+    return scan < 512 && (scan & 0xff) != 0;
+}
+
+bool valid_key(std::optional<AlmanacKey> key) noexcept
+{
+    return !key || *key < AlmanacKey::pad_up;
+}
+
 }  // namespace
 
 std::optional<AlmanacKeyboardEvent> decode_almanac_key_message(
@@ -61,6 +71,110 @@ std::optional<AlmanacKeyboardEvent> decode_almanac_key_message(
         return std::nullopt;
     }
     return AlmanacKeyboardEvent{decode_key(virtual_key), scan, down, down && previous};
+}
+
+AlmanacKeyboard::AlmanacKeyboard(AlmanacInput& input, std::uint64_t window) noexcept
+    : input_(input), window_(window)
+{}
+
+bool AlmanacKeyboard::route(std::uint64_t window, const AlmanacKeyboardEvent& event) noexcept
+{
+    if (window == 0 || window != window_ || !valid_scan(event.scan)) {
+        return false;
+    }
+    auto& press = presses_[event.scan];
+    if (event.down) {
+        if (press.key) {
+            return press.owned;
+        }
+        // An unseen repeat belongs to the original recipient of the press.
+        if (event.repeat || !event.key || !valid_key(event.key)) {
+            return false;
+        }
+        press.key = event.key;
+        press.owned = input_.key(window, *press.key, true);
+        ++counts_[static_cast<std::size_t>(*press.key)];
+        return press.owned;
+    }
+    if (!press.key) {
+        return false;
+    }
+    const bool owned = press.owned;
+    if (--counts_[static_cast<std::size_t>(*press.key)] == 0) {
+        input_.key(window, *press.key, false);
+    }
+    press = {};
+    return owned;
+}
+
+bool AlmanacKeyboard::focus(std::uint64_t window, bool focused,
+                            std::span<const AlmanacKeyboardEvent> held,
+                            std::span<const AlmanacKey> pad_held) noexcept
+{
+    if (window == 0 || window != window_) {
+        return false;
+    }
+    if (focused_ == focused) {
+        return true;
+    }
+    if (!focused) {
+        focused_ = false;
+        return input_.set_focus(window, false);
+    }
+
+    auto next_presses = std::array<Press, scan_count>{};
+    auto next_counts = std::array<std::uint16_t, key_count>{};
+    auto retained = std::array<bool, key_count>{};
+    auto seen = std::array<bool, scan_count>{};
+    std::array<AlmanacKey, static_cast<std::size_t>(AlmanacKey::count)> normalized{};
+    std::size_t count = 0;
+    for (const auto& event : held) {
+        if (!event.down || !valid_scan(event.scan) || !valid_key(event.key) || seen[event.scan]) {
+            return false;
+        }
+        seen[event.scan] = true;
+        const auto key = presses_[event.scan].key ? presses_[event.scan].key : event.key;
+        if (!key) {
+            continue;
+        }
+        next_presses[event.scan].key = key;
+        const auto index = static_cast<std::size_t>(*key);
+        retained[index] = retained[index] || presses_[event.scan].key.has_value();
+        if (next_counts[index]++ == 0) {
+            normalized[count++] = *key;
+        }
+    }
+    std::array<bool, static_cast<std::size_t>(AlmanacKey::count)> pad_seen{};
+    for (const auto key : pad_held) {
+        const auto index = static_cast<std::size_t>(key);
+        if (index < key_count || index >= pad_seen.size() || pad_seen[index]) {
+            return false;
+        }
+        pad_seen[index] = true;
+        normalized[count++] = key;
+    }
+
+    // Validate focus reconciliation on a value copy before committing either
+    // physical state or normalized ownership.
+    auto next_input = input_;
+    for (std::size_t index = 0; index < key_count; ++index) {
+        if (counts_[index] && !retained[index]) {
+            next_input.key(window, static_cast<AlmanacKey>(index), false);
+        }
+    }
+    if (!next_input.set_focus(window, true, {normalized.data(), count})) {
+        return false;
+    }
+    for (auto& press : next_presses) {
+        if (press.key) {
+            press.owned = next_input.key(window, *press.key, true);
+        }
+    }
+    input_ = next_input;
+    presses_ = next_presses;
+    counts_ = next_counts;
+    focused_ = true;
+    return true;
 }
 
 }  // namespace pywel::menu

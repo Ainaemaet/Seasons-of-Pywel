@@ -244,13 +244,17 @@ focused game window. It keeps repeats and releases with the owner of
 the press. On focus gain or controller connection it reconciles a
 complete held-key snapshot from the event source. The Windows keyboard
 decoder keeps scan and extended-key identity in copied key messages so
-the eventual owner can pair a release with its original press. System
-messages take their existing route. Numeric text must carry its
+the keyboard adapter can pair a release with its original press.
+Physical aliases keep a normalized key held until the last alias is
+released. The focus snapshot preserves retained presses and treats a
+replacement physical key as gameplay input. System messages take their
+existing route. Numeric text must carry its
 originating menu-owned key. The Windows gamepad adapter uses
 a copied button mask from the selected controller. It masks only
 Almanac-owned presses, preserves unhandled controls, and reseeds held
 buttons when the selected controller changes. The CPU replay checks
-that a captured press activates an ImGui control exactly once. Native
+that a captured press activates an ImGui control exactly once. The
+composed Almanac owns both copied-input adapters for its window. Native
 input capture, the ordinary resize interval, and pixel output still
 need verification.
 

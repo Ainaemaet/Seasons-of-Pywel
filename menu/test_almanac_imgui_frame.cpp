@@ -304,6 +304,65 @@ void check_copied_keyboard_messages()
             "unsupported or inconsistent copied input was normalized");
 }
 
+void check_physical_keyboard_ownership()
+{
+    using Key = AlmanacKey;
+    constexpr std::uint64_t window = 0x8abc;
+    const AlmanacKeyboardEvent left_ctrl{Key::control, 0x1d, true, false};
+    const AlmanacKeyboardEvent right_ctrl{Key::control, 0x11d, true, false};
+    const AlmanacKeyboardEvent left_up{std::nullopt, 0x1d, false, false};
+    const AlmanacKeyboardEvent right_up{std::nullopt, 0x11d, false, false};
+    const AlmanacKeyboardEvent keypad{Key::one, 0x4f, true, false};
+    const AlmanacKeyboardEvent changed_up{Key::end, 0x4f, false, false};
+    InputReplay replay;
+    AlmanacInput input{window};
+    AlmanacKeyboard keyboard{input, window};
+    input.set_renderer_ready(true);
+    require(keyboard.focus(window, true) && !keyboard.route(window, left_ctrl)
+            && input.set_open(window, true) && !keyboard.route(window, right_ctrl)
+            && !keyboard.route(window, left_up) && !keyboard.route(window, right_up),
+            "opening stole a previously held logical modifier");
+    require(keyboard.route(window, left_ctrl) && keyboard.route(window, right_ctrl)
+            && !keyboard.route(window + 1, left_up) && keyboard.route(window, left_up),
+            "physical modifier aliases did not retain their press ownership");
+    replay.begin(input);
+    require(ImGui::GetIO().KeyCtrl, "releasing one Ctrl key released a still-held Ctrl alias");
+    ImGui::EndFrame();
+    require(keyboard.route(window, right_up), "last Ctrl release escaped capture");
+    replay.begin(input);
+    require(!ImGui::GetIO().KeyCtrl, "last Ctrl release left the menu modifier held");
+    ImGui::EndFrame();
+
+    require(keyboard.route(window, keypad) && keyboard.route(window, changed_up),
+            "a keypad virtual-key change lost the original physical release");
+    require(!keyboard.route(window, {Key::tab, 0x0f, true, true}),
+            "an unseen autorepeat was captured without its press");
+    require(keyboard.route(window, left_ctrl) && input.set_open(window, false)
+            && keyboard.route(window, left_up) && !keyboard.route(window, right_ctrl),
+            "closing did not preserve a captured release or pass a new gameplay press");
+    require(!keyboard.route(window, right_up) && input.set_open(window, true)
+            && keyboard.route(window, left_ctrl) && keyboard.focus(window, false),
+            "focus fixture failed to retain the captured physical key");
+    const std::array retained{left_ctrl};
+    const std::array duplicate{left_ctrl, left_ctrl};
+    const std::array disconnected_pad{Key::pad_accept};
+    require(!keyboard.focus(window, true, duplicate)
+            && !keyboard.focus(window, true, retained, disconnected_pad) && !input.visible(),
+            "an invalid focus snapshot partially reopened the menu");
+    require(keyboard.focus(window, true, retained) && keyboard.route(window, left_up),
+            "focus regain lost the owner of a still-held physical press");
+
+    require(keyboard.route(window, left_ctrl) && keyboard.focus(window, false),
+            "focus replacement fixture did not capture Ctrl");
+    const std::array replaced{right_ctrl};
+    require(keyboard.focus(window, true, replaced) && !keyboard.route(window, right_up),
+            "a different Ctrl key pressed away from the menu inherited old capture");
+    require(keyboard.route(window, right_ctrl), "fresh physical input did not resume after focus reconciliation");
+    input.set_renderer_ready(false);
+    require(keyboard.route(window, right_up) && !keyboard.route(window, left_ctrl),
+            "renderer retirement lost a captured physical release");
+}
+
 void check_copied_gamepad()
 {
     constexpr std::uint64_t window = 0x89ab;
@@ -380,6 +439,7 @@ try {
     check_focused_input();
     check_controller_and_overflow();
     check_copied_keyboard_messages();
+    check_physical_keyboard_ownership();
     check_copied_gamepad();
     check_controller_activation();
     std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";

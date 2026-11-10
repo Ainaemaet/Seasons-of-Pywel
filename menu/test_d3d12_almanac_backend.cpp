@@ -1171,8 +1171,15 @@ void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_fram
     require(!menu.prepare(GetModuleHandleW(nullptr), bytecode), "duplicate preparation replaced the renderer");
     require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
             && !menu.input().set_open(events.window, true), "closed or unfocused menu submitted a frame");
-    require(menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
+    require(menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true),
             "the prepared menu could not open");
+    const AlmanacKeyboardEvent shift_down{AlmanacKey::shift, 0x2a, true, false};
+    const AlmanacKeyboardEvent shift_up{std::nullopt, 0x2a, false, false};
+    require(!menu.keyboard().route(events.window + 1, shift_down)
+            && menu.keyboard().route(events.window, shift_down)
+            && menu.keyboard().route(events.window, shift_up)
+            && menu.gamepad().route(events.window, 0) == 0,
+            "the composed owner's copied input adapters did not preserve window ownership");
 
     require(menu.draw(events.present, 0) == Result::skipped && d.commands_seen == 0
             && d.frame_executes == 0 && d.atlas_executes == 0, "first frame drew or uploaded inside Present");
@@ -1223,7 +1230,7 @@ void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
     NativeAlmanac menu{events.window};
     using Result = AlmanacFrameResult;
     require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode)
-            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
+            && menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true),
             "recording failure fixture could not prepare");
     d.fail_frame_reset = true;
     require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
@@ -1241,7 +1248,7 @@ void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
     using Result = AlmanacFrameResult;
     const auto module = GetModuleHandleW(nullptr);
     require(menu.accept_creation(events.creation, 2) && menu.prepare(module, bytecode)
-            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
+            && menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true)
             && menu.draw(events.present, 0) == Result::skipped && d.advance_fonts(menu),
             "composed resize fixture could not schedule its first atlas");
     d.font.completed = 1;
