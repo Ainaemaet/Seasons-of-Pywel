@@ -1,8 +1,10 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <Xinput.h>
 #include <imgui.h>
 
+#include "almanac_gamepad_windows.hpp"
 #include "almanac_imgui_frame.hpp"
 #include "almanac_input.hpp"
 
@@ -262,14 +264,54 @@ void check_controller_and_overflow()
     ImGui::EndFrame();
 }
 
+void check_copied_gamepad()
+{
+    constexpr std::uint64_t window = 0x89ab;
+    constexpr std::uint16_t held = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START;
+    constexpr std::uint16_t gameplay = XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_LEFT_THUMB;
+    constexpr std::uint16_t navigation = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    InputReplay replay;
+    AlmanacInput input{window};
+    AlmanacGamepad gamepad{input, window};
+    input.set_renderer_ready(true);
+    require(input.set_focus(window, true) && input.set_open(window, true),
+            "gamepad replay could not open");
+    require(gamepad.route(window + 1, held) == held && gamepad.route(window, held) == held
+            && gamepad.route(window, held) == held, "already-held game controls were masked");
+    require(gamepad.route(window, gameplay) == gameplay
+            && gamepad.route(window, gameplay | navigation) == gameplay
+            && gamepad.route(window, gameplay | navigation) == gameplay, "menu buttons leaked to gameplay");
+    gamepad.disconnect(window + 1);
+    require(gamepad.route(window + 1, gameplay | navigation) == (gameplay | navigation)
+            && gamepad.route(window, gameplay | navigation) == gameplay,
+            "another window changed gamepad ownership");
+    replay.begin(input);
+    require(ImGui::IsKeyDown(ImGuiKey_GamepadDpadUp) && ImGui::IsKeyDown(ImGuiKey_GamepadR1)
+            && !ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown), "copied buttons reached the wrong UI keys");
+    ImGui::EndFrame();
+
+    require(input.set_open(window, false) && gamepad.route(window, gameplay | navigation) == gameplay
+            && gamepad.route(window, gameplay) == gameplay
+            && gamepad.route(window, gameplay | navigation) == (gameplay | navigation),
+            "the same held press did not stay with its original owner across closing");
+    require(input.set_open(window, true) && gamepad.route(window, held) == XINPUT_GAMEPAD_START,
+            "new press was not captured when reopening");
+    gamepad.disconnect(window);
+    replay.begin(input);
+    require(!(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad)
+            && !ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown), "disconnect did not clear the copied controller");
+    ImGui::EndFrame();
+    require(gamepad.route(window, held) == held, "new controller inherited old ownership");
+}
+
 void check_controller_activation()
 {
     constexpr std::uint64_t window = 0x9abc;
-    using Key = AlmanacKey;
     InputReplay replay;
     AlmanacInput input{window};
+    AlmanacGamepad gamepad{input, window};
     input.set_renderer_ready(true);
-    require(input.set_focus(window, true) && input.set_controller(window, true) && input.set_open(window, true),
+    require(input.set_focus(window, true) && gamepad.route(window, 0) == 0 && input.set_open(window, true),
             "controller activation fixture could not open");
     const auto draw = [&] {
         if (replay.begin(input)) {
@@ -283,9 +325,9 @@ void check_controller_activation()
         return activated;
     };
     require(!draw() && !draw(), "opening activated a control without input");
-    require(input.key(window, Key::pad_accept, true), "menu did not own controller confirm");
+    require(gamepad.route(window, XINPUT_GAMEPAD_A) == 0, "menu did not own controller confirm");
     const bool pressed = draw();
-    require(input.key(window, Key::pad_accept, false), "menu did not own controller confirm release");
+    gamepad.route(window, 0);
     const bool released = draw();
     require(pressed != released, "controller confirm did not activate the focused control exactly once");
 }
@@ -297,6 +339,7 @@ try {
     check_imgui_frame();
     check_focused_input();
     check_controller_and_overflow();
+    check_copied_gamepad();
     check_controller_activation();
     std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";
     return 0;

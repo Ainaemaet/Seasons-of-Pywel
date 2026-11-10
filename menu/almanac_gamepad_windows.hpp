@@ -1,0 +1,23 @@
+#pragma once
+
+#include "almanac_input.hpp"
+
+namespace pywel::menu {
+
+// The qualified owner passes wButtons from one selected controller in order.
+// Forward the returned wButtons with the original sticks and triggers. Notify
+// disconnect before switching controllers. This adapter does not poll XInput.
+class AlmanacGamepad {
+public:
+    AlmanacGamepad(AlmanacInput& input, std::uint64_t window) noexcept;
+    std::uint16_t route(std::uint64_t window, std::uint16_t buttons) noexcept;
+    void disconnect(std::uint64_t window) noexcept;
+
+private:
+    AlmanacInput& input_;
+    std::uint64_t window_;
+    std::uint16_t previous_ = 0;
+    bool connected_ = false;
+};
+
+}  // namespace pywel::menu

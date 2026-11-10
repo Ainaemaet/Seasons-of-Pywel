@@ -237,9 +237,13 @@ keyboard and controller events only while the menu is open in the
 focused game window. It keeps repeats and releases with the owner of
 the press. On focus gain or controller connection it reconciles a
 complete held-key snapshot from the event source. Numeric text must
-carry its originating menu-owned key. The router is tested with real
-ImGui input processing. Native input capture, the ordinary resize
-interval, and pixel output still need verification.
+carry its originating menu-owned key. The Windows gamepad adapter uses
+a copied button mask from the selected controller. It masks only
+Almanac-owned presses, preserves unhandled controls, and reseeds held
+buttons when the selected controller changes. The CPU replay checks
+that a captured press activates an ImGui control exactly once. Native
+input capture, the ordinary resize interval, and pixel output still
+need verification.
 
 ## Optional ReShade Field Almanac preview
 
