@@ -441,12 +441,22 @@ struct ThawBoundaryOffset {
     double z;
 };
 
+struct ThawPatchGeometry {
+    // Both meshes use these XZ offsets from the opening center.
+    std::vector<ThawBoundaryOffset> vertices;
+    std::vector<std::array<std::size_t, 3>> open_water;
+    std::vector<std::array<std::size_t, 3>> walkable_ice;
+};
+
 class ThawOpeningBoundary {
 public:
     static std::optional<ThawOpeningBoundary> prepare(
         const MarkedThawOpening& mark, const WaterChangeRequest& request);
 
     bool matches(const WaterChangeRequest& request) const noexcept;
+    // Partition a verified convex cell only. This describes planar geometry,
+    // with no native render, physics or swimming publication.
+    std::optional<ThawPatchGeometry> partition(const WaterFootprint& cell) const;
     ThawOpening circle() const noexcept { return mark_.circle(); }
     // Counterclockwise in XZ, with the last point joined to the first.
     // Offsets preserve the shape until the producer applies the world origin.

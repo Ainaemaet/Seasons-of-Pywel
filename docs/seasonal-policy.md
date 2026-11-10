@@ -171,9 +171,11 @@ changes leave the ordinary ice target. Surface and collision preparation must
 report the same request-bound contour. Its 64 chords inscribe the marked disc
 with less than 0.01 world units of inset across the allowed radii. The other
 water parts must report the same request. The offline contour replay uses the
-audited native-height Nas River square and a synthetic registration. Native
-footprint collection, preview drawing and geometry publication are separate
-adapter work.
+audited native-height Nas River square and a synthetic registration. Within a
+qualified convex cell, the planar partition keeps the original shoreline
+and shares the same indexed inner edges between open water and walkable ice.
+Native footprint collection, preview drawing and geometry publication are
+separate adapter work.
 
 The offline Nas River footprint check reads the base 2.04.08 sector and
 named PAM/PAMI. It separates the flat Water surface from the WaterVolume

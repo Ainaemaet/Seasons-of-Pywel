@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <semaphore>
 #include <sstream>
 #include <stdexcept>
@@ -1275,6 +1276,85 @@ PreparedWaterParts prepared_parts(const WaterChangeRequest& request)
     return {request, request, request, request, request, request};
 }
 
+void verify_thaw_partition(const ThawOpeningBoundary& boundary, const WaterFootprint& footprint)
+{
+    const auto mesh = boundary.partition(footprint);
+    require(mesh.has_value(), "qualified shoreline could not be partitioned");
+    const auto circle = boundary.circle();
+    const auto local = [&](const WaterFootprintPoint& point) {
+        return ThawBoundaryOffset{point.world_x - circle.world_x, point.world_z - circle.world_z};
+    };
+    const auto twice_area = [](auto a, auto b, auto c) {
+        return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+    };
+    using Edge = std::pair<std::size_t, std::size_t>;
+    const auto outline = [&](const auto& triangles, double& area) {
+        std::set<Edge> edges;
+        for (const auto& tri : triangles) {
+            const auto t = twice_area(mesh->vertices.at(tri[0]), mesh->vertices.at(tri[1]), mesh->vertices.at(tri[2]));
+            require(std::isfinite(t) && t > 0.0, "mesh contains a reversed or degenerate triangle");
+            area += t / 2;
+            for (std::size_t k = 0; k < tri.size(); ++k) {
+                const auto a = tri[k];
+                const auto b = tri[(k + 1) % tri.size()];
+                if (edges.erase({b, a}) == 0) {
+                    require(edges.emplace(a, b).second, "mesh contains a duplicate directed edge");
+                }
+            }
+        }
+        return edges;
+    };
+
+    double open_area = 0.0;
+    double ice_area = 0.0;
+    const auto open_edges = outline(mesh->open_water, open_area);
+    auto ice_edges = outline(mesh->walkable_ice, ice_area);
+    const auto ring = boundary.offsets();
+    require(open_edges.size() == ring.size(), "open mesh has an unexpected boundary");
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const auto next = (i + 1) % ring.size();
+        require(mesh->vertices.at(i).x == ring[i].x && mesh->vertices.at(i).z == ring[i].z
+                    && open_edges.contains({i, next}) && ice_edges.erase({next, i}) == 1,
+                "open water and ice did not share the exact contour");
+    }
+
+    const auto shore = footprint.boundary;
+    double shore_area = 0.0;
+    double perimeter = 0.0;
+    for (std::size_t i = 0; i < shore.size(); ++i) {
+        const auto a = local(shore[i]);
+        const auto b = local(shore[(i + 1) % shore.size()]);
+        shore_area += twice_area(ThawBoundaryOffset{0, 0}, a, b) / 2;
+        perimeter += std::hypot(b.x - a.x, b.z - a.z);
+        require(std::ranges::any_of(ice_edges, [&](const Edge& edge) {
+                    const auto point = mesh->vertices.at(edge.first);
+                    return point.x == a.x && point.z == a.z;
+                }), "partition discarded an original shoreline corner");
+    }
+
+    double outer_length = 0.0;
+    for (const auto& [start, end] : ice_edges) {
+        const auto a = mesh->vertices.at(start);
+        const auto b = mesh->vertices.at(end);
+        outer_length += std::hypot(b.x - a.x, b.z - a.z);
+        const auto on_segment = [&](auto p, auto q, auto test) {
+            constexpr double tolerance = 1e-9;
+            return std::abs(twice_area(p, q, test)) < tolerance
+                && (test.x - p.x) * (test.x - q.x) + (test.z - p.z) * (test.z - q.z) <= tolerance;
+        };
+        bool follows_shore = false;
+        for (std::size_t i = 0; i < shore.size(); ++i) {
+            const auto p = local(shore[i]);
+            const auto q = local(shore[(i + 1) % shore.size()]);
+            follows_shore = follows_shore || (on_segment(p, q, a) && on_segment(p, q, b));
+        }
+        require(follows_shore, "exterior edge left the original shoreline");
+    }
+    require(std::abs(outer_length - perimeter) < 1e-9, "partition changed the shoreline perimeter");
+    require(std::abs(open_area + ice_area - std::abs(shore_area)) < 1e-9,
+            "open and ice meshes do not cover the cell exactly once");
+}
+
 void verify_thaw_boundary(const NativeFieldIdentity& field, const AuthoredWaterIdentity& nas)
 {
     // The pinned authored Nas footprint audit proves this native-height square.
@@ -1294,6 +1374,21 @@ void verify_thaw_boundary(const NativeFieldIdentity& field, const AuthoredWaterI
         const auto shared = std::make_shared<const ThawOpeningBoundary>(*boundary);
         const auto offsets = shared->offsets();
         require(offsets.size() == 64, "opening boundary has the wrong number of edges");
+        verify_thaw_partition(*shared, authored);
+
+        // Keep a chamfer and an uneven shoreline inside the audited square.
+        // Supply it clockwise with the sequence starting within a wedge.
+        const WaterFootprintPoint clipped_cell[]{
+            {-10149.9, -4428.0}, {-10132.0, -4428.0}, {-10132.1, -4445.8},
+            {-10150.0, -4446.0}, {-10150.0, -4428.3}};
+        auto clipped = authored;
+        clipped.boundary = clipped_cell;
+        verify_thaw_partition(*shared, clipped);
+        clipped.level_offset = 1.0;
+        require(!shared->partition(clipped), "partition accepted a footprint at a different level");
+        clipped = authored;
+        ++clipped.body.scene_uuid[0];
+        require(!shared->partition(clipped), "partition accepted a footprint for another placement");
 
         // The render position stream closes implicitly. The collision edge
         // stream lists both endpoints with the opposite winding.

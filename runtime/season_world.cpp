@@ -99,6 +99,48 @@ bool cell_contains_opening(std::span<const WaterFootprintPoint> boundary, const 
     return true;
 }
 
+double cross_xz(ThawBoundaryOffset a, ThawBoundaryOffset b) noexcept
+{
+    return a.x * b.z - a.z * b.x;
+}
+
+double ray_side(ThawBoundaryOffset ray, ThawBoundaryOffset point) noexcept
+{
+    const auto side = cross_xz(ray, point);
+    const auto roundoff = 32.0 * std::numeric_limits<double>::epsilon()
+        * std::max(std::abs(point.x), std::abs(point.z));
+    return std::abs(side) <= roundoff ? 0.0 : side;
+}
+
+struct ShorelineExit {
+    ThawBoundaryOffset point;
+    std::size_t edge_start;
+};
+
+std::optional<ShorelineExit> shoreline_exit(
+    std::span<const ThawBoundaryOffset> shore, ThawBoundaryOffset ray) noexcept
+{
+    for (std::size_t i = 0; i < shore.size(); ++i) {
+        const auto a = shore[i];
+        const auto b = shore[(i + 1) % shore.size()];
+        const auto side_a = ray_side(ray, a);
+        const auto side_b = ray_side(ray, b);
+        // A counterclockwise shoreline crosses the forward ray from right to
+        // left. If it meets a corner, reuse that exact point on both sides.
+        if (side_a <= 0.0 && side_b > 0.0) {
+            if (side_a == 0.0) {
+                return ShorelineExit{a, i};
+            }
+            const auto fraction = -side_a / (side_b - side_a);
+            if (!(fraction > 0.0 && fraction < 1.0)) {
+                return std::nullopt;
+            }
+            return ShorelineExit{{std::lerp(a.x, b.x, fraction), std::lerp(a.z, b.z, fraction)}, i};
+        }
+    }
+    return std::nullopt;
+}
+
 bool valid_water_request(const WaterChangeRequest& request) noexcept
 {
     return request.revision != 0 && request.field.generation != 0 && request.field.index != 0xffff
@@ -929,6 +971,84 @@ bool ThawOpeningBoundary::matches(const WaterChangeRequest& request) const noexc
     return request.body == mark_.body() && request.field == mark_.field()
         && request.revision == revision_ && request.target.ice == ice_
         && request.target.level_offset == mark_.level_offset() && request.target.opening == mark_.circle();
+}
+
+std::optional<ThawPatchGeometry> ThawOpeningBoundary::partition(const WaterFootprint& cell) const
+{
+    const auto opening = mark_.circle();
+    if (cell.body != mark_.body() || cell.level_offset != mark_.level_offset()
+        || !cell_contains_opening(cell.boundary, opening)) {
+        return std::nullopt;
+    }
+
+    std::vector<ThawBoundaryOffset> shore;
+    shore.reserve(cell.boundary.size());
+    for (const auto& point : cell.boundary) {
+        shore.push_back({point.world_x - opening.world_x, point.world_z - opening.world_z});
+    }
+    const auto winding = cross_xz(shore[0], shore[1]);
+    if (!std::isfinite(winding) || winding == 0.0) {
+        return std::nullopt;
+    }
+    if (winding < 0.0) {
+        std::ranges::reverse(shore);
+    }
+
+    auto rays = offsets_;
+    for (auto& ray : rays) {
+        ray.x /= opening.radius;
+        ray.z /= opening.radius;
+    }
+    ThawPatchGeometry geometry;
+    const auto center = offsets_.size();
+    const auto first_exit = center + 1;
+    geometry.vertices.reserve(first_exit + rays.size() + shore.size());
+    geometry.vertices.assign(offsets_.begin(), offsets_.end());
+    geometry.vertices.push_back({0.0, 0.0});
+    std::vector<std::size_t> exit_edges;
+    exit_edges.reserve(rays.size());
+    for (const auto& ray : rays) {
+        const auto exit = shoreline_exit(shore, ray);
+        if (!exit) {
+            return std::nullopt;
+        }
+        geometry.vertices.push_back(exit->point);
+        exit_edges.push_back(exit->edge_start);
+    }
+
+    geometry.open_water.reserve(rays.size());
+    geometry.walkable_ice.reserve(2 * rays.size() + shore.size());
+    for (std::size_t i = 0; i < rays.size(); ++i) {
+        const auto next = (i + 1) % rays.size();
+        geometry.open_water.push_back({center, i, next});
+
+        // Each wedge is convex after cutting off the open-water triangle.
+        // Fan from the inner point, preserving the original shoreline bends.
+        auto edge_start = first_exit + i;
+        for (std::size_t corner = exit_edges[i]; corner != exit_edges[next];) {
+            corner = (corner + 1) % shore.size();
+            const auto& vertex = shore[corner];
+            if (ray_side(rays[next], vertex) < 0.0) {
+                const auto index = geometry.vertices.size();
+                geometry.vertices.push_back(vertex);
+                geometry.walkable_ice.push_back({i, edge_start, index});
+                edge_start = index;
+            }
+        }
+        geometry.walkable_ice.push_back({i, edge_start, first_exit + next});
+        geometry.walkable_ice.push_back({i, first_exit + next, next});
+    }
+
+    for (const auto& triangle : geometry.walkable_ice) {
+        const auto a = geometry.vertices[triangle[0]];
+        const auto b = geometry.vertices[triangle[1]];
+        const auto c = geometry.vertices[triangle[2]];
+        const auto area = cross_xz({b.x - a.x, b.z - a.z}, {c.x - a.x, c.z - a.z});
+        if (!std::isfinite(area) || area <= 0.0) {
+            return std::nullopt;
+        }
+    }
+    return geometry;
 }
 
 bool all_water_parts_prepared(const WaterChangeRequest& request,
