@@ -2041,6 +2041,46 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(!edited.queue_calendar_settings(*profiles.calendar),
             "a lost field callback accepted a settings edit");
 
+    FieldObserverCallbacks with_water(profiles.fixed, 0x140000000, thread);
+    SessionFieldFixture water_native;
+    const auto water_frame = frame(with_water, water_native, true);
+    require(water_frame.has_value(), "water fixture did not capture an owner frame");
+    const auto& frame_identity = water_frame->frame();
+    const auto field_identity = frame_identity.selection.selection.identity;
+    const AuthoredWaterIdentity river{WaterArchiveRoot::base, "leveldata/hda/hda_000000000000000001.pami", {1}};
+    const AuthoredWaterIdentity sea{WaterArchiveRoot::base, "leveldata/hda/hda_000000000000000002.pami", {2}};
+    const LocatedWaterSite water_sites[]{
+        {WaterKind::river, -10141, -4437, RegionClimate::temperate, 0, 0, 0, {},
+         WaterSourceBinding{river, river, field_identity}},
+        {WaterKind::sea, -10140, -4437, RegionClimate::temperate, 0, 0, 0, {},
+         WaterSourceBinding{sea, sea, field_identity}},
+    };
+    const WaterContact river_mouth[]{{0, 1}};
+    const std::optional<std::size_t> feeds[]{0u, 1u, std::nullopt};
+    const CopiedFieldWater water{with_water.lifetime(), frame_identity.selection,
+                                frame_identity.sequence, water_sites, river_mouth, feeds};
+    const WaterSettings solid_water{IceCover::solid, 1};
+    auto mismatched_water = water;
+    mismatched_water.observer_lifetime = replacement.lifetime();
+    require(!with_water.plan(thread, *water_frame, solid_water, original, area, mismatched_water),
+            "accepted water from another observer lifetime");
+    mismatched_water = water;
+    mismatched_water.selection.selection.identity.generation++;
+    require(!with_water.plan(thread, *water_frame, solid_water, original, area, mismatched_water),
+            "accepted water from another field selection");
+    mismatched_water = water;
+    mismatched_water.sequence++;
+    require(!with_water.plan(thread, *water_frame, solid_water, original, area, mismatched_water),
+            "accepted water copied for another frame sequence");
+
+    const auto water_plan = with_water.plan(thread, *water_frame, solid_water, original, area, water);
+    require(water_plan && water_plan->climate
+            && water_plan->world.water == std::vector<std::optional<WaterTarget>>{
+                WaterTarget{IceCover::solid, 1}, WaterTarget{IceCover::open, 0}}
+            && water_plan->world.curtains == std::vector<std::optional<CurtainCover>>{
+                CurtainCover::frozen, CurtainCover::flowing, std::nullopt},
+            "owner frame did not plan climate, inland water, sea and curtains together");
+
     FieldObserverCallbacks closing(profiles.calendar, 0x140000000, thread);
     SessionFieldFixture closing_native;
     struct BlockedReturn {

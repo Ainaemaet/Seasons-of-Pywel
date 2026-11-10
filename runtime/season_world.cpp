@@ -838,11 +838,21 @@ bool FieldObserverCallbacks::queue_calendar_settings(const CalendarSettings& set
 
 std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     std::uint64_t thread, const CallbackSeasonFrame& captured, const WaterSettings& water_settings,
-    const OriginalClimateMap& original, ClimateTexelRect area)
+    const OriginalClimateMap& original, ClimateTexelRect area, const std::optional<CopiedFieldWater>& water)
 {
     const auto admission = admit();
     if (!admission || captured.lifetime_ != lifetime_ || !ingress_.allow_planning(thread)) {
         return std::nullopt;
+    }
+    auto frame = captured.frame_;
+    if (water) {
+        if (water->observer_lifetime != lifetime_ || water->selection != frame.selection
+            || water->sequence != frame.sequence) {
+            return std::nullopt;
+        }
+        frame.water = water->sites;
+        frame.contacts = water->contacts;
+        frame.upstream_feeds = water->upstream_feeds;
     }
     std::optional<CalendarSettings> edit;
     {
@@ -855,7 +865,7 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     if (edit) {
         session_.update_calendar_settings(*edit);
     }
-    auto planned = session_.plan(captured.frame_, water_settings, original, area);
+    auto planned = session_.plan(frame, water_settings, original, area);
     return open() && ingress_.allow_planning(thread) ? std::move(planned) : std::nullopt;
 }
 

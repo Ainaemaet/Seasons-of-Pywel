@@ -94,6 +94,12 @@ mark. It supplies synthetic contacts, weather, feed links and clock records to
 verify the combined decision path. The game integration must still qualify
 actual field snapshots, upstream ownership, and publication.
 
+The field callback can plan with a borrowed copy of water placements,
+contacts and curtain feeds from that frame. It requires the same observer
+lifetime, routed field selection and frame sequence before using the
+water. With no water copy the callback can still plan climate. The
+adapter must collect and hold the water copies for the call.
+
 The menu thread can queue its newest confirmed calendar edit for the existing
 field frame thread. A frame that finds the edit being written can continue
 with the existing settings. A changed setting retires pending climate

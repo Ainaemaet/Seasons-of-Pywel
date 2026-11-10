@@ -354,6 +354,17 @@ private:
     std::uint64_t lifetime_;
 };
 
+// Borrowed water copies from the owner of this exact frame. The adapter
+// retains the storage for the synchronous plan call.
+struct CopiedFieldWater {
+    std::uint64_t observer_lifetime;
+    RoutedClientFieldSelection selection;
+    std::uint64_t sequence;
+    std::span<const LocatedWaterSite> sites;
+    std::span<const WaterContact> contacts;
+    std::span<const std::optional<std::size_t>> upstream_feeds;
+};
+
 // A relay holds one stable callback object for its entire lifetime. Closing
 // stops admissions permanently. The transport separately proves that old
 // redirects are disabled and no native execution can enter or leave a relay.
@@ -368,7 +379,8 @@ public:
     bool queue_calendar_settings(const CalendarSettings& settings);
     std::optional<SeasonalFieldPlan> plan(std::uint64_t thread, const CallbackSeasonFrame& captured,
                                           const WaterSettings& water_settings, const OriginalClimateMap& original,
-                                          ClimateTexelRect area);
+                                          ClimateTexelRect area,
+                                          const std::optional<CopiedFieldWater>& water = {});
     void report_loss() noexcept;
     void close() noexcept;
     bool can_reclaim(bool relay_paths_drained) const noexcept;
