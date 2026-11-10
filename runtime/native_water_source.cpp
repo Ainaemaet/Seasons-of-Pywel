@@ -97,6 +97,38 @@ bool matches_active_body_key(const BoundNativeWaterToken& token, const NativeWat
         && resolution->token_argument == key && resolution->handle == handle;
 }
 
+bool fits_float(double value) noexcept
+{
+    return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+}
+
+bool matches_water_hit_horizontal(double raw, float origin, std::int16_t origin_tile,
+                                  float world, float local, std::int16_t tile) noexcept
+{
+    constexpr float tile_size = 1000.0f;
+    constexpr auto min_tile = std::numeric_limits<std::int16_t>::min();
+    constexpr auto max_tile = std::numeric_limits<std::int16_t>::max();
+    if (!fits_float(raw) || !std::isfinite(origin)) {
+        return false;
+    }
+
+    const auto rounded = static_cast<float>(raw);
+    const auto raw_tile = std::trunc(rounded / tile_size);
+    if (!(raw_tile >= min_tile && raw_tile <= max_tile)) {
+        return false;
+    }
+    const auto rebased = (rounded - raw_tile * tile_size) + origin;
+    const auto carry = std::trunc(rebased / tile_size);
+    if (!(carry >= min_tile && carry <= max_tile)) {
+        return false;
+    }
+
+    // Refuse wrapped tile indices before interpreting the converted packet.
+    const auto expected_tile = static_cast<int>(raw_tile) + origin_tile + static_cast<int>(carry);
+    const auto expected_local = rebased - carry * tile_size;
+    return tile == expected_tile && local == expected_local && world == tile * tile_size + expected_local;
+}
+
 bool matches_weak_owner(std::uint64_t link, CopiedNativeBytes copied_link,
                         std::uint64_t owner) noexcept
 {
@@ -517,7 +549,7 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
         || !present(copy.raw_hit, 0xa0) || copy.converter_input != copy.raw_hit.address
         || !present(copy.converted_hit, 0x48) || copy.query_output != copy.converted_hit.address
         || copy.converter_output != copy.query_output
-        || !present(copy.origin, 8) || image > max_address - water_hit_origin - 7
+        || !present(copy.origin, 0x10) || image > max_address - water_hit_origin - 0xf
         || copy.origin.address != image + water_hit_origin) {
         return std::nullopt;
     }
@@ -528,17 +560,25 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
         return std::nullopt;
     }
 
-    const auto raw_y = value_at<double>(copy.raw_hit.bytes, 0x18);
-    const auto origin_y = value_at<float>(copy.origin.bytes, 4);
-    const auto world_y = value_at<float>(copy.converted_hit.bytes, 0x0c);
-    if (!std::isfinite(raw_y) || std::abs(raw_y) > std::numeric_limits<float>::max()
-        || !std::isfinite(origin_y) || !std::isfinite(world_y)
-        || static_cast<float>(raw_y) + origin_y != world_y) {
+    const auto raw = copy.raw_hit.bytes;
+    const auto origin = copy.origin.bytes;
+    const auto converted = copy.converted_hit.bytes;
+    const auto position = value_at<std::array<float, 3>>(converted, 8);
+    const auto raw_y = value_at<double>(raw, 0x18);
+    const auto origin_y = value_at<float>(origin, 4);
+    if (!fits_float(raw_y) || !std::isfinite(origin_y) || !std::isfinite(position[1])
+        || static_cast<float>(raw_y) + origin_y != position[1]
+        || !matches_water_hit_horizontal(value_at<double>(raw, 0x10), value_at<float>(origin, 0),
+                                         value_at<std::int16_t>(origin, 0xc), position[0],
+                                         value_at<float>(converted, 0x14), value_at<std::int16_t>(converted, 0x20))
+        || !matches_water_hit_horizontal(value_at<double>(raw, 0x20), value_at<float>(origin, 8),
+                                         value_at<std::int16_t>(origin, 0xe), position[2],
+                                         value_at<float>(converted, 0x1c), value_at<std::int16_t>(converted, 0x22))) {
         return std::nullopt;
     }
 
     return ObservedWaterSurfaceHit{token, value_at<std::uint32_t>(active.body.bytes, 0x50),
-                                   copy.returned_body, copy.returned_top_shape, world_y};
+                                   copy.returned_body, copy.returned_top_shape, position};
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
@@ -887,13 +927,17 @@ std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
 std::optional<QualifiedNativeWaterSurface> qualify_native_water_surface(
     const ObservedWaterSource& source, const RetainedPamiCopy& retained,
     const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored,
-    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit) noexcept
+    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit,
+    WaterFootprintPoint mark) noexcept
 {
     const auto& shape = pose.shape;
     const auto& attachment = hit.token.token.attachment;
+    const auto& [x, y, z] = hit.world_position;
     if (shape.token != hit.token || shape.handle != hit.handle || shape.body != hit.body
-        || shape.shape != hit.top_shape || !std::isfinite(hit.world_y)
-        || attachment.image_base != source.image_base || attachment.source != source.lifetime()) {
+        || shape.shape != hit.top_shape || !std::isfinite(y)
+        || attachment.image_base != source.image_base || attachment.source != source.lifetime()
+        || !fits_float(mark.world_x) || !fits_float(mark.world_z)
+        || x != static_cast<float>(mark.world_x) || z != static_cast<float>(mark.world_z)) {
         return std::nullopt;
     }
 
@@ -901,7 +945,7 @@ std::optional<QualifiedNativeWaterSurface> qualify_native_water_surface(
     if (!placement) {
         return std::nullopt;
     }
-    return QualifiedNativeWaterSurface{*placement, pose, hit.world_y};
+    return QualifiedNativeWaterSurface{*placement, pose, hit.world_position};
 }
 
 }  // namespace pywel

@@ -236,12 +236,12 @@ struct ObservedWaterSurfaceHit {
     std::uint32_t handle;
     std::uint64_t body;
     std::uint64_t top_shape;
-    float world_y;
+    std::array<float, 3> world_position;
 };
 
 // Copies come from one guarded query and its classification. The caller
-// retains the native lifetimes. This reports the hit Y before the clearance
-// query, independently of authored geometry or player movement.
+// retains the native lifetimes. The position is from the first hit before
+// the clearance query, in the converted packet's world coordinate frame.
 std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
@@ -510,15 +510,17 @@ std::optional<AuthoredWaterIdentity> qualify_native_water_origin(
 struct QualifiedNativeWaterSurface {
     AuthoredWaterIdentity placement;
     ObservedWaterBodyPose pose;
-    float fluid_hit_y;
+    std::array<float, 3> fluid_hit_position;
 };
 
 // Join matched observations while the collector owns the same Scene,
 // attachment, world, body and shape. The placement views the copied source
-// path. The hit's height is separate from render and collision geometry.
+// path. The mark must already use the hit's world coordinate frame.
+// This qualifies one sample at the mark, independently of the opening area.
 std::optional<QualifiedNativeWaterSurface> qualify_native_water_surface(
     const ObservedWaterSource& source, const RetainedPamiCopy& retained,
     const DeliveredWaterAsset& delivered, const AuthoredWaterAsset& authored,
-    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit) noexcept;
+    const ObservedWaterBodyPose& pose, const ObservedWaterSurfaceHit& hit,
+    WaterFootprintPoint mark) noexcept;
 
 }  // namespace pywel

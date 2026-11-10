@@ -599,15 +599,25 @@ struct WaterSourceFixture {
         constexpr std::uint64_t converted_hit_address = 0x3f0000;
         std::array<std::uint8_t, 0xa0> raw_hit{};
         std::array<std::uint8_t, 0x58> converted_hit{};
-        std::array<std::uint8_t, 8> origin{};
+        std::array<std::uint8_t, 0x10> origin{};
+        constexpr double raw_x = -15999.5;
         constexpr double raw_y = 508.2500001;
-        constexpr float origin_y = 6.125f;
-        constexpr float world_y = 514.375f;
+        constexpr std::array world_position{-10141.0f, 514.375f, -4437.0f};
+        put(raw_hit, 0x10, raw_x);
         put(raw_hit, 0x18, raw_y);
+        put(raw_hit, 0x20, 3420.25);
         put(raw_hit, 0x60, token.token);
-        put(converted_hit, 0x0c, world_y);
+        put(converted_hit, 8, world_position);
+        put(converted_hit, 0x14, -141.0f);
+        put(converted_hit, 0x1c, 563.0f);
+        put(converted_hit, 0x20, std::int16_t{-10});
+        put(converted_hit, 0x22, std::int16_t{-5});
         put(converted_hit, 0x40, token.token);
-        put(origin, 4, origin_y);
+        put(origin, 0, -141.5f);
+        put(origin, 4, 6.125f);
+        put(origin, 8, 142.75f);
+        put(origin, 0xc, std::int16_t{6});
+        put(origin, 0xe, std::int16_t{-8});
         const NativeWaterSurfaceHitCopy surface_hit{
             0x7d80a7, 0x3cfc743, 0x7d80cf, 0x3cfad2a, 0x3513d27, true, 8,
             query_receiver, query_receiver, token.token, converted_hit_address, raw_hit_address,
@@ -620,9 +630,9 @@ struct WaterSourceFixture {
         };
         const auto surface = match_surface(surface_hit);
         require(surface && surface->body == active.body.address && surface->handle == handle
-                && surface->top_shape == shape_address && surface->world_y == world_y
-                && surface->world_y != translation[1],
-                "classified water hit did not yield its converted Y");
+                && surface->top_shape == shape_address && surface->world_position == world_position
+                && surface->world_position[1] != translation[1],
+                "classified water hit did not yield its converted position");
         verify_surface_binding(source, asset, delivery, *pose, *surface);
         auto unrelated_hit = surface_hit;
         unrelated_hit.query_return_rva = 0x7d816f;
@@ -651,9 +661,28 @@ struct WaterSourceFixture {
         put(converted_hit, 0x40, token.token + 1);
         require(!match_surface(surface_hit), "water surface admitted a different converted key");
         put(converted_hit, 0x40, token.token);
-        put(converted_hit, 0x0c, world_y + 1.0f);
+        put(converted_hit, 0x0c, world_position[1] + 1.0f);
         require(!match_surface(surface_hit), "water surface admitted a different converted height");
-        put(converted_hit, 0x0c, world_y);
+        put(converted_hit, 0x0c, world_position[1]);
+        put(converted_hit, 0x08, world_position[0] + 1.0f);
+        require(!match_surface(surface_hit), "water surface admitted an altered world X");
+        put(converted_hit, 0x08, world_position[0]);
+        put(converted_hit, 0x1c, -437.0f);
+        require(!match_surface(surface_hit), "water surface admitted an altered local Z");
+        put(converted_hit, 0x1c, 563.0f);
+        put(converted_hit, 0x20, std::int16_t{-9});
+        require(!match_surface(surface_hit), "water surface omitted the negative tile carry");
+        put(converted_hit, 0x20, std::int16_t{-10});
+        put(origin, 0xc, std::int16_t{-32768});
+        put(converted_hit, 0x20, std::int16_t{32752});
+        put(converted_hit, 0x08, 32751860.0f);
+        require(!match_surface(surface_hit), "water surface admitted a wrapped tile index");
+        put(origin, 0xc, std::int16_t{6});
+        put(converted_hit, 0x20, std::int16_t{-10});
+        put(converted_hit, 0x08, world_position[0]);
+        put(raw_hit, 0x10, -32769000.0);
+        require(!match_surface(surface_hit), "water surface admitted an out-of-range raw X tile");
+        put(raw_hit, 0x10, raw_x);
         put(raw_hit, 0x18, std::numeric_limits<double>::max());
         require(!match_surface(surface_hit), "water surface admitted an out-of-range raw height");
         put(raw_hit, 0x18, std::numeric_limits<double>::quiet_NaN());
@@ -864,15 +893,23 @@ struct WaterSourceFixture {
                                 const DeliveredWaterAsset& delivery, const ObservedWaterBodyPose& pose,
                                 const ObservedWaterSurfaceHit& hit) const
     {
+        constexpr WaterFootprintPoint mark{-10141, -4437};
         const auto qualify = [&](const ObservedWaterSource& placement, const DeliveredWaterAsset& package,
                                  const ObservedWaterBodyPose& body_pose, const ObservedWaterSurfaceHit& sample) {
-            return qualify_native_water_surface(placement, retained, package, asset, body_pose, sample);
+            return qualify_native_water_surface(placement, retained, package, asset, body_pose, sample, mark);
         };
         const auto result = qualify(source, delivery, pose, hit);
         const AuthoredWaterIdentity expected{asset.root, asset.pami_path, source.scene_uuid};
         require(result && result->placement == expected && result->pose.translation == pose.translation
-                && result->fluid_hit_y == hit.world_y && result->fluid_hit_y != result->pose.translation[1],
+                && result->fluid_hit_position == hit.world_position
+                && result->fluid_hit_position[1] != result->pose.translation[1],
                 "same-placement body and fluid hit were not joined");
+        const auto wrong_mark = WaterFootprintPoint{mark.world_x, mark.world_z + 1};
+        require(!qualify_native_water_surface(source, retained, delivery, asset, pose, hit, wrong_mark),
+                "surface from another point on the same body was joined");
+        const auto invalid_mark = WaterFootprintPoint{std::numeric_limits<double>::max(), mark.world_z};
+        require(!qualify_native_water_surface(source, retained, delivery, asset, pose, hit, invalid_mark),
+                "out-of-range mark was joined");
 
         auto other_scene = source;
         other_scene.scene_address++;

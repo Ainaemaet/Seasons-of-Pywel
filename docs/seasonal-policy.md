@@ -192,7 +192,9 @@ address and PAMI lifetime with the selected attachment through token
 creation and world binding. It checks that the body pose and classified
 fluid hit came from the same bound token, full handle, body and top shape.
 The named placement still requires its original package delivery. The
-join keeps measured fluid Y separate from the body's translation.
+join requires the hit's X and Z to equal the mark rounded to the
+packet's float precision. It keeps measured fluid Y separate from the
+body's translation.
 
 The gameplay adapter still needs a protected observation of the live
 compound and a hit at the marked point before it can admit the registered
@@ -418,13 +420,18 @@ The fields are +0xb90 and +0xbe0 relative to the whole world.
 In the pinned executable, the query returning at 0x7d80a7 requires a
 hit and classification 8 from the same receiver. Classification
 takes the converted packet's key at +0x40. The route reads the
-original hit's Y at +0x0c before its separate clearance query.
+original hit's XYZ at +0x08 before its separate clearance query.
 The converter rounds raw +0x18 to float, then adds the current
-origin Y at RVA 0x71c08f4. Its +0x60 raw key reaches the top-shape
+origin Y at RVA 0x71c08f4. For X and Z it splits the rounded raw
+position into 1000-unit tiles using truncation toward zero, adds
+the origin tile and local offsets, and normalizes the local carry.
+The offline matcher checks the stored tile, local and recombined
+values and rejects a wrapped tile. Its +0x60 raw key reaches the top-shape
 accessor, which reads body +0x78 before any child selection. The
 offline matcher checks the copied query, classification and active
-body identity together. Its result reports this hit's Y, separate
-from the authored render height and the stored collision shape top.
+body identity together. Its result reports the hit position in
+the converted packet's frame. The height stays separate from the
+authored render height and the stored collision shape top.
 
 The current player-owned caller and the consumer of its final
 contact state still need qualification. No live capture has linked
