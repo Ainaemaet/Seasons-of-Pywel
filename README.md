@@ -190,8 +190,17 @@ The Windows backend prepares private render-target views, per-buffer
 allocators, a command list and a fence from the bound game device. It
 records the transition into render-target state and back to present,
 then submits on the same direct queue. The CPU COM fixture exercises
-this path without creating a graphics device. The Almanac draw callback
-and live frame and input transport still need integration.
+this path without creating a graphics device. A private ImGui context
+runs the original Almanac view and passes its geometry and font texture
+requests to a synchronous renderer. It uses the upstream Dear ImGui
+core at commit 3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c. Include
+its MIT license with any distribution containing that core.
+
+The CPU draw sink verifies the frame output without a graphics device.
+The DX12 renderer must keep font uploads outside Present. The upstream
+example renderer can wait for a texture upload from its draw function.
+The live frame and input adapter and actual pixel output still need
+verification.
 
 ## Optional ReShade Field Almanac preview
 
