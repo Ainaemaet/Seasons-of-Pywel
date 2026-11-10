@@ -254,8 +254,10 @@ a copied button mask from the selected controller. It masks only
 Almanac-owned presses, preserves unhandled controls, and reseeds held
 buttons when the selected controller changes. The CPU replay checks
 that a captured press activates an ImGui control exactly once. The
-composed Almanac owns both copied-input adapters for its window. Native
-input capture, the ordinary resize interval, and pixel output still
+composed Almanac owns both copied-input adapters for its window. A
+private mutex protects input state and its transfer into ImGui. Drawing,
+native calls and profile access happen after that lock is released.
+Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 
 ## Optional ReShade Field Almanac preview

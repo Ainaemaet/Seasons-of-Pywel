@@ -1,7 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "almanac_imgui_frame.hpp"
-#include "almanac_input.hpp"
+#include "almanac_window_input.hpp"
 
 #include "field_almanac_view.hpp"
 
@@ -42,7 +42,7 @@ struct AlmanacImGuiFrame::View {
 };
 
 AlmanacImGuiFrame::AlmanacImGuiFrame(void* profile_module, AlmanacTextureRequests textures,
-                                     AlmanacDrawDataSink sink, void* sink_context, AlmanacInput* input) noexcept
+                                     AlmanacDrawDataSink sink, void* sink_context, AlmanacWindowInput* input) noexcept
     : profile_module_(profile_module), textures_(textures), sink_(sink), sink_context_(sink_context), input_(input)
 {
 }

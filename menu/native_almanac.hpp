@@ -1,13 +1,13 @@
 #pragma once
 
-#include "almanac_gamepad_windows.hpp"
-#include "almanac_keyboard_windows.hpp"
+#include "almanac_window_input.hpp"
 #include "d3d12_almanac_geometry.hpp"
 
 namespace pywel::menu {
 
 // The event source must serialize these calls and keep the game objects valid
-// through accept_creation and prepare. The caller controls menu visibility.
+// through accept_creation and prepare. Input has its own synchronization.
+// The caller controls menu visibility.
 class NativeAlmanac {
 public:
     explicit NativeAlmanac(std::uint64_t window) noexcept;
@@ -15,9 +15,7 @@ public:
     NativeAlmanac(const NativeAlmanac&) = delete;
     NativeAlmanac& operator=(const NativeAlmanac&) = delete;
 
-    AlmanacInput& input() noexcept;
-    AlmanacKeyboard& keyboard() noexcept;
-    AlmanacGamepad& gamepad() noexcept;
+    AlmanacWindowInput& input() noexcept;
     bool accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept;
     bool prepare(void* profile_module, const AlmanacGeometryBytecode& bytecode) noexcept;
     // Run maintenance outside Present between completed CPU frame callbacks.
@@ -37,9 +35,7 @@ private:
 
     AlmanacD3D12Backend backend_;
     NativeAlmanacFrameResources frames_;
-    AlmanacInput input_;
-    AlmanacKeyboard keyboard_;
-    AlmanacGamepad gamepad_;
+    AlmanacWindowInput input_;
     std::unique_ptr<Renderer> renderer_;
     enum class Retirement { none, resize, teardown };
     Retirement retirement_ = Retirement::none;

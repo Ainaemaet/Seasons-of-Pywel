@@ -8,8 +8,11 @@
 #include "almanac_imgui_frame.hpp"
 #include "almanac_input.hpp"
 #include "almanac_keyboard_windows.hpp"
+#include "almanac_window_input.hpp"
 
+#include <atomic>
 #include <iostream>
+#include <thread>
 #include <stdexcept>
 
 namespace {
@@ -161,7 +164,8 @@ public:
         ImGui::SetCurrentContext(previous_);
     }
 
-    bool begin(AlmanacInput& input)
+    template<typename Input>
+    bool begin(Input& input)
     {
         const bool focused = input.apply(ImGui::GetIO());
         ImGui::NewFrame();
@@ -363,6 +367,53 @@ void check_physical_keyboard_ownership()
             "renderer retirement lost a captured physical release");
 }
 
+void check_window_input_handoff()
+{
+    constexpr std::uint64_t window = 0xa345;
+    const AlmanacKeyboardEvent shift{AlmanacKey::shift, 0x2a, true, false};
+    const AlmanacKeyboardEvent shift_up{std::nullopt, 0x2a, false, false};
+    const AlmanacKeyboardEvent one{AlmanacKey::one, 0x02, true, false};
+    const AlmanacKeyboardEvent one_up{std::nullopt, 0x02, false, false};
+    InputReplay replay;
+    AlmanacWindowInput input{window};
+    input.set_renderer_ready(true);
+    require(input.set_focus(window, true) && input.set_open(window, true)
+            && input.keyboard(window, shift), "window input fixture could not capture a modifier");
+    replay.begin(input);
+    require(ImGui::GetIO().KeyShift, "window input did not reach the private ImGui frame");
+    ImGui::EndFrame();
+    input.controller(window, 0);
+    replay.begin(input);
+    require(ImGui::GetIO().KeyShift, "controller connection discarded a held keyboard modifier");
+    ImGui::EndFrame();
+    input.disconnect_controller(window);
+    require(input.keyboard(window, shift_up), "disconnect lost the captured modifier release");
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> valid{true};
+    std::thread producer([&] {
+        for (unsigned index = 0; index < 1000; ++index) {
+            if (!input.keyboard(window, one) || !input.keyboard(window, one_up)
+                || input.keyboard(window + 1, one)) {
+                valid.store(false);
+            }
+        }
+        done.store(true);
+    });
+    do {
+        replay.begin(input);
+        ImGui::EndFrame();
+    } while (!done.load());
+    producer.join();
+    replay.begin(input);
+    require(valid.load() && !ImGui::IsKeyDown(ImGuiKey_1) && !ImGui::GetIO().KeyShift,
+            "concurrent input transfer lost ownership or left a key held");
+    ImGui::EndFrame();
+    require(input.keyboard(window, one) && input.set_open(window, false)
+            && input.keyboard(window, one_up) && !input.keyboard(window, one),
+            "window input closing changed the owner of a paired release");
+}
+
 void check_copied_gamepad()
 {
     constexpr std::uint64_t window = 0x89ab;
@@ -440,6 +491,7 @@ try {
     check_controller_and_overflow();
     check_copied_keyboard_messages();
     check_physical_keyboard_ownership();
+    check_window_input_handoff();
     check_copied_gamepad();
     check_controller_activation();
     std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";

@@ -1171,14 +1171,14 @@ void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_fram
     require(!menu.prepare(GetModuleHandleW(nullptr), bytecode), "duplicate preparation replaced the renderer");
     require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
             && !menu.input().set_open(events.window, true), "closed or unfocused menu submitted a frame");
-    require(menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true),
+    require(menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
             "the prepared menu could not open");
     const AlmanacKeyboardEvent shift_down{AlmanacKey::shift, 0x2a, true, false};
     const AlmanacKeyboardEvent shift_up{std::nullopt, 0x2a, false, false};
-    require(!menu.keyboard().route(events.window + 1, shift_down)
-            && menu.keyboard().route(events.window, shift_down)
-            && menu.keyboard().route(events.window, shift_up)
-            && menu.gamepad().route(events.window, 0) == 0,
+    require(!menu.input().keyboard(events.window + 1, shift_down)
+            && menu.input().keyboard(events.window, shift_down)
+            && menu.input().keyboard(events.window, shift_up)
+            && menu.input().controller(events.window, 0) == 0,
             "the composed owner's copied input adapters did not preserve window ownership");
 
     require(menu.draw(events.present, 0) == Result::skipped && d.commands_seen == 0
@@ -1205,12 +1205,12 @@ void check_composed_menu(const AlmanacGeometryBytecode& bytecode, bool lose_fram
     }
 
     if (!lose_frame_signal) {
-        require(menu.input().key(events.window, AlmanacKey::down, true), "visible renderer did not own the key");
+        require(menu.input().keyboard(events.window, {AlmanacKey::down, 0x150, true, false}), "visible renderer did not own the key");
     }
     require(!d.retire(menu) && menu.begin_teardown(events.teardown) && !d.advance_fonts(menu)
             && menu.draw(events.present, 1) == Result::skipped, "teardown admitted a new frame");
     require(!menu.input().visible() && !menu.input().set_open(events.window, true)
-            && (lose_frame_signal || menu.input().key(events.window, AlmanacKey::down, false)),
+            && (lose_frame_signal || menu.input().keyboard(events.window, {std::nullopt, 0x150, false, false})),
             "teardown left input capture active or lost the paired release");
     require(!d.retire(menu) && d.font.last_signal == 2 && d.font.heap.references == 2
             && d.buffers[0].references == 3, "teardown released resources before atlas retirement");
@@ -1230,7 +1230,7 @@ void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
     NativeAlmanac menu{events.window};
     using Result = AlmanacFrameResult;
     require(menu.accept_creation(events.creation, 2) && menu.prepare(GetModuleHandleW(nullptr), bytecode)
-            && menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true),
+            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true),
             "recording failure fixture could not prepare");
     d.fail_frame_reset = true;
     require(menu.draw(events.present, 0) == Result::skipped && d.frame_executes == 0
@@ -1248,7 +1248,7 @@ void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
     using Result = AlmanacFrameResult;
     const auto module = GetModuleHandleW(nullptr);
     require(menu.accept_creation(events.creation, 2) && menu.prepare(module, bytecode)
-            && menu.keyboard().focus(events.window, true) && menu.input().set_open(events.window, true)
+            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
             && menu.draw(events.present, 0) == Result::skipped && d.advance_fonts(menu),
             "composed resize fixture could not schedule its first atlas");
     d.font.completed = 1;

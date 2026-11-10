@@ -10,7 +10,7 @@ struct ImGuiContext;
 
 namespace pywel::menu {
 
-class AlmanacInput;
+class AlmanacWindowInput;
 
 // Observe requests and publish completed textures. Never wait for or submit
 // GPU work from this callback. Copy any pending data needed after the call.
@@ -22,7 +22,7 @@ using AlmanacDrawDataSink = bool (*)(void*, const AlmanacD3D12Target&, ImDrawDat
 class AlmanacImGuiFrame {
 public:
     AlmanacImGuiFrame(void* profile_module, AlmanacTextureRequests textures,
-                       AlmanacDrawDataSink sink, void* sink_context, AlmanacInput* input = nullptr) noexcept;
+                       AlmanacDrawDataSink sink, void* sink_context, AlmanacWindowInput* input = nullptr) noexcept;
     ~AlmanacImGuiFrame();
 
     bool initialize() noexcept;
@@ -38,7 +38,7 @@ private:
     AlmanacTextureRequests textures_;
     AlmanacDrawDataSink sink_;
     void* sink_context_;
-    AlmanacInput* input_;
+    AlmanacWindowInput* input_;
     std::unique_ptr<View> view_;
 };
 

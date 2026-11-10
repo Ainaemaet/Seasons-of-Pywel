@@ -24,7 +24,7 @@ d3d12::ComOwner<ID3D12CommandQueue> retain_queue(ID3D12CommandQueue& queue) noex
 }  // namespace
 
 struct NativeAlmanac::Renderer {
-    Renderer(ID3D12CommandQueue& direct_queue, void* module, AlmanacInput& input) noexcept
+    Renderer(ID3D12CommandQueue& direct_queue, void* module, AlmanacWindowInput& input) noexcept
         : queue(retain_queue(direct_queue)), atlas(*queue),
           geometry(lookup, this), frame(module, observe, draw_data, this, &input)
     {
@@ -52,26 +52,15 @@ struct NativeAlmanac::Renderer {
 };
 
 NativeAlmanac::NativeAlmanac(std::uint64_t window) noexcept
-    : backend_(record, this), frames_(window, backend_), input_(window),
-      keyboard_(input_, window), gamepad_(input_, window)
+    : backend_(record, this), frames_(window, backend_), input_(window)
 {
 }
 
 NativeAlmanac::~NativeAlmanac() = default;
 
-AlmanacInput& NativeAlmanac::input() noexcept
+AlmanacWindowInput& NativeAlmanac::input() noexcept
 {
     return input_;
-}
-
-AlmanacKeyboard& NativeAlmanac::keyboard() noexcept
-{
-    return keyboard_;
-}
-
-AlmanacGamepad& NativeAlmanac::gamepad() noexcept
-{
-    return gamepad_;
 }
 
 bool NativeAlmanac::accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept

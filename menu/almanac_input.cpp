@@ -171,6 +171,12 @@ bool AlmanacInput::apply(ImGuiIO& io) noexcept
         io.ClearEventsQueue();
         io.ClearInputKeys();
         io.AddFocusEvent(visible());
+        if (visible()) {
+            for (const auto modifier : {AlmanacKey::shift, AlmanacKey::control}) {
+                const auto index = static_cast<std::size_t>(modifier);
+                io.AddKeyEvent(key_map[index], routes_[index] == Route::menu);
+            }
+        }
     }
     if (visible() && controller_) {
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;

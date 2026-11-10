@@ -1,0 +1,34 @@
+#pragma once
+
+#include "almanac_gamepad_windows.hpp"
+#include "almanac_keyboard_windows.hpp"
+
+#include <mutex>
+
+namespace pywel::menu {
+
+// One state for the owned game window. Input callbacks and the render thread
+// serialize only input state and the transfer into ImGui. No draw, file or
+// native callback runs while the input mutex is held.
+class AlmanacWindowInput {
+public:
+    explicit AlmanacWindowInput(std::uint64_t window) noexcept;
+    void set_renderer_ready(bool ready) noexcept;
+    bool set_open(std::uint64_t window, bool open) noexcept;
+    bool set_focus(std::uint64_t window, bool focused,
+                   std::span<const AlmanacKeyboardEvent> held = {},
+                   std::span<const AlmanacKey> pad_held = {}) noexcept;
+    bool keyboard(std::uint64_t window, const AlmanacKeyboardEvent& event) noexcept;
+    std::uint16_t controller(std::uint64_t window, std::uint16_t buttons) noexcept;
+    void disconnect_controller(std::uint64_t window) noexcept;
+    bool visible() const noexcept;
+    bool apply(ImGuiIO& io) noexcept;
+
+private:
+    mutable std::mutex mutex_;
+    AlmanacInput input_;
+    AlmanacKeyboard keyboard_;
+    AlmanacGamepad gamepad_;
+};
+
+}  // namespace pywel::menu
