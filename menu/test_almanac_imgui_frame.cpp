@@ -9,8 +9,10 @@
 #include "almanac_input.hpp"
 #include "almanac_keyboard_windows.hpp"
 #include "almanac_window_input.hpp"
+#include "native_controller.hpp"
 
 #include <atomic>
+#include <cstring>
 #include <iostream>
 #include <thread>
 #include <stdexcept>
@@ -414,6 +416,84 @@ void check_window_input_handoff()
             "window input closing changed the owner of a paired release");
 }
 
+void check_native_controller_poll()
+{
+    static_assert(sizeof(XINPUT_STATE) == 16 && XUSER_MAX_COUNT == 4);
+    static_assert(ERROR_DEVICE_NOT_CONNECTED == 0x48f);
+    const AlmanacControllerIdentity selected{0x10000, 7, 2};
+    std::array<std::uint8_t, 0x24> producer{};
+    std::memcpy(producer.data() + 0x20, &selected.user_index, sizeof(selected.user_index));
+    std::array<std::uint8_t, 16> state{0x44, 0x33, 0x22, 0x11, 0x01, 0x10,
+                                      0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x25, 0x46};
+    NativeAlmanacControllerPoll poll{
+        {selected.generation, {selected.producer, producer}},
+        {selected.generation, {selected.producer, producer}},
+        0x30d6c87, 0x30d6c8d, selected.user_index, 0, 0x20000, {0x20000, state},
+    };
+    const auto match = match_almanac_controller_poll(selected, poll);
+    require(match && match->state && *match->state == state
+            && match->source.producer == selected.producer
+            && match->source.generation == selected.generation
+            && match->source.user_index == selected.user_index,
+            "the selected native poll did not retain the full packet");
+    for (unsigned defect = 0; defect < 9; ++defect) {
+        auto bad = poll;
+        switch (defect) {
+        case 0: ++bad.before.generation; break;
+        case 1: ++bad.after.generation; break;
+        case 2: ++bad.before.producer.address; break;
+        case 3: ++bad.after.producer.address; break;
+        case 4: ++bad.user_argument; break;
+        case 5: bad.call_rva = 0x30da6a8; break;
+        case 6: bad.return_rva = 0x30d7228; break;
+        case 7: ++bad.output_argument; break;
+        case 8: bad.output.bytes = std::span{state}.first(15); break;
+        }
+        require(!match_almanac_controller_poll(selected, bad),
+                "a foreign, stale or partial native controller poll matched");
+    }
+    auto changed_producer = producer;
+    changed_producer[0x20] = 3;
+    poll.after.producer.bytes = changed_producer;
+    require(!match_almanac_controller_poll(selected, poll),
+            "controller selection changed across the poll without being refused");
+    poll.after.producer.bytes = producer;
+    poll.result = ERROR_DEVICE_NOT_CONNECTED;
+    poll.output = {};
+    poll.output_argument = 0;
+    const auto missing = match_almanac_controller_poll(selected, poll);
+    require(missing && !missing->state, "a qualified disconnect needed an undefined output packet");
+    poll.result = ERROR_INVALID_PARAMETER;
+    require(!match_almanac_controller_poll(selected, poll), "a failed poll became an input or disconnect sample");
+
+    constexpr std::uint64_t window = 0xb456;
+    AlmanacWindowInput input{window};
+    input.set_renderer_ready(true);
+    require(input.set_focus(window, true) && input.set_open(window, true)
+            && !input.controller_poll(window, poll)
+            && !input.set_controller_source(window + 1, selected)
+            && input.set_controller_source(window, selected), "native source binding admitted another window");
+    poll.result = ERROR_SUCCESS;
+    poll.output_argument = 0x20000;
+    poll.output = {0x20000, state};
+    const auto initial = input.controller_poll(window, poll);
+    require(initial && initial->state && *initial->state == state, "initial held controller buttons were masked");
+    state[4] = 0;
+    state[5] = 0;
+    input.controller_poll(window, poll);
+    state[4] = 1;
+    state[5] = 0x10;
+    const auto pressed = input.controller_poll(window, poll);
+    auto masked = state;
+    masked[4] = 0;
+    masked[5] = 0;
+    require(pressed && pressed->state && *pressed->state == masked
+            && !input.controller_poll(window + 1, poll),
+            "native button masking changed packet metadata, triggers or sticks");
+    require(input.set_controller_source(window, AlmanacControllerIdentity{selected.producer, 8, 2})
+            && !input.controller_poll(window, poll), "retired producer generation still supplied menu input");
+}
+
 void check_copied_gamepad()
 {
     constexpr std::uint64_t window = 0x89ab;
@@ -492,6 +572,7 @@ try {
     check_copied_keyboard_messages();
     check_physical_keyboard_ownership();
     check_window_input_handoff();
+    check_native_controller_poll();
     check_copied_gamepad();
     check_controller_activation();
     std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";

@@ -3,7 +3,7 @@
 namespace pywel::menu {
 
 AlmanacWindowInput::AlmanacWindowInput(std::uint64_t window) noexcept
-    : input_(window), keyboard_(input_, window), gamepad_(input_, window)
+    : window_(window), input_(window), keyboard_(input_, window), gamepad_(input_, window)
 {}
 
 void AlmanacWindowInput::set_renderer_ready(bool ready) noexcept
@@ -42,6 +42,42 @@ void AlmanacWindowInput::disconnect_controller(std::uint64_t window) noexcept
 {
     const std::lock_guard lock{mutex_};
     gamepad_.disconnect(window);
+}
+
+bool AlmanacWindowInput::set_controller_source(
+    std::uint64_t window, std::optional<AlmanacControllerIdentity> source) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    if (window == 0 || window != window_ || (source && (source->producer == 0
+        || source->generation == 0 || source->user_index >= 4))) {
+        return false;
+    }
+    if (controller_source_ != source) {
+        gamepad_.disconnect(window);
+        controller_source_ = source;
+    }
+    return true;
+}
+
+std::optional<ObservedAlmanacControllerPoll> AlmanacWindowInput::controller_poll(
+    std::uint64_t window, const NativeAlmanacControllerPoll& poll) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    if (window == 0 || window != window_ || !controller_source_) {
+        return std::nullopt;
+    }
+    auto sample = match_almanac_controller_poll(*controller_source_, poll);
+    if (!sample) {
+        return std::nullopt;
+    }
+    if (sample->state) {
+        const auto buttons = native_bytes::value_at<std::uint16_t>(*sample->state, 4);
+        const auto forwarded = gamepad_.route(window, buttons);
+        std::memcpy(sample->state->data() + 4, &forwarded, sizeof(forwarded));
+    } else {
+        gamepad_.disconnect(window);
+    }
+    return sample;
 }
 
 bool AlmanacWindowInput::visible() const noexcept

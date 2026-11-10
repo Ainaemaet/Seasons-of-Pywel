@@ -2,6 +2,7 @@
 
 #include "almanac_gamepad_windows.hpp"
 #include "almanac_keyboard_windows.hpp"
+#include "native_controller.hpp"
 
 #include <mutex>
 
@@ -21,14 +22,19 @@ public:
     bool keyboard(std::uint64_t window, const AlmanacKeyboardEvent& event) noexcept;
     std::uint16_t controller(std::uint64_t window, std::uint16_t buttons) noexcept;
     void disconnect_controller(std::uint64_t window) noexcept;
+    bool set_controller_source(std::uint64_t window, std::optional<AlmanacControllerIdentity> source) noexcept;
+    std::optional<ObservedAlmanacControllerPoll> controller_poll(
+        std::uint64_t window, const NativeAlmanacControllerPoll& poll) noexcept;
     bool visible() const noexcept;
     bool apply(ImGuiIO& io) noexcept;
 
 private:
+    const std::uint64_t window_;
     mutable std::mutex mutex_;
     AlmanacInput input_;
     AlmanacKeyboard keyboard_;
     AlmanacGamepad gamepad_;
+    std::optional<AlmanacControllerIdentity> controller_source_;
 };
 
 }  // namespace pywel::menu

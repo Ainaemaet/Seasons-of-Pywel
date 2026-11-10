@@ -249,7 +249,12 @@ Physical aliases keep a normalized key held until the last alias is
 released. The focus snapshot preserves retained presses and treats a
 replacement physical key as gameplay input. System messages take their
 existing route. Numeric text must carry its
-originating menu-owned key. The Windows gamepad adapter uses
+originating menu-owned key. The pinned controller matcher qualifies the
+native XInput poll against one selected producer lifetime and user index.
+Its synchronized route returns a copied packet with only menu-owned
+button bits removed. Packet number, triggers and sticks are preserved.
+Binding that producer to the player's current controller still needs
+native observation. The Windows gamepad adapter uses
 a copied button mask from the selected controller. It masks only
 Almanac-owned presses, preserves unhandled controls, and reseeds held
 buttons when the selected controller changes. The CPU replay checks
