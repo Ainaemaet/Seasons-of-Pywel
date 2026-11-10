@@ -159,6 +159,14 @@ uses the same profile format as the calendar checker. The editor runs from
 the local file and exports a draft for review. In-game drawing, input and
 settings application still need a verified adapter.
 
+## Built-in Field Almanac
+
+The planned in-game menu runs from the Pywel ASI. It uses the independent
+Almanac artwork, controls and profile format, with drawing and input owned
+by the game adapter. The shared view is in `menu/field_almanac_view.hpp`.
+The native frame and input adapter still needs implementation and gameplay
+validation. The ReShade add-on is an optional visual preview.
+
 ## Optional ReShade Field Almanac preview
 
 The independent in-game preview builds as a separate x64 ReShade add-on.
