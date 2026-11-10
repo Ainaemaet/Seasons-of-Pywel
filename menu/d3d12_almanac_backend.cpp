@@ -7,6 +7,7 @@
 
 #include "d3d12_almanac_backend.hpp"
 
+#include <cstring>
 #include <limits>
 #include <new>
 
@@ -240,6 +241,203 @@ bool AlmanacD3D12Backend::signal(std::uint64_t value) noexcept
 void AlmanacD3D12Backend::release() noexcept
 {
     resources_.reset();
+}
+
+struct AlmanacD3D12FontUpload::Resources {
+    ComOwner<ID3D12CommandQueue> queue;
+    ComOwner<ID3D12Device> device;
+    ComOwner<ID3D12Resource> texture;
+    ComOwner<ID3D12DescriptorHeap> descriptors;
+    ComOwner<ID3D12Resource> staging;
+    ComOwner<ID3D12Fence> fence;
+    ComOwner<ID3D12CommandAllocator> allocator;
+    ComOwner<ID3D12GraphicsCommandList> commands;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor{};
+    bool fenced = false;
+    bool ready = false;
+};
+
+AlmanacD3D12FontUpload::AlmanacD3D12FontUpload() noexcept = default;
+AlmanacD3D12FontUpload::~AlmanacD3D12FontUpload() = default;
+
+AlmanacFontSubmission AlmanacD3D12FontUpload::submit(ID3D12CommandQueue* queue, std::uint32_t width,
+                                                  std::uint32_t height, std::span<const std::byte> rgba) noexcept
+{
+    constexpr std::uint32_t bytes_per_pixel = 4;
+    constexpr std::uint32_t alignment = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    if (resources_ || !queue || width == 0 || height == 0 || width > max_dimension || height > max_dimension
+        || rgba.size() != static_cast<std::size_t>(width) * height * bytes_per_pixel) {
+        return AlmanacFontSubmission::rejected;
+    }
+    D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    queue->lpVtbl->GetDesc(queue, &queue_desc);
+    if (queue_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT || queue_desc.NodeMask > 1) {
+        return AlmanacFontSubmission::rejected;
+    }
+
+    std::unique_ptr<Resources> next{new (std::nothrow) Resources};
+    if (!next) {
+        return AlmanacFontSubmission::rejected;
+    }
+    next->device = device_of(queue);
+    if (!next->device) {
+        return AlmanacFontSubmission::rejected;
+    }
+    queue->lpVtbl->AddRef(queue);
+    next->queue.reset(queue);
+    auto* device = next->device.get();
+
+    constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    const std::uint32_t row_bytes = width * bytes_per_pixel;
+    const std::uint32_t pitch = ((row_bytes + alignment - 1) / alignment) * alignment;
+    const auto staging_bytes = static_cast<std::size_t>(pitch) * height;
+    const D3D12_RESOURCE_DESC texture_desc{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, format, {1, 0},
+        D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    const D3D12_RESOURCE_DESC staging_desc{
+        D3D12_RESOURCE_DIMENSION_BUFFER, 0, staging_bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+
+    const auto allocate = [&](const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE type,
+                              D3D12_RESOURCE_STATES initial) {
+        const D3D12_HEAP_PROPERTIES props{type, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                         D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+        return acquire_com<ID3D12Resource>([&](void** output) {
+            return device->lpVtbl->CreateCommittedResource(device, &props, D3D12_HEAP_FLAG_NONE, &desc,
+                                                            initial, nullptr, IID_ID3D12Resource, output);
+        });
+    };
+    next->texture = allocate(texture_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    next->staging = allocate(staging_desc, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+                                             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    next->descriptors = acquire_com<ID3D12DescriptorHeap>([&](void** output) {
+        return device->lpVtbl->CreateDescriptorHeap(device, &heap_desc, IID_ID3D12DescriptorHeap, output);
+    });
+    if (!next->texture || !next->staging || !next->descriptors) {
+        return AlmanacFontSubmission::rejected;
+    }
+
+    auto* heap = next->descriptors.get();
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu_descriptor{};
+    heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(heap, &cpu_descriptor);
+    heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(heap, &next->gpu_descriptor);
+    if (cpu_descriptor.ptr == 0 || next->gpu_descriptor.ptr == 0) {
+        return AlmanacFontSubmission::rejected;
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = format;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    device->lpVtbl->CreateShaderResourceView(device, next->texture.get(), &srv, cpu_descriptor);
+
+    auto* staging = next->staging.get();
+    const D3D12_RANGE unread{0, 0};
+    void* mapped = nullptr;
+    if (FAILED(staging->lpVtbl->Map(staging, 0, &unread, &mapped))) {
+        return AlmanacFontSubmission::rejected;
+    }
+    if (!mapped) {
+        staging->lpVtbl->Unmap(staging, 0, &unread);
+        return AlmanacFontSubmission::rejected;
+    }
+    for (std::size_t row = 0; row < height; ++row) {
+        std::memcpy(static_cast<std::byte*>(mapped) + row * pitch, rgba.data() + row * row_bytes, row_bytes);
+    }
+    const D3D12_RANGE written{0, staging_bytes};
+    staging->lpVtbl->Unmap(staging, 0, &written);
+
+    next->fence = acquire_com<ID3D12Fence>([&](void** output) {
+        return device->lpVtbl->CreateFence(device, 0, D3D12_FENCE_FLAG_NONE, IID_ID3D12Fence, output);
+    });
+    next->allocator = acquire_com<ID3D12CommandAllocator>([&](void** output) {
+        return device->lpVtbl->CreateCommandAllocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                      IID_ID3D12CommandAllocator, output);
+    });
+    if (!next->fence || !next->allocator) {
+        return AlmanacFontSubmission::rejected;
+    }
+    next->commands = acquire_com<ID3D12GraphicsCommandList>([&](void** output) {
+        return device->lpVtbl->CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(),
+                                                nullptr, IID_ID3D12GraphicsCommandList, output);
+    });
+    auto* commands = next->commands.get();
+    if (!commands) {
+        return AlmanacFontSubmission::rejected;
+    }
+
+    D3D12_TEXTURE_COPY_LOCATION from{};
+    from.pResource = staging;
+    from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    from.PlacedFootprint.Footprint = {format, width, height, 1, pitch};
+    D3D12_TEXTURE_COPY_LOCATION to{};
+    to.pResource = next->texture.get();
+    to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    commands->lpVtbl->CopyTextureRegion(commands, &to, 0, 0, 0, &from, nullptr);
+
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {next->texture.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                          D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    commands->lpVtbl->ResourceBarrier(commands, 1, &barrier);
+    if (FAILED(commands->lpVtbl->Close(commands))) {
+        return AlmanacFontSubmission::rejected;
+    }
+
+    resources_ = std::move(next);
+    auto* list = reinterpret_cast<ID3D12CommandList*>(commands);
+    queue->lpVtbl->ExecuteCommandLists(queue, 1, &list);
+    resources_->fenced = SUCCEEDED(queue->lpVtbl->Signal(queue, resources_->fence.get(), 1));
+    return resources_->fenced ? AlmanacFontSubmission::queued : AlmanacFontSubmission::queued_without_fence;
+}
+
+AlmanacFontStatus AlmanacD3D12FontUpload::poll() noexcept
+{
+    if (!resources_) {
+        return AlmanacFontStatus::empty;
+    }
+    auto& r = *resources_;
+    auto* device = r.device.get();
+    auto* fence = r.fence.get();
+    const auto completed = fence->lpVtbl->GetCompletedValue(fence);
+    if (completed == std::numeric_limits<std::uint64_t>::max()
+        && FAILED(device->lpVtbl->GetDeviceRemovedReason(device))) {
+        r.ready = false;
+        return AlmanacFontStatus::device_lost;
+    }
+    if (!r.fenced) {
+        auto* queue = r.queue.get();
+        r.fenced = SUCCEEDED(queue->lpVtbl->Signal(queue, fence, 1));
+        return r.fenced ? AlmanacFontStatus::pending : AlmanacFontStatus::unfenced;
+    }
+    if (completed != 1) {
+        r.ready = false;
+        return AlmanacFontStatus::pending;
+    }
+    r.commands.reset();
+    r.allocator.reset();
+    r.staging.reset();
+    r.ready = true;
+    return AlmanacFontStatus::ready;
+}
+
+std::optional<AlmanacFontBinding> AlmanacD3D12FontUpload::binding() const noexcept
+{
+    if (!resources_ || !resources_->ready) {
+        return std::nullopt;
+    }
+    return AlmanacFontBinding{resources_->descriptors.get(), resources_->gpu_descriptor.ptr};
+}
+
+bool AlmanacD3D12FontUpload::try_release() noexcept
+{
+    const auto status = poll();
+    if (status == AlmanacFontStatus::pending || status == AlmanacFontStatus::unfenced) {
+        return false;
+    }
+    resources_.reset();
+    return true;
 }
 
 }  // namespace pywel::menu

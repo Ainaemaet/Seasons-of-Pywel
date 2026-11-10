@@ -200,9 +200,14 @@ The CPU draw sink verifies the frame output without a graphics device.
 Texture requests are handed to a nonblocking observer. Draws that reference
 pending textures skip submission and retry on a later frame. The draw sink
 receives only ready texture references and cannot see the original request
-list. This keeps the upstream example renderer's synchronous texture
-updates out of Present. Actual upload and draw resources, the live frame
-and input adapter, and pixel output still need verification.
+list. The Windows font uploader owns one RGBA8 atlas, a shader-visible
+descriptor and a private upload fence on the qualified direct queue.
+Maintenance stages and submits the copy outside Present. Draw code can
+borrow the descriptor only after the fence completes, and the owner
+keeps it until every draw using it retires. The mock COM fixture checks
+the copy and retention rules. The uploader still needs to be connected
+to font requests and the draw sink. The live frame and input adapter
+and pixel output also need verification.
 
 ## Optional ReShade Field Almanac preview
 

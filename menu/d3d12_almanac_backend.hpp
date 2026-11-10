@@ -3,7 +3,10 @@
 #include "native_frame_resources.hpp"
 
 #include <memory>
+#include <span>
 
+struct ID3D12CommandQueue;
+struct ID3D12DescriptorHeap;
 struct ID3D12GraphicsCommandList;
 
 namespace pywel::menu {
@@ -37,6 +40,38 @@ private:
 
     AlmanacD3D12Draw draw_;
     void* context_;
+    std::unique_ptr<Resources> resources_;
+};
+
+struct AlmanacFontBinding {
+    ID3D12DescriptorHeap* heap;
+    std::uint64_t gpu_descriptor;
+};
+
+enum class AlmanacFontSubmission { rejected, queued, queued_without_fence };
+enum class AlmanacFontStatus { empty, pending, ready, unfenced, device_lost };
+
+// Owns one immutable RGBA8 atlas on the qualified direct queue. Call submit
+// and poll from the serialized maintenance path outside Present. Before
+// destroying this object, retire all draws that used its binding and release it.
+class AlmanacD3D12FontUpload {
+public:
+    static constexpr std::uint32_t max_dimension = 4096;
+
+    AlmanacD3D12FontUpload() noexcept;
+    ~AlmanacD3D12FontUpload();
+    AlmanacD3D12FontUpload(const AlmanacD3D12FontUpload&) = delete;
+    AlmanacD3D12FontUpload& operator=(const AlmanacD3D12FontUpload&) = delete;
+
+    AlmanacFontSubmission submit(ID3D12CommandQueue* queue, std::uint32_t width,
+                                 std::uint32_t height, std::span<const std::byte> rgba) noexcept;
+    AlmanacFontStatus poll() noexcept;
+    std::optional<AlmanacFontBinding> binding() const noexcept;
+    // Call only after every submitted draw using this binding has retired.
+    bool try_release() noexcept;
+
+private:
+    struct Resources;
     std::unique_ptr<Resources> resources_;
 };
 

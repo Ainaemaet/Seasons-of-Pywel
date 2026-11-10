@@ -8,6 +8,7 @@
 #include "d3d12_almanac_backend.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -46,7 +47,7 @@ HRESULT give(MockObject<Interface>& object, void** output) noexcept
     return S_OK;
 }
 
-enum class Step { reset_allocator, reset_list, to_rtv, bind, draw, to_present, close, execute, signal };
+enum class Step { reset_allocator, reset_list, to_rtv, bind, draw, to_present, close, execute, signal, copy_atlas, atlas_shader_read };
 
 struct GraphicsDouble {
     MockObject<ID3D12Device> device, other_device;
@@ -70,6 +71,7 @@ struct GraphicsDouble {
     ID3D12GraphicsCommandListVtbl commands_api{};
 
     D3D12_COMMAND_LIST_TYPE queue_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    UINT queue_node_mask = 0;
     bool wrong_device = false;
     bool valid = true;
     AlmanacRecordResult draw_result = AlmanacRecordResult::recorded;
@@ -135,6 +137,7 @@ struct GraphicsDouble {
         queue_api.GetDesc = [](ID3D12CommandQueue* self, D3D12_COMMAND_QUEUE_DESC* result) {
             *result = {};
             result->Type = mock(self).owner->queue_type;
+            result->NodeMask = mock(self).owner->queue_node_mask;
             return result;
         };
         queue_api.GetDevice = [](ID3D12CommandQueue* self, REFIID iid, void** result) -> HRESULT {
@@ -355,6 +358,208 @@ void check_recording_and_loss()
     require(graphics.valid && graphics.all_released(), "failure path leaked resources");
 }
 
+struct FontDouble : GraphicsDouble {
+    MockObject<ID3D12Resource> texture, staging;
+    std::array<std::byte, 512> mapped{};
+    bool map_fails = false;
+    bool close_fails = false;
+    bool descriptor_available = true;
+    bool mapped_atlas = false;
+    bool srv_created = false;
+
+    static constexpr UINT width = 3;
+    static constexpr UINT height = 2;
+    static constexpr UINT row_bytes = width * 4;
+    static constexpr UINT pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    static constexpr UINT64 descriptor = 0x700;
+
+    template<class Interface>
+    static FontDouble& font(Interface* self) noexcept
+    {
+        return static_cast<FontDouble&>(*mock(self).owner);
+    }
+
+    FontDouble()
+    {
+        attach(texture, buffer_api);
+        attach(staging, buffer_api);
+        device_api.CreateCommittedResource = [](ID3D12Device* self, const D3D12_HEAP_PROPERTIES* props,
+                                                D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
+                                                D3D12_RESOURCE_STATES initial, const D3D12_CLEAR_VALUE* clear,
+                                                REFIID iid, void** out) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= IsEqualIID(iid, IID_ID3D12Resource) && !clear && flags == D3D12_HEAP_FLAG_NONE
+                && props->CreationNodeMask == 1 && props->VisibleNodeMask == 1 && desc->DepthOrArraySize == 1
+                && desc->MipLevels == 1 && desc->SampleDesc.Count == 1;
+            if (props->Type == D3D12_HEAP_TYPE_DEFAULT) {
+                d.valid &= desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->Width == width
+                    && desc->Height == height && desc->Format == DXGI_FORMAT_R8G8B8A8_UNORM
+                    && initial == D3D12_RESOURCE_STATE_COPY_DEST;
+                return give(d.texture, out);
+            }
+            d.valid &= props->Type == D3D12_HEAP_TYPE_UPLOAD && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
+                && desc->Width == d.mapped.size() && desc->Height == 1 && desc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR
+                && desc->Format == DXGI_FORMAT_UNKNOWN && initial == D3D12_RESOURCE_STATE_GENERIC_READ;
+            return give(d.staging, out);
+        };
+        device_api.CreateDescriptorHeap = [](ID3D12Device* self, const D3D12_DESCRIPTOR_HEAP_DESC* desc,
+                                             REFIID iid, void** out) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && desc->NumDescriptors == 1
+                && desc->Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE && IsEqualIID(iid, IID_ID3D12DescriptorHeap);
+            return d.descriptor_available ? give(d.heap, out) : E_FAIL;
+        };
+        heap_api.GetGPUDescriptorHandleForHeapStart = [](ID3D12DescriptorHeap*, D3D12_GPU_DESCRIPTOR_HANDLE* out) {
+            out->ptr = descriptor;
+            return out;
+        };
+        device_api.CreateShaderResourceView = [](ID3D12Device* self, ID3D12Resource* res,
+                                                 const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
+                                                 D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+            auto& d = font(self);
+            d.valid &= res == &d.texture.api && desc && desc->Format == DXGI_FORMAT_R8G8B8A8_UNORM
+                && desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D && desc->Texture2D.MipLevels == 1
+                && desc->Shader4ComponentMapping == D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                && handle.ptr == first_rtv;
+            d.srv_created = true;
+        };
+        buffer_api.Map = [](ID3D12Resource* self, UINT subresource, const D3D12_RANGE* reads, void** out) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= self == &d.staging.api && subresource == 0 && reads && reads->Begin == 0 && reads->End == 0;
+            if (d.map_fails) {
+                return E_FAIL;
+            }
+            d.mapped_atlas = true;
+            *out = d.mapped.data();
+            return S_OK;
+        };
+        buffer_api.Unmap = [](ID3D12Resource* self, UINT subresource, const D3D12_RANGE* writes) {
+            auto& d = font(self);
+            d.valid &= self == &d.staging.api && subresource == 0 && d.mapped_atlas
+                && writes && writes->Begin == 0 && writes->End == d.mapped.size();
+            d.mapped_atlas = false;
+        };
+        commands_api.CopyTextureRegion = [](ID3D12GraphicsCommandList* self, const D3D12_TEXTURE_COPY_LOCATION* to,
+                                            UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from,
+                                            const D3D12_BOX* box) {
+            auto& d = font(self);
+            d.valid &= to->pResource == &d.texture.api && to->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
+                && to->SubresourceIndex == 0 && x == 0 && y == 0 && z == 0 && !box
+                && from->pResource == &d.staging.api && from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
+                && from->PlacedFootprint.Offset == 0;
+            const auto& f = from->PlacedFootprint.Footprint;
+            d.valid &= f.Width == width && f.Height == height && f.Depth == 1 && f.RowPitch == pitch
+                && f.Format == DXGI_FORMAT_R8G8B8A8_UNORM && !d.mapped_atlas;
+            d.log(Step::copy_atlas);
+        };
+        commands_api.ResourceBarrier = [](ID3D12GraphicsCommandList* self, UINT count,
+                                           const D3D12_RESOURCE_BARRIER* barrier) {
+            auto& d = font(self);
+            d.valid &= count == 1 && barrier->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION
+                && barrier->Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
+                && barrier->Transition.pResource == &d.texture.api
+                && barrier->Transition.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES
+                && barrier->Transition.StateBefore == D3D12_RESOURCE_STATE_COPY_DEST
+                && barrier->Transition.StateAfter == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            d.log(Step::atlas_shader_read);
+        };
+        commands_api.Close = [](ID3D12GraphicsCommandList* self) -> HRESULT {
+            auto& d = font(self);
+            d.log(Step::close);
+            return d.close_fails ? E_FAIL : S_OK;
+        };
+    }
+
+    bool all_released() const noexcept
+    {
+        return GraphicsDouble::all_released() && texture.references == 1 && staging.references == 1 && !mapped_atlas;
+    }
+};
+
+void check_font_upload()
+{
+    using Submission = AlmanacFontSubmission;
+    using Status = AlmanacFontStatus;
+    FontDouble d;
+    AlmanacD3D12FontUpload upload;
+    std::array<std::byte, FontDouble::row_bytes * FontDouble::height> pixels{};
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        pixels[i] = static_cast<std::byte>(i + 1);
+    }
+    require(upload.poll() == Status::empty && !upload.binding(), "empty upload published a binding");
+    require(upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, {}) == Submission::rejected,
+            "wrong byte count reached upload");
+    d.queue_type = D3D12_COMMAND_LIST_TYPE_COPY;
+    require(upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, pixels) == Submission::rejected,
+            "copy queue accepted a pixel-shader transition");
+    d.queue_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    d.queue_node_mask = 2;
+    require(upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, pixels) == Submission::rejected,
+            "a different device node accepted the node-zero atlas");
+    d.queue_node_mask = 0;
+    require(d.all_released() && d.step_count == 0, "rejected upload retained or recorded resources");
+    require(upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, pixels) == Submission::queued,
+            "font atlas did not queue");
+    constexpr std::array steps{Step::copy_atlas, Step::atlas_shader_read, Step::close, Step::execute, Step::signal};
+    require(d.valid && d.srv_created && d.step_count == steps.size() && d.last_signal == 1
+            && std::equal(steps.begin(), steps.end(), d.steps.begin()), "atlas upload order or copy metadata differed");
+    require(std::memcmp(pixels.data(), d.mapped.data(), FontDouble::row_bytes) == 0
+            && std::memcmp(pixels.data() + FontDouble::row_bytes, d.mapped.data() + FontDouble::pitch,
+                           FontDouble::row_bytes) == 0, "packed atlas rows were copied with the wrong pitch");
+    require(upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, pixels) == Submission::rejected
+            && upload.poll() == Status::pending && !upload.binding() && !upload.try_release()
+            && d.staging.references == 2 && d.texture.references == 2, "in-flight upload was reused or released");
+    d.completed = 1;
+    require(upload.poll() == Status::ready && d.staging.references == 1 && d.commands.references == 1,
+            "staging resources did not retire after the upload fence");
+    const auto binding = upload.binding();
+    require(binding && binding->heap == &d.heap.api && binding->gpu_descriptor == FontDouble::descriptor
+            && d.texture.references == 2 && d.heap.references == 2, "draw binding did not retain its texture and heap");
+    require(upload.try_release() && !upload.binding() && d.all_released(), "retired atlas leaked COM references");
+}
+
+void check_font_upload_failures()
+{
+    using Submission = AlmanacFontSubmission;
+    using Status = AlmanacFontStatus;
+    FontDouble d;
+    AlmanacD3D12FontUpload upload;
+    const std::array<std::byte, FontDouble::row_bytes * FontDouble::height> pixels{};
+    const auto submit = [&] { return upload.submit(&d.queue.api, FontDouble::width, FontDouble::height, pixels); };
+
+    d.descriptor_available = false;
+    require(submit() == Submission::rejected && d.all_released() && d.step_count == 0,
+            "descriptor failure leaked or recorded resources");
+    d.descriptor_available = true;
+    d.map_fails = true;
+    require(submit() == Submission::rejected && d.all_released() && d.step_count == 0,
+            "mapping failure leaked or recorded resources");
+    d.map_fails = false;
+    d.close_fails = true;
+    require(submit() == Submission::rejected && d.all_released() && d.step_count == 3,
+            "closing failure leaked or executed resources");
+    d.close_fails = false;
+    d.allocator_count = 0;
+
+    d.signal_succeeds = false;
+    require(submit() == Submission::queued_without_fence && !upload.try_release() && !upload.binding()
+            && d.staging.references == 2 && d.texture.references == 2, "unfenced upload released resources");
+    d.signal_succeeds = true;
+    require(upload.poll() == Status::pending && !upload.binding(), "signal retry published before observation");
+    d.completed = 1;
+    require(upload.poll() == Status::ready && upload.try_release() && d.all_released(),
+            "recovered upload did not retire");
+    d.allocator_count = 0;
+    d.completed = 0;
+
+    require(submit() == Submission::queued, "device-loss fixture could not queue");
+    d.completed = std::numeric_limits<std::uint64_t>::max();
+    require(upload.poll() == Status::pending && !upload.binding(), "unconfirmed device loss released resources");
+    d.device_lost = true;
+    require(upload.poll() == Status::device_lost && !upload.binding() && upload.try_release()
+            && d.valid && d.all_released(), "confirmed device removal did not release the atlas");
+}
+
 }  // namespace
 
 int main()
@@ -362,7 +567,9 @@ try {
     check_bound_backend();
     check_refusals();
     check_recording_and_loss();
-    std::cout << "Verified Almanac D3D12 resources, command recording, queue fence and COM retirement with CPU doubles\n";
+    check_font_upload();
+    check_font_upload_failures();
+    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas uploads and COM retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
