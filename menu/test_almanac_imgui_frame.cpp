@@ -7,6 +7,7 @@
 #include "almanac_gamepad_windows.hpp"
 #include "almanac_imgui_frame.hpp"
 #include "almanac_input.hpp"
+#include "almanac_keyboard_windows.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -264,6 +265,45 @@ void check_controller_and_overflow()
     ImGui::EndFrame();
 }
 
+void check_copied_keyboard_messages()
+{
+    using Key = AlmanacKey;
+    constexpr std::uint32_t previous = 1u << 30;
+    constexpr std::uint32_t release = 1u << 31;
+    constexpr auto key = [](std::uint32_t message, std::uintptr_t code, std::uint32_t scan,
+                            std::uint32_t state = 0) {
+        return decode_almanac_key_message(message, code, (scan << 16) | state | 1u);
+    };
+    const auto left_shift = key(WM_KEYDOWN, VK_SHIFT, 0x2a);
+    const auto right_shift = key(WM_KEYDOWN, VK_SHIFT, 0x36);
+    const auto left_ctrl = key(WM_KEYDOWN, VK_CONTROL, 0x1d);
+    const auto right_ctrl = key(WM_KEYDOWN, VK_CONTROL, 0x11d);
+    require(left_shift && right_shift && left_shift->key == Key::shift && right_shift->key == Key::shift
+            && left_shift->scan == 0x2a && right_shift->scan == 0x36,
+            "physical Shift keys lost their distinct scan codes");
+    require(left_ctrl && right_ctrl && left_ctrl->key == Key::control && right_ctrl->key == Key::control
+            && left_ctrl->scan == 0x1d && right_ctrl->scan == 0x11d,
+            "extended flag no longer distinguishes the Ctrl keys");
+    const auto press = key(WM_KEYDOWN, '1', 0x02);
+    const auto repeat = key(WM_KEYDOWN, '1', 0x02, previous);
+    const auto up = key(WM_KEYUP, '1', 0x02, previous | release);
+    const auto numpad = key(WM_KEYDOWN, VK_NUMPAD1, 0x4f);
+    require(press && repeat && up && numpad && press->key == Key::one && numpad->key == Key::one
+            && press->scan != numpad->scan && repeat->scan == press->scan && up->scan == press->scan
+            && press->down && !press->repeat && repeat->down && repeat->repeat && !up->down && !up->repeat,
+            "copied key repeat, release or numpad identity was lost");
+    const auto changed = key(WM_KEYUP, VK_CLEAR, 0x4f, previous | release);
+    require(changed && !changed->key && changed->scan == numpad->scan,
+            "unmapped release no longer preserves the pressed key's scan");
+    const auto unmapped = key(WM_KEYDOWN, VK_F4, 0x3e);
+    require(unmapped && !unmapped->key, "an unsupported control was given an Almanac key");
+    require(!key(WM_SYSKEYDOWN, VK_ESCAPE, 0x01) && !key(WM_SYSKEYUP, VK_ESCAPE, 0x01, previous | release)
+            && !key(WM_CHAR, '1', 0x02)
+            && !key(WM_KEYDOWN, VK_TAB, 0) && !key(WM_KEYDOWN, VK_TAB, 0x0f, previous | release)
+            && !key(WM_KEYUP, VK_TAB, 0x0f, release) && !key(WM_KEYUP, VK_TAB, 0x0f, previous),
+            "unsupported or inconsistent copied input was normalized");
+}
+
 void check_copied_gamepad()
 {
     constexpr std::uint64_t window = 0x89ab;
@@ -339,6 +379,7 @@ try {
     check_imgui_frame();
     check_focused_input();
     check_controller_and_overflow();
+    check_copied_keyboard_messages();
     check_copied_gamepad();
     check_controller_activation();
     std::cout << "Verified standalone Almanac texture deferral, draw lists, sizing, focused input and context isolation\n";

@@ -190,6 +190,12 @@ native input ownership still need evidence. The separate Almanac
 image verifier checks the pinned wrapper, queue, creation, Present and
 resize byte windows before any future attachment.
 
+The pinned executable has a Windows callback that forwards HWND,
+message, WPARAM and LPARAM to a shared handler. Its dispatch tables
+separate focus, key down, key up and character messages. This route
+still needs to be tied to the swap-chain HWND and the menu's serialized
+owner before it can carry live input.
+
 The offline resource lifecycle prepares the overlay outside Present,
 skips busy back buffers and tracks submissions on its own completion
 fence. Retirement stops new draws immediately. It keeps references
@@ -236,8 +242,11 @@ Almanac view through this owner. The input router delivers normalized
 keyboard and controller events only while the menu is open in the
 focused game window. It keeps repeats and releases with the owner of
 the press. On focus gain or controller connection it reconciles a
-complete held-key snapshot from the event source. Numeric text must
-carry its originating menu-owned key. The Windows gamepad adapter uses
+complete held-key snapshot from the event source. The Windows keyboard
+decoder keeps scan and extended-key identity in copied key messages so
+the eventual owner can pair a release with its original press. System
+messages take their existing route. Numeric text must carry its
+originating menu-owned key. The Windows gamepad adapter uses
 a copied button mask from the selected controller. It masks only
 Almanac-owned presses, preserves unhandled controls, and reseeds held
 buttons when the selected controller changes. The CPU replay checks
