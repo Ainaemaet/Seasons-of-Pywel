@@ -156,9 +156,17 @@ known to contain water throughout, with no dry islands. The full disc must
 clear every edge in both cells. Ambiguous bindings, field changes and level
 changes leave the ordinary ice target. The surface, fluid, collision,
 swimming queries, navigation and effects must agree on the opening geometry
-before preparation can pass. The shoreline fixtures are synthetic. Native
-footprint collection, preview drawing and geometry publication are separate
-adapter work.
+before preparation can pass. The paired shoreline replay uses synthetic cells.
+Native footprint collection, preview drawing and geometry publication are
+separate adapter work.
+
+The offline Nas River footprint check reads the base 2.04.08 sector and
+named PAM/PAMI. It separates the flat Water surface from the WaterVolume
+stream. Cancelling opposing triangle edges in packed XZ leaves an outer
+166-edge contour and a three-edge exclusion contour. The known authored
+test point has enough clearance for a conservative convex cell at native
+height. This checks authored render coverage for one placement. The same
+cell still needs independent evidence from the registered water shape.
 
 The defaults and scope come from the recorded water controls and physical
 water contract. The independent implementation contains new source.
