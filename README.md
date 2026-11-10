@@ -163,9 +163,11 @@ settings application still need a verified adapter.
 
 The independent in-game preview builds as a separate x64 ReShade add-on.
 It shows the original illustrated Almanac and edits an in-memory draft.
-Copy profile puts validated calendar text on the clipboard. The live
-field adapter will connect the confirmed draft to the existing field
-thread queue once the game callback is qualified.
+Place the optional add-on beside the ASI to share its calendar profile.
+Load saved profile reads `PywelClimate.calendar` from that folder and
+replaces the draft only if the profile is valid. Copy profile puts
+validated calendar text on the clipboard. The live field adapter still
+needs a qualified game callback.
 
 Build `menu/field_almanac_reshade.cpp`, `runtime/calendar_profile.cpp`,
 and `runtime/calendar.cpp` as a DLL with the pinned ReShade and Dear ImGui

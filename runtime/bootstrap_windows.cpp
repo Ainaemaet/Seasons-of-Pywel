@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include "calendar_profile_windows.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -11,7 +13,6 @@
 #include <fstream>
 #include <limits>
 #include <span>
-#include <sstream>
 
 namespace pywel {
 namespace {
@@ -286,17 +287,6 @@ constexpr std::array deferred_wrappers{
     DeferredWrapper{0x1fe6c, "Sleep"},
 };
 
-struct ProfileFile {
-    HANDLE handle;
-
-    ~ProfileFile()
-    {
-        if (handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle);
-        }
-    }
-};
-
 struct Hasher {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
@@ -500,40 +490,21 @@ StartupStatus inspect_startup(
         return status;
     }
 
-    const auto path = plugin_directory / calendar_profile_filename;
-    const ProfileFile file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-    if (file.handle == INVALID_HANDLE_VALUE) {
-        if (GetLastError() == ERROR_FILE_NOT_FOUND) {
-            status.calendar = StartupCalendarStatus::default_calendar;
-            status.profile.settings = CalendarSettings{};
-        } else {
-            status.calendar = StartupCalendarStatus::profile_unreadable;
-        }
+    const auto file = read_calendar_profile_file(plugin_directory);
+    status.profile = file.profile;
+    switch (file.status) {
+    case CalendarProfileFileStatus::missing:
+        status.calendar = StartupCalendarStatus::default_calendar;
+        status.profile.settings = CalendarSettings{};
         return status;
-    }
-
-    BY_HANDLE_FILE_INFORMATION info{};
-    LARGE_INTEGER size{};
-    std::array<char, calendar_profile_limit + 1> bytes{};
-    if (GetFileType(file.handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.handle, &info)
-        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-        || !GetFileSizeEx(file.handle, &size) || size.QuadPart < 0) {
+    case CalendarProfileFileStatus::unreadable:
         status.calendar = StartupCalendarStatus::profile_unreadable;
         return status;
-    }
-    const auto wanted = static_cast<DWORD>(std::min<LONGLONG>(size.QuadPart, static_cast<LONGLONG>(bytes.size())));
-    DWORD read = 0;
-    if (!ReadFile(file.handle, bytes.data(), wanted, &read, nullptr) || read != wanted) {
-        status.calendar = StartupCalendarStatus::profile_unreadable;
-        return status;
-    }
-
-    std::istringstream input(std::string(bytes.data(), read));
-    status.profile = read_calendar_profile(input);
-    if (!status.profile.settings) {
+    case CalendarProfileFileStatus::invalid:
         status.calendar = StartupCalendarStatus::invalid_profile;
         return status;
+    case CalendarProfileFileStatus::loaded:
+        break;
     }
 
     status.fixed = read_calendar(*status.profile.settings, std::nullopt);

@@ -3,7 +3,7 @@
 #include <imgui.h>
 #include <reshade.hpp>
 
-#include "calendar_profile.hpp"
+#include "calendar_profile_windows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -93,6 +93,35 @@ void days_input(const char* label, unsigned& days)
     }
 }
 
+void load_saved_profile()
+{
+    try {
+        const auto addon = pywel::module_path(active_addon);
+        if (!addon.has_parent_path()) {
+            notice = "Could not find the Almanac folder.";
+            return;
+        }
+        const auto file = pywel::read_calendar_profile_file(addon.parent_path());
+        switch (file.status) {
+        case pywel::CalendarProfileFileStatus::loaded:
+            draft = *file.profile.settings;
+            notice = "Saved profile loaded into the draft.";
+            break;
+        case pywel::CalendarProfileFileStatus::missing:
+            notice = "No saved calendar profile beside the Almanac.";
+            break;
+        case pywel::CalendarProfileFileStatus::unreadable:
+            notice = "Could not read the saved calendar profile.";
+            break;
+        case pywel::CalendarProfileFileStatus::invalid:
+            notice = "The saved calendar profile is invalid.";
+            break;
+        }
+    } catch (...) {
+        notice = "Could not load the saved calendar profile.";
+    }
+}
+
 void draw_almanac(reshade::api::effect_runtime*)
 {
     const AlmanacStyle style;
@@ -118,6 +147,9 @@ void draw_almanac(reshade::api::effect_runtime*)
         days_input(day_labels[index], draft.season_days[index]);
     }
     ImGui::TextWrapped("Set a season to 0 days to skip it. Changes stay in this draft.");
+    if (ImGui::Button("Load saved profile")) {
+        load_saved_profile();
+    }
     if (ImGui::Button("Copy profile")) {
         try {
             if (const auto text = pywel::serialize_calendar_profile(draft)) {

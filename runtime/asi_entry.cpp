@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <intrin.h>
 
+#include "calendar_profile_windows.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -13,17 +15,6 @@ namespace {
 
 HMODULE self = nullptr;
 constinit std::atomic_flag initialized{};
-
-std::filesystem::path module_path(HMODULE module)
-{
-    std::wstring path(32768, L'\0');
-    const DWORD count = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-    if (count == 0 || count >= path.size()) {
-        return {};
-    }
-    path.resize(count);
-    return std::filesystem::path(std::move(path));
-}
 
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
@@ -74,8 +65,8 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
         return;
     }
     try {
-        const auto host = module_path(nullptr);
-        const auto plugin = module_path(self);
+        const auto host = pywel::module_path(nullptr);
+        const auto plugin = pywel::module_path(self);
         if (plugin.has_parent_path()) {
             const auto directory = plugin.parent_path();
             auto status = pywel::inspect_startup(host, directory);
