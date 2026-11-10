@@ -69,6 +69,9 @@ public:
     std::optional<AlmanacFontBinding> binding() const noexcept;
     // Call only after every submitted draw using this binding has retired.
     bool try_release() noexcept;
+    // After the final referencing draw has been enqueued, poll retirement
+    // outside Present. The first call inserts a marker on the same queue.
+    bool try_release_after_draws() noexcept;
 
 private:
     struct Resources;

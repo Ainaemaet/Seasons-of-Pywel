@@ -101,6 +101,12 @@ void check_imgui_frame()
                 "private ImGui context was not created exactly once");
         require(ImGui::GetCurrentContext() == unrelated, "setup replaced the caller context");
         sink.context = frame.context();
+        ImGui::SetCurrentContext(sink.context);
+        const auto& platform = ImGui::GetPlatformIO();
+        const bool atlas_dimensions_match = platform.Renderer_TextureMaxWidth == AlmanacD3D12FontUpload::max_dimension
+            && platform.Renderer_TextureMaxHeight == AlmanacD3D12FontUpload::max_dimension;
+        ImGui::SetCurrentContext(unrelated);
+        require(atlas_dimensions_match, "atlas dimensions did not match the uploader");
         require(AlmanacImGuiFrame::draw(&frame, target) == Result::deferred && sink.valid
                 && sink.frames == 0 && sink.texture_requests > 0, "pending font texture reached the draw sink");
         require(ImGui::GetCurrentContext() == unrelated, "deferred draw replaced the caller context");

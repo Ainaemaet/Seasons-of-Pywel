@@ -205,9 +205,12 @@ descriptor and a private upload fence on the qualified direct queue.
 Maintenance stages and submits the copy outside Present. Draw code can
 borrow the descriptor only after the fence completes, and the owner
 keeps it until every draw using it retires. The mock COM fixture checks
-the copy and retention rules. The uploader still needs to be connected
-to font requests and the draw sink. The live frame and input adapter
-and pixel output also need verification.
+the copy and retention rules. The atlas bridge copies ImGui's pending
+RGBA8 pixels, verifies they still match after completion, and retires
+superseded descriptors behind a second marker on the direct queue.
+The owner must run bridge maintenance between frame submissions.
+The geometry sink, live frame and input adapter, and pixel output still
+need verification.
 
 ## Optional ReShade Field Almanac preview
 

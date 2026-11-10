@@ -255,6 +255,8 @@ struct AlmanacD3D12FontUpload::Resources {
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor{};
     bool fenced = false;
     bool ready = false;
+    bool retiring = false;
+    bool retirement_fenced = false;
 };
 
 AlmanacD3D12FontUpload::AlmanacD3D12FontUpload() noexcept = default;
@@ -398,6 +400,9 @@ AlmanacFontStatus AlmanacD3D12FontUpload::poll() noexcept
         return AlmanacFontStatus::empty;
     }
     auto& r = *resources_;
+    if (r.retiring) {
+        return AlmanacFontStatus::pending;
+    }
     auto* device = r.device.get();
     auto* fence = r.fence.get();
     const auto completed = fence->lpVtbl->GetCompletedValue(fence);
@@ -432,12 +437,42 @@ std::optional<AlmanacFontBinding> AlmanacD3D12FontUpload::binding() const noexce
 
 bool AlmanacD3D12FontUpload::try_release() noexcept
 {
+    if (resources_ && resources_->retiring) {
+        return try_release_after_draws();
+    }
     const auto status = poll();
     if (status == AlmanacFontStatus::pending || status == AlmanacFontStatus::unfenced) {
         return false;
     }
     resources_.reset();
     return true;
+}
+
+bool AlmanacD3D12FontUpload::try_release_after_draws() noexcept
+{
+    if (!resources_) {
+        return true;
+    }
+    auto& r = *resources_;
+    if (!r.retiring && !r.ready) {
+        return false;
+    }
+    r.ready = false;
+    r.retiring = true;
+    auto* fence = r.fence.get();
+    auto* device = r.device.get();
+    const auto completed = fence->lpVtbl->GetCompletedValue(fence);
+    const bool lost = completed == std::numeric_limits<std::uint64_t>::max()
+        && FAILED(device->lpVtbl->GetDeviceRemovedReason(device));
+    if (lost || (r.retirement_fenced && completed == 2)) {
+        resources_.reset();
+        return true;
+    }
+    if (!r.retirement_fenced) {
+        auto* queue = r.queue.get();
+        r.retirement_fenced = SUCCEEDED(queue->lpVtbl->Signal(queue, fence, 2));
+    }
+    return false;
 }
 
 }  // namespace pywel::menu

@@ -5,7 +5,9 @@
 #include <d3d12.h>
 #include <dxgi1_5.h>
 
-#include "d3d12_almanac_backend.hpp"
+#include "almanac_font_atlas.hpp"
+
+#include <imgui.h>
 
 #include <algorithm>
 #include <cstring>
@@ -360,6 +362,12 @@ void check_recording_and_loss()
 
 struct FontDouble : GraphicsDouble {
     MockObject<ID3D12Resource> texture, staging;
+    MockObject<ID3D12Fence> replacement_fence;
+    MockObject<ID3D12DescriptorHeap> replacement_heap;
+    bool distinct_replacement = false;
+    unsigned heaps = 0;
+    unsigned fences = 0;
+    std::uint64_t replacement_completed = 0;
     std::array<std::byte, 512> mapped{};
     bool map_fails = false;
     bool close_fails = false;
@@ -383,6 +391,35 @@ struct FontDouble : GraphicsDouble {
     {
         attach(texture, buffer_api);
         attach(staging, buffer_api);
+        attach(replacement_fence, fence_api);
+        attach(replacement_heap, heap_api);
+        device_api.CreateFence = [](ID3D12Device* self, UINT64 initial, D3D12_FENCE_FLAGS flags,
+                                    REFIID iid, void** out) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= initial == 0 && flags == D3D12_FENCE_FLAG_NONE && IsEqualIID(iid, IID_ID3D12Fence);
+            return give(d.distinct_replacement && d.fences++ == 1 ? d.replacement_fence : d.fence, out);
+        };
+        fence_api.GetCompletedValue = [](ID3D12Fence* self) -> UINT64 {
+            auto& d = font(self);
+            return self == &d.replacement_fence.api ? d.replacement_completed : d.completed;
+        };
+        queue_api.Signal = [](ID3D12CommandQueue* self, ID3D12Fence* target, UINT64 value) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= (target == &d.fence.api || target == &d.replacement_fence.api)
+                && (value == 1 || value == 2);
+            d.last_signal = value;
+            d.log(Step::signal);
+            return d.signal_succeeds ? S_OK : E_FAIL;
+        };
+        device_api.CreateCommandList = [](ID3D12Device* self, UINT node, D3D12_COMMAND_LIST_TYPE type,
+                                          ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline,
+                                          REFIID iid, void** out) -> HRESULT {
+            auto& d = font(self);
+            d.valid &= node == 0 && type == D3D12_COMMAND_LIST_TYPE_DIRECT
+                && (allocator == &d.allocators[0].api || allocator == &d.allocators[1].api)
+                && !pipeline && IsEqualIID(iid, IID_ID3D12GraphicsCommandList);
+            return give(d.commands, out);
+        };
         device_api.CreateCommittedResource = [](ID3D12Device* self, const D3D12_HEAP_PROPERTIES* props,
                                                 D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                                 D3D12_RESOURCE_STATES initial, const D3D12_CLEAR_VALUE* clear,
@@ -407,10 +444,13 @@ struct FontDouble : GraphicsDouble {
             auto& d = font(self);
             d.valid &= desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && desc->NumDescriptors == 1
                 && desc->Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE && IsEqualIID(iid, IID_ID3D12DescriptorHeap);
-            return d.descriptor_available ? give(d.heap, out) : E_FAIL;
+            if (!d.descriptor_available) {
+                return E_FAIL;
+            }
+            return give(d.distinct_replacement && d.heaps++ == 1 ? d.replacement_heap : d.heap, out);
         };
-        heap_api.GetGPUDescriptorHandleForHeapStart = [](ID3D12DescriptorHeap*, D3D12_GPU_DESCRIPTOR_HANDLE* out) {
-            out->ptr = descriptor;
+        heap_api.GetGPUDescriptorHandleForHeapStart = [](ID3D12DescriptorHeap* self, D3D12_GPU_DESCRIPTOR_HANDLE* out) {
+            out->ptr = self == &font(self).replacement_heap.api ? descriptor + 0x20 : descriptor;
             return out;
         };
         device_api.CreateShaderResourceView = [](ID3D12Device* self, ID3D12Resource* res,
@@ -472,7 +512,8 @@ struct FontDouble : GraphicsDouble {
 
     bool all_released() const noexcept
     {
-        return GraphicsDouble::all_released() && texture.references == 1 && staging.references == 1 && !mapped_atlas;
+        return GraphicsDouble::all_released() && texture.references == 1 && staging.references == 1 && !mapped_atlas
+            && replacement_heap.references == 1 && replacement_fence.references == 1;
     }
 };
 
@@ -560,6 +601,90 @@ void check_font_upload_failures()
             && d.valid && d.all_released(), "confirmed device removal did not release the atlas");
 }
 
+void check_atlas_bridge()
+{
+    FontDouble d;
+    d.distinct_replacement = true;
+    AlmanacFontAtlas atlas{d.queue.api};
+    ImTextureData texture;
+    texture.UniqueID = 1;
+    texture.Create(ImTextureFormat_RGBA32, FontDouble::width, FontDouble::height);
+    texture.Pixels[0] = 13;
+    texture.SetTexID(0xbad);
+    const std::array unowned{&texture};
+    require(!atlas.observe(unowned) && d.step_count == 0, "unowned descriptor was adopted");
+    texture.SetTexID(ImTextureID_Invalid);
+    const std::array requests{&texture};
+
+    require(atlas.observe(requests) && d.step_count == 0 && texture.GetTexID() == ImTextureID_Invalid,
+            "frame observation did GPU work or published the font before uploading");
+    texture.Pixels[0] = 33;
+    require(atlas.maintain() && d.mapped[0] == std::byte{13}, "maintenance used mutable ImGui pixels");
+    d.completed = 1;
+    require(atlas.maintain() && atlas.observe(requests) && texture.Status == ImTextureStatus_WantCreate,
+            "stale snapshot was published after glyph data changed");
+    require(atlas.maintain() && d.mapped[0] == std::byte{33}, "new glyph snapshot was lost");
+    d.replacement_completed = 1;
+    require(atlas.maintain() && atlas.observe(requests) && texture.Status == ImTextureStatus_OK,
+            "matching snapshot did not publish after upload");
+    const auto original_id = texture.GetTexID();
+    const auto original = atlas.binding(original_id);
+    require(original && original->heap == &d.replacement_heap.api && d.replacement_heap.references == 2,
+            "uploaded descriptor could not be resolved");
+
+    texture.Pixels[FontDouble::row_bytes] = 91;
+    texture.SetStatus(ImTextureStatus_WantUpdates);
+    const auto before_update = d.step_count;
+    require(atlas.observe(requests) && d.step_count == before_update && texture.GetTexID() == original_id
+            && texture.Status == ImTextureStatus_WantUpdates, "update prematurely replaced the descriptor");
+    d.completed = 0;
+    d.allocator_count = 0;
+    require(atlas.maintain() && d.mapped[FontDouble::pitch] == std::byte{91}, "updated glyph row did not queue");
+    d.completed = 1;
+    require(atlas.maintain() && atlas.observe(requests) && texture.GetTexID() != original_id
+            && texture.Status == ImTextureStatus_OK, "ready replacement did not publish");
+    require(!atlas.binding(original_id) && d.replacement_heap.references == 2,
+            "superseded descriptor leaked into new draws or was released too early");
+    d.signal_succeeds = false;
+    require(atlas.maintain() && d.last_signal == 2 && d.replacement_heap.references == 2,
+            "failed retirement marker released the old descriptor");
+    d.signal_succeeds = true;
+    require(atlas.maintain() && d.replacement_heap.references == 2, "retirement was released after signal alone");
+    d.replacement_completed = 2;
+    require(atlas.maintain() && d.replacement_heap.references == 1 && d.heap.references == 2,
+            "retirement did not free only the superseded descriptor");
+
+    texture.WantDestroyNextFrame = true;
+    texture.SetStatus(ImTextureStatus_WantDestroy);
+    const auto before_destroy = d.step_count;
+    require(atlas.observe(requests) && texture.Status == ImTextureStatus_Destroyed
+            && texture.GetTexID() == ImTextureID_Invalid && d.step_count == before_destroy,
+            "frame observation did not acknowledge destruction without queue operations");
+    require(!atlas.try_shutdown() && d.last_signal == 2 && d.heap.references == 2,
+            "shutdown dropped the descriptor before prior draws retired");
+    d.completed = 2;
+    require(atlas.try_shutdown() && !atlas.observe(requests) && d.valid && d.all_released(),
+            "shutdown did not finish after the retirement marker");
+}
+
+void check_abandoned_atlas()
+{
+    FontDouble d;
+    AlmanacFontAtlas atlas{d.queue.api};
+    {
+        ImTextureData texture;
+        texture.UniqueID = 1;
+        texture.Create(ImTextureFormat_RGBA32, FontDouble::width, FontDouble::height);
+        const std::array requests{&texture};
+        require(atlas.observe(requests) && atlas.maintain(), "unpublished atlas did not queue");
+    }
+    require(atlas.observe({}) && atlas.maintain() && d.staging.references == 2 && d.last_signal == 1,
+            "abandoned in-flight snapshot was released too early");
+    d.completed = 1;
+    require(atlas.maintain() && atlas.try_shutdown() && d.valid && d.all_released() && d.last_signal == 1,
+            "abandoned snapshot did not release after upload without a draw retirement marker");
+}
+
 }  // namespace
 
 int main()
@@ -569,7 +694,9 @@ try {
     check_recording_and_loss();
     check_font_upload();
     check_font_upload_failures();
-    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas uploads and COM retirement with CPU doubles\n";
+    check_atlas_bridge();
+    check_abandoned_atlas();
+    std::cout << "Verified Almanac D3D12 resources, command recording, queue fences, atlas updates and COM retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

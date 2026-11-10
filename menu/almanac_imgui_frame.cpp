@@ -69,6 +69,9 @@ bool AlmanacImGuiFrame::initialize() noexcept
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    auto& platform = ImGui::GetPlatformIO();
+    platform.Renderer_TextureMaxWidth = AlmanacD3D12FontUpload::max_dimension;
+    platform.Renderer_TextureMaxHeight = AlmanacD3D12FontUpload::max_dimension;
     ImGui::StyleColorsDark();
     auto& colors = ImGui::GetStyle().Colors;
     colors[ImGuiCol_WindowBg] = ImVec4(0.125f, 0.149f, 0.141f, 1.0f);
