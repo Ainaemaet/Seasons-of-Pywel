@@ -1233,6 +1233,50 @@ void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
             "failed command recording did not retire");
 }
 
+void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
+{
+    ComposedGraphics d;
+    ComposedEvents events{d};
+    NativeAlmanac menu{events.window};
+    using Result = AlmanacFrameResult;
+    const auto module = GetModuleHandleW(nullptr);
+    require(menu.accept_creation(events.creation, 2) && menu.prepare(module, bytecode)
+            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
+            && menu.draw(events.present, 0) == Result::skipped && d.advance_fonts(menu),
+            "composed resize fixture could not schedule its first atlas");
+    d.font.completed = 1;
+    require(d.advance_fonts(menu) && menu.draw(events.present, 0) == Result::submitted,
+            "composed resize fixture did not submit");
+    const NativeAlmanacResizeBegin begin{events.creation.frame, 0x40f5ad0, 1, 1};
+    const NativeAlmanacResizeDispatch call{0x40f5bb0, events.present.receiver, 1};
+    require(menu.begin_resize(begin) && menu.draw(events.present, 1) == Result::skipped && !d.retire(menu)
+            && !menu.input().visible(), "resize did not suspend input or retain the outstanding draw");
+    d.completed = 1;
+    require(d.retire(menu) && menu.observe_resize_call(call) && d.buffers[0].references == 1
+            && d.buffers[1].references == 1 && d.font.heap.references == 2 && d.queue.references == 3,
+            "resize kept old back-buffer references or lost the existing atlas");
+
+    const auto stale = events.present;
+    ++events.present.frame.chain.generation;
+    events.teardown.chain = events.present.frame.chain;
+    const NativeAlmanacResizeEnd end{events.present.frame, 0x40f5bb3, 0x40f5d2f, 0, events.present.receiver, 1};
+    d.completed = 0;
+    d.allocator_count = 0;
+    d.created_buffers = 0;
+    d.rtv_count = 0;
+    require(menu.accept_resize(end, 2) && menu.prepare(module, bytecode)
+            && menu.input().set_open(events.window, true)
+            && menu.draw(stale, 1) == Result::skipped
+            && menu.draw(events.present, 1) == Result::submitted
+            && d.frame_executes == 2 && d.atlas_executes == 1,
+            "replacement buffers did not reuse the prepared Almanac view and atlas");
+    require(menu.begin_teardown(events.teardown) && !d.retire(menu), "new generation did not enter final retirement");
+    d.font.completed = 2;
+    d.completed = 1;
+    require(d.retire(menu) && d.valid && d.font.valid && d.all_released() && d.font.all_released(),
+            "final teardown leaked resized resources");
+}
+
 }  // namespace
 
 int main()
@@ -1253,6 +1297,7 @@ try {
     check_composed_menu(bytecode, false);
     check_composed_menu(bytecode, true);
     check_composed_recording_failure(bytecode);
+    check_composed_resize(bytecode);
     std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {

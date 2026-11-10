@@ -175,9 +175,16 @@ the presentation argument from the queue owner at wrapper +0x38.
 The offline frame matcher binds that window to the captured direct queue
 and chain from the same D3D12 device. It checks the Present receiver and
 retires the binding at teardown, even if the queue has since changed.
-The observed ResizeBuffers call is part of teardown. Ordinary resizing,
-alternate presentation wrappers and keyboard or controller ownership
-still need evidence before wiring the live adapter.
+The teardown ResizeBuffers call is separate from the same-chain
+replacement in the wrapper's mode-one branch at RVA 0x40f5ad0.
+That branch releases the original buffers, calls ResizeBuffers at
+0x40f5bb0 and reacquires buffers on the retained chain. The wrapper
+returns its own success flag, so the replay requires the actual DXGI
+HRESULT at 0x40f5bb3, the matching wrapper return and a new generation.
+It refuses to resume if the old resources were still live at the call.
+The serialized maintenance interval before that call, alternate
+presentation wrappers and native input ownership still need evidence
+before wiring the live adapter.
 
 The offline resource lifecycle prepares the overlay outside Present,
 skips busy back buffers and tracks submissions on its own completion
@@ -219,7 +226,8 @@ signature 1.0, vertex shader 5.0 and pixel shader 5.0. The CPU fixture
 checks the recording ABI. NativeAlmanac composes the frame, atlas and
 geometry behind one serialized owner. It retains the direct queue
 through atlas retirement and waits for frame completion before
-releasing geometry. The combined CPU replay drives the original
+releasing geometry. The same-chain resize replay retires the buffers
+and geometry while keeping the menu draft and atlas on that queue. The combined CPU replay drives the original
 Almanac view through this owner. The input router delivers normalized
 keyboard and controller events only while the menu is open in the
 focused game window. It keeps repeats and releases with the owner of

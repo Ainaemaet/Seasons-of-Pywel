@@ -25,12 +25,17 @@ bool NativeAlmanacFrameResources::accept_creation(
     }
     queue_ = creation.queue_argument;
     chain_ = creation.returned_chain4;
+    bind(buffer_count);
+    return true;
+}
+
+void NativeAlmanacFrameResources::bind(std::uint32_t buffer_count) noexcept
+{
     buffer_count_ = buffer_count;
     buffer_fences_.fill(0);
     last_fence_ = 0;
     unfenced_ = false;
     state_ = State::bound;
-    return true;
 }
 
 bool NativeAlmanacFrameResources::prepare() noexcept
@@ -87,6 +92,32 @@ AlmanacFrameResult NativeAlmanacFrameResources::draw(
     return AlmanacFrameResult::submitted;
 }
 
+bool NativeAlmanacFrameResources::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
+{
+    if (state_ == State::empty || state_ == State::retiring || state_ == State::resizing
+        || !owner_.begin_resize(resize)) {
+        return false;
+    }
+    state_ = State::resizing;
+    return true;
+}
+
+bool NativeAlmanacFrameResources::observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept
+{
+    return owner_.observe_resize_call(resize, state_ == State::resize_retired);
+}
+
+bool NativeAlmanacFrameResources::accept_resize(const NativeAlmanacResizeEnd& resize,
+                                                std::uint32_t buffer_count) noexcept
+{
+    if (state_ != State::resize_retired || buffer_count == 0 || buffer_count > buffer_fences_.size()
+        || !owner_.accept_resize(resize)) {
+        return false;
+    }
+    bind(buffer_count);
+    return true;
+}
+
 bool NativeAlmanacFrameResources::begin_teardown(const NativeAlmanacTeardown& teardown) noexcept
 {
     if (!owner_.accept_teardown(teardown)) {
@@ -98,7 +129,7 @@ bool NativeAlmanacFrameResources::begin_teardown(const NativeAlmanacTeardown& te
 
 bool NativeAlmanacFrameResources::try_release_retired() noexcept
 {
-    if (state_ != State::retiring) {
+    if (state_ != State::retiring && state_ != State::resizing) {
         return false;
     }
     if (resources_live_) {
@@ -119,7 +150,7 @@ bool NativeAlmanacFrameResources::try_release_retired() noexcept
         backend_.release();
         resources_live_ = false;
     }
-    state_ = State::empty;
+    state_ = state_ == State::resizing ? State::resize_retired : State::empty;
     return true;
 }
 

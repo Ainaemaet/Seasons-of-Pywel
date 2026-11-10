@@ -70,19 +70,26 @@ bool NativeAlmanac::accept_creation(const NativeAlmanacFrameCreation& creation, 
 
 bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode& bytecode) noexcept
 {
-    if (!profile_module || retiring_ || renderer_ || !frames_.prepare()) {
+    if (!profile_module || retirement_ != Retirement::none || !frames_.prepare()) {
         return false;
     }
     const auto context = backend_.prepared_context();
     if (!context) {
         return false;
     }
-    std::unique_ptr<Renderer> next{new (std::nothrow) Renderer(*context->queue, profile_module, input_)};
-    if (!next || !next->geometry.prepare(*context->device, context->dxgi_format, context->buffer_count, bytecode)
-        || !next->frame.initialize()) {
-        return false;
+    if (renderer_) {
+        if (context->queue != renderer_->queue.get()
+            || !renderer_->geometry.prepare(*context->device, context->dxgi_format, context->buffer_count, bytecode)) {
+            return false;
+        }
+    } else {
+        std::unique_ptr<Renderer> next{new (std::nothrow) Renderer(*context->queue, profile_module, input_)};
+        if (!next || !next->geometry.prepare(*context->device, context->dxgi_format, context->buffer_count, bytecode)
+            || !next->frame.initialize()) {
+            return false;
+        }
+        renderer_ = std::move(next);
     }
-    renderer_ = std::move(next);
     drawing_ = true;
     input_.set_renderer_ready(true);
     return true;
@@ -115,6 +122,27 @@ AlmanacRecordResult NativeAlmanac::record(void* context, const AlmanacD3D12Targe
     return AlmanacImGuiFrame::draw(&menu.renderer_->frame, target);
 }
 
+bool NativeAlmanac::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
+{
+    if (!frames_.begin_resize(resize)) {
+        return false;
+    }
+    drawing_ = false;
+    input_.set_renderer_ready(false);
+    retirement_ = Retirement::resize;
+    return true;
+}
+
+bool NativeAlmanac::observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept
+{
+    return frames_.observe_resize_call(resize);
+}
+
+bool NativeAlmanac::accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept
+{
+    return frames_.accept_resize(resize, buffer_count);
+}
+
 bool NativeAlmanac::begin_teardown(const NativeAlmanacTeardown& teardown) noexcept
 {
     if (!frames_.begin_teardown(teardown)) {
@@ -122,17 +150,23 @@ bool NativeAlmanac::begin_teardown(const NativeAlmanacTeardown& teardown) noexce
     }
     drawing_ = false;
     input_.set_renderer_ready(false);
-    retiring_ = true;
+    retirement_ = Retirement::teardown;
     return true;
 }
 
 bool NativeAlmanac::try_release_retired() noexcept
 {
-    if (!retiring_ || (renderer_ && !renderer_->atlas.try_shutdown()) || !frames_.try_release_retired()) {
+    if (retirement_ == Retirement::none
+        || (retirement_ == Retirement::teardown && renderer_ && !renderer_->atlas.try_shutdown())
+        || !frames_.try_release_retired()) {
         return false;
     }
-    renderer_.reset();
-    retiring_ = false;
+    if (retirement_ == Retirement::teardown) {
+        renderer_.reset();
+    } else if (renderer_) {
+        renderer_->geometry.release();
+    }
+    retirement_ = Retirement::none;
     return true;
 }
 

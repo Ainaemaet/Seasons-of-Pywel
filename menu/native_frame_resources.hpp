@@ -41,12 +41,20 @@ public:
     bool prepare() noexcept;
     bool ready() const noexcept;
     AlmanacFrameResult draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept;
+    bool begin_resize(const NativeAlmanacResizeBegin& resize) noexcept;
+    // Record the actual call even if retirement was too late for this attempt.
+    bool observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept;
+    // Accept a new buffer generation only after the old references were
+    // released before the game call and the exact DXGI result succeeded.
+    bool accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept;
     bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;
     bool try_release_retired() noexcept;
 
 private:
-    enum class State { empty, bound, ready, stopped, retiring };
+    enum class State { empty, bound, ready, stopped, retiring, resizing, resize_retired };
     static constexpr std::size_t max_buffers = 16;  // DXGI_MAX_SWAP_CHAIN_BUFFERS
+
+    void bind(std::uint32_t buffer_count) noexcept;
 
     NativeAlmanacFrameOwner owner_;
     AlmanacFrameBackend& backend_;

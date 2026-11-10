@@ -48,6 +48,29 @@ struct NativeAlmanacTeardown {
     std::uint32_t entry_rva;
 };
 
+struct NativeAlmanacResizeBegin {
+    NativeAlmanacFrameCopy frame;
+    std::uint32_t entry_rva;
+    std::uint8_t operation;
+    // Assigned by the serialized callback source for each resize attempt.
+    std::uint64_t sequence;
+};
+
+struct NativeAlmanacResizeDispatch {
+    std::uint32_t call_rva;
+    std::uint64_t receiver;
+    std::uint64_t sequence;
+};
+
+struct NativeAlmanacResizeEnd {
+    NativeAlmanacFrameCopy frame;
+    std::uint32_t dxgi_return_rva;
+    std::uint32_t wrapper_return_rva;
+    std::int32_t dxgi_result;
+    std::uint64_t receiver;
+    std::uint64_t sequence;
+};
+
 // Replay of the game's direct HWND creation and Present path. The caller
 // supplies the game HWND and serialized copies from the protected native
 // lifetimes. This stores identities only and never calls a native pointer.
@@ -56,6 +79,9 @@ public:
     explicit NativeAlmanacFrameOwner(std::uint64_t game_window) noexcept;
     bool accept_creation(const NativeAlmanacFrameCreation& creation) noexcept;
     bool matches_present(const NativeAlmanacPresent& present) const noexcept;
+    bool begin_resize(const NativeAlmanacResizeBegin& resize) noexcept;
+    bool observe_resize_call(const NativeAlmanacResizeDispatch& resize, bool old_resources_released) noexcept;
+    bool accept_resize(const NativeAlmanacResizeEnd& resize) noexcept;
     bool accept_teardown(const NativeAlmanacTeardown& teardown) noexcept;
 
 private:
@@ -70,6 +96,10 @@ private:
 
     std::uint64_t game_window_;
     std::uint64_t last_generation_ = 0;
+    std::uint64_t resize_sequence_ = 0;
+    bool resizing_ = false;
+    bool resize_call_seen_ = false;
+    bool resize_call_safe_ = false;
     std::optional<Binding> active_;
 };
 

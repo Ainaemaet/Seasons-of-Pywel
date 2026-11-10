@@ -315,6 +315,67 @@ void check_frame_failures()
             && backend.releases == 3 && !backend.premature_release, "device loss released the same resources twice");
 }
 
+void check_resize_generation()
+{
+    using Result = AlmanacFrameResult;
+    FrameFixture fixture;
+    FrameBackendDouble backend;
+    NativeAlmanacFrameResources resources{FrameFixture::window, backend};
+    require(resources.accept_creation(fixture.creation, 2) && resources.prepare()
+            && resources.draw(fixture.present, 0) == Result::submitted, "resize fixture could not submit its first frame");
+    const auto stale = fixture.present;
+    NativeAlmanacResizeBegin begin{fixture.creation.frame, 0x40f5ad0, 0, 1};
+    require(!resources.begin_resize(begin), "the wrapper's non-resize branch retired resources");
+    begin.operation = 1;
+    require(resources.begin_resize(begin) && !resources.ready()
+            && resources.draw(fixture.present, 1) == Result::skipped, "resize did not suspend the active generation");
+    NativeAlmanacResizeDispatch call{0x40f5bb0, FrameFixture::chain4, 1};
+    require(!resources.observe_resize_call(call) && !resources.try_release_retired(),
+            "unfinished resources were eligible at the native resize call");
+    backend.completed.value = 1;
+    require(resources.try_release_retired() && backend.releases == 1 && !backend.premature_release
+            && !resources.observe_resize_call(call), "late retirement retroactively qualified the resize");
+    fixture.advance_generation();
+    NativeAlmanacResizeEnd end{fixture.creation.frame, 0x40f5bb3, 0x40f5d2f, 0, FrameFixture::chain4, 1};
+    require(!resources.accept_resize(end, 2), "an unsafe resize result re-enabled the overlay");
+
+    begin.sequence = 2;
+    require(resources.begin_resize(begin) && resources.try_release_retired(), "a later resize could not retry");
+    auto wrong_call = call;
+    wrong_call.sequence = 2;
+    wrong_call.call_rva = 0x40f680d;
+    require(!resources.observe_resize_call(wrong_call), "teardown ResizeBuffers was treated as ordinary resize");
+    call.sequence = 2;
+    require(resources.observe_resize_call(call) && !resources.observe_resize_call(call),
+            "the exact ordinary resize call was not admitted once");
+    end.sequence = 2;
+    end.dxgi_result = -1;
+    require(!resources.accept_resize(end, 2), "a failed native HRESULT re-enabled drawing");
+    end.dxgi_result = 0;
+    require(!resources.accept_resize(end, 2), "a duplicate success promoted a failed attempt");
+
+    begin.sequence = 3;
+    call.sequence = 3;
+    require(resources.begin_resize(begin) && resources.try_release_retired()
+            && resources.observe_resize_call(call), "a qualified replacement attempt could not start");
+    auto wrong_end = end;
+    wrong_end.sequence = 3;
+    wrong_end.receiver = FrameFixture::chain1;
+    require(!resources.accept_resize(wrong_end, 2), "a different COM receiver completed the resize");
+    end.sequence = 3;
+    require(!resources.accept_resize(end, 17) && resources.accept_resize(end, 2)
+            && resources.draw(fixture.present, 0) == Result::skipped,
+            "successful resize accepted invalid dimensions or allocated on Present");
+    require(resources.prepare() && resources.draw(stale, 0) == Result::skipped
+            && resources.draw(fixture.present, 0) == Result::submitted
+            && backend.preparations == 2 && backend.fence_queued == 1,
+            "the same chain did not start a fresh per-buffer fence generation");
+    require(resources.begin_teardown(fixture.teardown), "replacement generation could not tear down");
+    backend.completed.value = 1;
+    require(resources.try_release_retired() && backend.releases == 2 && !backend.premature_release,
+            "replacement generation did not retire");
+}
+
 }  // namespace
 
 int main()
@@ -322,7 +383,8 @@ try {
     check_frame_owner();
     check_frame_resources();
     check_frame_failures();
-    std::cout << "Verified direct Almanac creation, Present ownership, fences and swap-chain retirement\n";
+    check_resize_generation();
+    std::cout << "Verified direct Almanac creation, Present ownership, fences, swap-chain resize and retirement\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

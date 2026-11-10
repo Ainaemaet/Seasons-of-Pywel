@@ -7,6 +7,10 @@ constexpr std::uint32_t create_for_window = 0x40f62fc;
 constexpr std::uint32_t chain4_query_return = 0x40f6378;
 constexpr std::uint32_t present_call = 0x40f6b0b;
 constexpr std::uint32_t teardown_entry = 0x40f6780;
+constexpr std::uint32_t resize_entry = 0x40f5ad0;
+constexpr std::uint32_t resize_dxgi_call = 0x40f5bb0;
+constexpr std::uint32_t resize_dxgi_return = 0x40f5bb3;
+constexpr std::uint32_t resize_wrapper_return = 0x40f5d2f;
 constexpr std::uint32_t direct_queue_type = 0;
 constexpr std::uint32_t dxgi_present_test = 0x1;
 
@@ -75,9 +79,59 @@ bool NativeAlmanacFrameOwner::matches_chain(const NativeAlmanacSwapChainCopy& co
 
 bool NativeAlmanacFrameOwner::matches_present(const NativeAlmanacPresent& call) const noexcept
 {
-    return call.call_rva == present_call && (call.flags & dxgi_present_test) == 0
+    return !resizing_ && call.call_rva == present_call && (call.flags & dxgi_present_test) == 0
         && matches_chain(call.frame.chain) && call.receiver == active_->chain
         && call.frame.queue_owner.address == active_->queue_owner && matches_queue(call.frame, active_->queue);
+}
+
+bool NativeAlmanacFrameOwner::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
+{
+    const auto& frame = resize.frame;
+    if (resize.entry_rva != resize_entry || resize.operation != 1 || resize.sequence <= resize_sequence_
+        || !matches_chain(frame.chain) || frame.queue_owner.address != active_->queue_owner
+        || !matches_queue(frame, active_->queue)) {
+        return false;
+    }
+    resize_sequence_ = resize.sequence;
+    resize_call_seen_ = false;
+    resize_call_safe_ = false;
+    resizing_ = true;
+    return true;
+}
+
+bool NativeAlmanacFrameOwner::observe_resize_call(const NativeAlmanacResizeDispatch& resize,
+                                                  bool old_resources_released) noexcept
+{
+    if (!resizing_ || resize_call_seen_ || resize.sequence != resize_sequence_
+        || resize.call_rva != resize_dxgi_call || resize.receiver != active_->chain) {
+        return false;
+    }
+    resize_call_seen_ = true;
+    resize_call_safe_ = old_resources_released;
+    return resize_call_safe_;
+}
+
+bool NativeAlmanacFrameOwner::accept_resize(const NativeAlmanacResizeEnd& resize) noexcept
+{
+    const auto& frame = resize.frame;
+    const auto& wrapper = frame.chain.wrapper;
+    if (!resizing_ || !resize_call_safe_ || resize.sequence != resize_sequence_
+        || resize.dxgi_return_rva != resize_dxgi_return || resize.wrapper_return_rva != resize_wrapper_return
+        || resize.receiver != active_->chain) {
+        return false;
+    }
+    // A failed native attempt cannot be promoted by a later duplicate result.
+    resize_call_safe_ = false;
+    if (resize.dxgi_result < 0 || frame.chain.generation <= last_generation_
+        || !present(wrapper, wrapper_chain + sizeof(active_->chain)) || wrapper.address != active_->wrapper
+        || value_at<std::uint64_t>(wrapper.bytes, wrapper_window) != game_window_
+        || value_at<std::uint64_t>(wrapper.bytes, wrapper_chain) != active_->chain
+        || frame.queue_owner.address != active_->queue_owner || !matches_queue(frame, active_->queue)) {
+        return false;
+    }
+    last_generation_ = frame.chain.generation;
+    resizing_ = false;
+    return true;
 }
 
 bool NativeAlmanacFrameOwner::accept_teardown(const NativeAlmanacTeardown& teardown) noexcept
@@ -86,6 +140,7 @@ bool NativeAlmanacFrameOwner::accept_teardown(const NativeAlmanacTeardown& teard
         return false;
     }
     active_.reset();
+    resizing_ = false;
     return true;
 }
 

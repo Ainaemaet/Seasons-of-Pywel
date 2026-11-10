@@ -21,6 +21,9 @@ public:
     bool maintain() noexcept;
     AlmanacFrameResult draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept;
 
+    bool begin_resize(const NativeAlmanacResizeBegin& resize) noexcept;
+    bool observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept;
+    bool accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept;
     bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;
     // Poll outside Present and finish before resizing or destroying the owner.
     bool try_release_retired() noexcept;
@@ -33,7 +36,8 @@ private:
     NativeAlmanacFrameResources frames_;
     AlmanacInput input_;
     std::unique_ptr<Renderer> renderer_;
-    bool retiring_ = false;
+    enum class Retirement { none, resize, teardown };
+    Retirement retirement_ = Retirement::none;
     bool drawing_ = false;
 };
 
