@@ -320,6 +320,15 @@ original. Admission covers pending waits, refresh and teardown, so callbacks
 cannot deadlock by reentering the same source during those phases. CPU replay
 covers both success and failed HRESULTs through these typed bridges. They
 do not install hooks or prove the lifetime of an arbitrary native address.
+The direct entry installer uses the licensed MinHook snapshot in
+third_party/minhook. It qualifies the mapped image before staging the
+resize and teardown entries. The teardown entry catches the destructor's
+direct call. Before publication, the installer retains both originals and
+pins its callback module. A failed publication leaves the detours in
+pass-through mode with their originals retained until process exit.
+The installer still needs the admitted owner and callback source wired into
+plugin startup. Distribution of a build linked with MinHook includes
+third_party/minhook/LICENSE.txt.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 

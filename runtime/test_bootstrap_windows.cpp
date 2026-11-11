@@ -361,7 +361,7 @@ void verify_mapped_almanac(const std::filesystem::path& file)
         fixture.reads = 0;
         return pywel::inspect_almanac_image(pinned_base, read_mapped_fixture, &fixture);
     };
-    require(fixture.ranges.size() == 12 && verify() == LoadedImageStatus::matching_profile
+    require(fixture.ranges.size() == 14 && verify() == LoadedImageStatus::matching_profile
             && fixture.reads == fixture.ranges.size(), "exact Almanac route was refused");
     fixture.reads = 0;
     require(pywel::inspect_almanac_image(pinned_base + 0x1000, read_mapped_fixture, &fixture)
@@ -382,7 +382,7 @@ void verify_mapped_almanac(const std::filesystem::path& file)
     require(verify() == LoadedImageStatus::unavailable_range, "partial Present wrapper was admitted");
     require(pywel::inspect_current_almanac_image() != LoadedImageStatus::matching_profile,
             "test executable was admitted as the loaded Almanac host");
-    std::cout << "Mapped Almanac route verified with twelve copied ranges and per-range refusal\n";
+    std::cout << "Mapped Almanac route verified with fourteen copied ranges and per-range refusal\n";
 }
 
 }  // namespace
