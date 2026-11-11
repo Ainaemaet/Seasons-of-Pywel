@@ -43,6 +43,12 @@ constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
 constexpr std::uint64_t actor_session_slot = 0x71c0100;
 constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
 constexpr std::array<std::uint64_t, 3> client_actor_vtables{0x5914848, 0x5914d58, 0x5915278};
+constexpr std::array<std::uint32_t, 2> actor_movement_update_returns{0x96063d, 0x960e75};
+constexpr std::uint32_t actor_physics_mode_selector_return = 0x9755ec;
+constexpr std::uint32_t actor_physics_mode_setter_return = 0x975603;
+constexpr std::uint32_t physics_mode_store = 0x397cdbf;
+constexpr std::uint64_t actor_physics_vtable = 0x608bd18;
+constexpr std::size_t physics_mode_offset = 0x2ee;
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
@@ -87,6 +93,13 @@ constexpr std::size_t max_path_bytes = 256;
 
 using native_bytes::present;
 using native_bytes::value_at;
+
+bool has_client_actor_vtable(CopiedNativeBytes actor, std::uint64_t image_base) noexcept
+{
+    const auto vtable = value_at<std::uint64_t>(actor.bytes, 0);
+    return vtable >= image_base
+        && std::ranges::find(client_actor_vtables, vtable - image_base) != client_actor_vtables.end();
+}
 
 // The caller has already matched the active row and its world.
 bool matches_active_body_key(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
@@ -604,10 +617,7 @@ std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
         return std::nullopt;
     }
 
-    const auto actor_vtable = value_at<std::uint64_t>(copy.actor.bytes, 0);
-    const bool typed_actor = actor_vtable >= image
-        && std::ranges::find(client_actor_vtables, actor_vtable - image) != client_actor_vtables.end();
-    if (!typed_actor || copy.fallback_receiver != copy.status.address
+    if (!has_client_actor_vtable(copy.actor, image) || copy.fallback_receiver != copy.status.address
         || value_at<std::uint64_t>(copy.status.bytes, 0x68) != copy.actor_context.address
         || value_at<std::uint64_t>(copy.actor_context.bytes, 8) != copy.actor.address
         || copy.actor.bytes[0x94] == 0 || copy.session_slot.address != image + actor_session_slot
@@ -676,6 +686,45 @@ std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrecti
     const bool permits = status[0x108 + 0x50] == 0
         && copy.physics.bytes[0x2ee] != 0 && copy.physics.bytes[0x458] == 0;
     return copy.returned_al == static_cast<std::uint8_t>(permits) ? std::optional<bool>{permits} : std::nullopt;
+}
+
+std::optional<std::uint8_t> match_native_actor_physics_mode_write(
+    const NativeActorPhysicsModeWriteCopy& copy) noexcept
+{
+    if (copy.image_base == 0 || copy.image_base > max_address - actor_physics_vtable
+        || std::ranges::find(actor_movement_update_returns, copy.update_return_rva)
+            == actor_movement_update_returns.end()
+        || copy.selector_return_rva != actor_physics_mode_selector_return
+        || copy.setter_return_rva != actor_physics_mode_setter_return || copy.store_rva != physics_mode_store
+        || !present(copy.actor, 0x70) || !present(copy.actor_component, 0x48)
+        || !present(copy.actor_root, 0xd0) || !present(copy.movement, 0x3ae)
+        || !present(copy.context, 0x148) || !present(copy.physics_before, physics_mode_offset + 1)
+        || !present(copy.physics_after, physics_mode_offset + 1)) {
+        return std::nullopt;
+    }
+
+    const auto physics_vtable = copy.image_base + actor_physics_vtable;
+    if (!has_client_actor_vtable(copy.actor, copy.image_base)
+        || value_at<std::uint64_t>(copy.actor.bytes, 0x68) != copy.actor_component.address
+        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) != copy.actor_root.address
+        || value_at<std::uint64_t>(copy.actor_root.bytes, 0xc8) != copy.movement.address
+        || copy.selector_receiver != copy.movement.address
+        || value_at<std::uint64_t>(copy.movement.bytes, 0x60) != copy.context.address
+        || value_at<std::uint64_t>(copy.context.bytes, 0x140) != copy.setter_receiver
+        || copy.setter_receiver != copy.physics_before.address || copy.setter_receiver != copy.physics_after.address
+        || value_at<std::uint64_t>(copy.physics_before.bytes, 0) != physics_vtable
+        || value_at<std::uint64_t>(copy.physics_after.bytes, 0) != physics_vtable) {
+        return std::nullopt;
+    }
+
+    const auto mode = copy.selector_mode;
+    // Only the early override returns 2. Other paths return 0 or 1.
+    if (mode > 2 || (copy.movement.bytes[0x3ad] != 0) != (mode == 2)
+        || copy.setter_mode != mode || copy.physics_before.bytes[physics_mode_offset] == mode
+        || copy.physics_after.bytes[physics_mode_offset] != mode) {
+        return std::nullopt;
+    }
+    return mode;
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

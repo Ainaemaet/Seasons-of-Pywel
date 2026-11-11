@@ -571,6 +571,24 @@ The authoritative swim and footing transition and the protected
 lifetime of the first water hit still need evidence. The native
 water gate stays closed.
 
+The actor movement update reaches the mode selection at returns
+0x96063d and 0x960e75. The typed actor's virtual slot +0x370
+establishes its movement link through actor +0x68, component +0x40,
+and actor root +0xc8. The selection reads physics through movement
++0x60 and context +0x140. It captures the old mode from physics
++0x2ee, calls the selector at 0x9755e7, and forwards the new value
+to the setter at 0x9755fe if it changed. The setter stores that
+byte at 0x397cdbf. Movement +0x3ad is the early override for mode 2.
+The remaining selector branches produce 0 or 1. Separate reset
+and reset-recovery callers can enter the same setter.
+
+The offline replay checks these call sites and the actor, movement
+and physics receiver chain against copies from one protected update.
+It requires a witnessed store and matching mode before and after.
+The replay establishes a raw mode change on a typed actor. Selected
+player identity, a connection to the water-body hit, and the meaning
+of each mode in swimming or footing remain open.
+
 ### Native water observation lifetime
 
 The marked-point caller writes zero to query descriptor +0x28 before

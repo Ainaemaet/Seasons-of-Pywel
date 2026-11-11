@@ -323,6 +323,30 @@ struct NativeWaterCorrectionGateCopy {
 // an unqualified observation, including a status that required recomputing.
 std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrectionGateCopy& copy) noexcept;
 
+struct NativeActorPhysicsModeWriteCopy {
+    std::uint64_t image_base;
+    std::uint32_t update_return_rva;
+    std::uint32_t selector_return_rva;
+    std::uint32_t setter_return_rva;
+    std::uint32_t store_rva;
+    std::uint64_t selector_receiver;
+    std::uint64_t setter_receiver;
+    std::uint8_t selector_mode;
+    std::uint8_t setter_mode;
+    CopiedNativeBytes actor;
+    CopiedNativeBytes actor_component;
+    CopiedNativeBytes actor_root;
+    CopiedNativeBytes movement;
+    CopiedNativeBytes context;
+    CopiedNativeBytes physics_before;
+    CopiedNativeBytes physics_after;
+};
+
+// Match a raw mode change from one protected actor update invocation. The
+// actor link qualifies ownership only. No swimming or footing state is inferred.
+std::optional<std::uint8_t> match_native_actor_physics_mode_write(
+    const NativeActorPhysicsModeWriteCopy& copy) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

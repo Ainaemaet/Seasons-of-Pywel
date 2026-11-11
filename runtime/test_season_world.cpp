@@ -103,6 +103,79 @@ void verify_native_water_correction_gate()
     copy.predicate_return_rva = 0x7f39c1;
     require(!match_native_water_correction_gate(copy), "an animation consumer was admitted as position correction");
 }
+void verify_native_actor_physics_mode_write()
+{
+    constexpr std::uint64_t image_base = 0x140000000;
+    constexpr std::uint64_t actor_address = 0x610000;
+    constexpr std::uint64_t component_address = 0x620000;
+    constexpr std::uint64_t root_address = 0x630000;
+    constexpr std::uint64_t movement_address = 0x640000;
+    constexpr std::uint64_t context_address = 0x650000;
+    constexpr std::uint64_t physics_address = 0x660000;
+    std::array<std::uint8_t, 0x70> actor{};
+    std::array<std::uint8_t, 0x48> component{};
+    std::array<std::uint8_t, 0xd0> root{};
+    std::array<std::uint8_t, 0x3ae> movement{};
+    std::array<std::uint8_t, 0x148> context{};
+    std::array<std::uint8_t, 0x2ef> before{};
+    put(actor, 0, image_base + 0x5914848);
+    put(actor, 0x68, component_address);
+    put(component, 0x40, root_address);
+    put(root, 0xc8, movement_address);
+    put(movement, 0x60, context_address);
+    put(context, 0x140, physics_address);
+    put(before, 0, image_base + 0x608bd18);
+    auto after = before;
+    movement[0x3ad] = 1;
+    after[0x2ee] = 2;
+    NativeActorPhysicsModeWriteCopy copy{
+        image_base, 0x96063d, 0x9755ec, 0x975603, 0x397cdbf, movement_address, physics_address, 2, 2,
+        {actor_address, actor}, {component_address, component}, {root_address, root},
+        {movement_address, movement}, {context_address, context},
+        {physics_address, before}, {physics_address, after}
+    };
+    require(match_native_actor_physics_mode_write(copy) == 2, "actor mode override was refused");
+    copy.update_return_rva = 0x960e75;
+    require(match_native_actor_physics_mode_write(copy) == 2, "second movement update caller was refused");
+
+    auto wrong = copy;
+    wrong.setter_return_rva = 0x3977d03;
+    require(!match_native_actor_physics_mode_write(wrong), "physics reset was admitted as an actor selection");
+    wrong = copy;
+    wrong.setter_return_rva = 0x3983267;
+    require(!match_native_actor_physics_mode_write(wrong), "reset recovery was admitted as an actor selection");
+    wrong = copy;
+    wrong.store_rva = 0x397cdc6;
+    require(!match_native_actor_physics_mode_write(wrong), "an unobserved mode store was admitted");
+    wrong = copy;
+    wrong.physics_after.address += 1;
+    require(!match_native_actor_physics_mode_write(wrong), "unrelated physics snapshot was admitted");
+    wrong = copy;
+    wrong.setter_mode = 1;
+    require(!match_native_actor_physics_mode_write(wrong), "selector and setter disagreement was admitted");
+    wrong = copy;
+    wrong.physics_after.bytes = wrong.physics_after.bytes.first(0x2ee);
+    require(!match_native_actor_physics_mode_write(wrong), "truncated mode snapshot was admitted");
+    put(root, 0xc8, movement_address + 1);
+    require(!match_native_actor_physics_mode_write(copy), "another actor's movement was admitted");
+    put(root, 0xc8, movement_address);
+    before[0x2ee] = 2;
+    require(!match_native_actor_physics_mode_write(copy), "unchanged mode was admitted as a store");
+
+    movement[0x3ad] = 0;
+    before[0x2ee] = 1;
+    require(!match_native_actor_physics_mode_write(copy), "mode 2 without its override was admitted");
+    copy.selector_mode = 0;
+    copy.setter_mode = 0;
+    after[0x2ee] = 0;
+    require(match_native_actor_physics_mode_write(copy) == 0, "valid mode 0 was lost");
+    before[0x2ee] = 3;
+    copy.selector_mode = 1;
+    copy.setter_mode = 1;
+    after[0x2ee] = 1;
+    require(match_native_actor_physics_mode_write(copy) == 1, "valid selection from reset mode was refused");
+}
+
 void verify_native_navigation_tile()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -3109,6 +3182,7 @@ try {
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
     verify_native_water_correction_gate();
+    verify_native_actor_physics_mode_write();
     verify_native_navigation_tile();
     verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);
