@@ -832,14 +832,15 @@ std::optional<ObservedWaterSupport> match_native_water_support(
         || !std::ranges::equal(converted.subspan(8, 12), contact.subspan(0x68, 12))) {
         return std::nullopt;
     }
-    return ObservedWaterSupport{*body_hit, copy.physics.address, subkey};
+    return ObservedWaterSupport{*body_hit, copy.physics.address, copy.support.address, key, subkey};
 }
 
 std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept
 {
-    if (copy.scheduled_return_rva != support_scheduled_return
+    if (copy.update_invocation == 0 || copy.publication_sequence == 0
+        || copy.scheduled_return_rva != support_scheduled_return
         || copy.movement_return_rva != support_movement_return
         || copy.physics_update_return_rva != support_physics_update_return
         || copy.substep_return_rva != support_substep_return || copy.step_return_rva != support_step_return
@@ -877,7 +878,36 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     if (!support) {
         return std::nullopt;
     }
-    return ObservedPlayerWaterSupport{*support, actor};
+    return ObservedPlayerWaterSupport{*support, actor, copy.update_invocation, copy.publication_sequence};
+}
+
+bool matches_completed_native_player_water_support(
+    const ObservedPlayerWaterSupport& sample, const NativeWaterSupportCompletionCopy& completion,
+    const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto& published = sample.support;
+    const auto& hit = published.hit;
+    if (sample.actor == 0 || sample.update_invocation == 0 || sample.publication_sequence == 0
+        || completion.update_invocation != sample.update_invocation
+        || completion.last_publication_sequence != sample.publication_sequence
+        || completion.return_rva != support_physics_update_return
+        || completion.physics_receiver != published.physics || completion.physics.address != published.physics
+        || !present(completion.physics, 0x459) || !present(completion.support, 0x1d4)
+        || completion.support.address != published.record
+        || !current || *current != hit.token
+        || match_native_water_membership(*current, active, world) != NativeWaterMembership::active) {
+        return false;
+    }
+
+    const auto physics = completion.physics.bytes;
+    const auto support = completion.support.bytes;
+    return value_at<std::uint64_t>(physics, 0) == current->token.attachment.image_base + actor_physics_vtable
+        && value_at<std::uint64_t>(physics, 0x2c0) == published.record && physics[0x458] == 1
+        && published.key != max_address && value_at<std::uint64_t>(support, 0x1c0) == published.key
+        && value_at<std::uint32_t>(support, 0x1d0) == published.subkey
+        && active.body.address == hit.body && value_at<std::uint32_t>(active.body.bytes, 0x50) == hit.handle
+        && hit.top_shape != 0 && value_at<std::uint64_t>(active.body.bytes, 0x78) == hit.top_shape;
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

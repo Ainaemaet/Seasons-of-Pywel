@@ -608,9 +608,19 @@ The offline player support replay checks that chain and independently
 matches the selected session user and their main actor. The native
 actor and movement guards in the outer calls release before the
 physics update. The substep loop at 0x3983475 can publish again in
-the same movement update. The replay qualifies one substep and its
-player. The runtime collection interval and the final movement response
-still need verification.
+the same movement update. After the loop, the branch at 0x39835ba
+can reach 0x3977d50 and publish a reset packet for the same physics
+receiver. The loop exit at 0x398347b precedes that branch.
+
+The completed-update replay carries the selected substep as copied
+values. It requires the physics return at 0x9667c0, the same update
+and last publication sequence, and the matching final support record.
+The current Scene, attachment, world and active body generation must
+still match. A matching Scene removal or attachment retirement clears
+the collector's current lifetime. An unobserved publication or lost
+lifetime invalidates completion. The replay checks protected copies
+supplied by its caller. The actor guards already released before the
+physics call, so this return alone does not authorize a native read.
 
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370

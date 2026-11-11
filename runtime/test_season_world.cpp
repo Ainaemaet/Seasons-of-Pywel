@@ -265,8 +265,10 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(movement, 0x68, player.actor.address);
     put(movement, 0x60, context_address);
     put(context, 0x140, physics_address);
+    constexpr std::uint64_t update_invocation = 31;
+    constexpr std::uint64_t publication_sequence = 2;
     NativePlayerWaterSupportCopy player_copy{
-        0x99947b, 0xb08789, 0x9667c0, 0x3983475, 0x397b01c,
+        update_invocation, publication_sequence, 0x99947b, 0xb08789, 0x9667c0, 0x3983475, 0x397b01c,
         scheduler_address, owner_address, movement_address, physics_address,
         player, {scheduler_address, scheduler}, {actor_slot, scheduled_actor},
         {component_address, component}, {owner_address, owner}, {root_address, root},
@@ -288,6 +290,64 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     reject_player([](auto& c) { ++c.player.selected_user.address; }, "an unselected actor admitted");
     reject_player([](auto& c) { ++c.physics_receiver; }, "another actor's physics admitted");
     reject_player([](auto& c) { ++c.substep_return_rva; }, "another physics substep admitted");
+    reject_player([](auto& c) { c.publication_sequence = 0; }, "unsequenced physical publication admitted");
+
+    auto completed_physics = physics;
+    auto completed_support = support;
+    NativeWaterSupportCompletionCopy completion{
+        update_invocation, publication_sequence, 0x9667c0, physics_address,
+        {physics_address, completed_physics}, {support_address, completed_support}
+    };
+    std::optional<BoundNativeWaterToken> current = token;
+    const auto completed = [&] {
+        return matches_completed_native_player_water_support(*observed, completion, current, active, world);
+    };
+    require(completed(), "the last physical publication survived the completed update but was refused");
+    ++completion.last_publication_sequence;
+    require(!completed(), "a later support reset or overwrite was ignored");
+    --completion.last_publication_sequence;
+    completion.return_rva = 0x398347b;
+    require(!completed(), "the end of the substep loop was accepted as update completion");
+    completion.return_rva = 0x9667c0;
+    ++completion.update_invocation;
+    require(!completed(), "completion from another physics update was accepted");
+    --completion.update_invocation;
+    current.reset();
+    require(!completed(), "an unavailable or retired source was accepted");
+    current = token;
+    ++current->token.attachment.source.scene_generation;
+    require(!completed(), "a recycled Scene lifetime was accepted");
+    current = token;
+    ++current->token.attachment.generation;
+    require(!completed(), "a recycled attachment lifetime was accepted");
+    current = token;
+    ++current->world_generation;
+    require(!completed(), "a recycled world lifetime was accepted");
+    current = token;
+    put(completed_support, 0x1c0, UINT64_MAX);
+    require(!completed(), "a cleared final key was accepted");
+    put(completed_support, 0x1c0, surface.body_key);
+    put(completed_support, 0x1d0, subkey + 1);
+    require(!completed(), "a different final subkey was accepted");
+    put(completed_support, 0x1d0, subkey);
+    put(completed_physics, 0x2c0, support_address + 8);
+    require(!completed(), "a replaced support record was accepted");
+    put(completed_physics, 0x2c0, support_address);
+    completed_physics[0x458] = 0;
+    require(!completed(), "an inactive support flag was accepted at completion");
+    completed_physics[0x458] = 1;
+    std::array<std::uint8_t, 0x8d> later_body{};
+    std::ranges::copy(active.body.bytes.first(later_body.size()), later_body.begin());
+    auto later_active = active;
+    later_active.body.bytes = later_body;
+    put(later_body, 0x78, surface.returned_top_shape + 8);
+    require(!matches_completed_native_player_water_support(*observed, completion, current, later_active, world),
+            "a changed final top shape was accepted");
+    put(later_body, 0x78, surface.returned_top_shape);
+    put(later_body, 0x50, expected.handle ^ 0x01000000u);
+    require(!matches_completed_native_player_water_support(*observed, completion, current, later_active, world),
+            "a recycled final body handle was accepted");
+
     put(movement, 0x68, player.actor.address + 1);
     require(!match_player(player_copy), "movement owned by a different actor was accepted");
     put(movement, 0x68, player.actor.address);

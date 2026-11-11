@@ -366,6 +366,8 @@ struct NativeWaterSupportCopy {
 struct ObservedWaterSupport {
     ObservedWaterSurfaceHit hit;
     std::uint64_t physics;
+    std::uint64_t record;
+    std::uint64_t key;
     std::uint32_t subkey;
 };
 
@@ -377,6 +379,9 @@ std::optional<ObservedWaterSupport> match_native_water_support(
     const NativeWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
 struct NativePlayerWaterSupportCopy {
+    // Collector-issued identity and sequence within one outer physics update.
+    std::uint64_t update_invocation;
+    std::uint64_t publication_sequence;
     std::uint32_t scheduled_return_rva;
     std::uint32_t movement_return_rva;
     std::uint32_t physics_update_return_rva;
@@ -400,6 +405,8 @@ struct NativePlayerWaterSupportCopy {
 struct ObservedPlayerWaterSupport {
     ObservedWaterSupport support;
     std::uint64_t actor;
+    std::uint64_t update_invocation;
+    std::uint64_t publication_sequence;
 };
 
 // Copy the selection, owner chain and one nested physics substep under
@@ -408,6 +415,25 @@ struct ObservedPlayerWaterSupport {
 std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
+struct NativeWaterSupportCompletionCopy {
+    std::uint64_t update_invocation;
+    // Counts all support publications in this update, including resets.
+    std::uint64_t last_publication_sequence;
+    std::uint32_t return_rva;
+    std::uint64_t physics_receiver;
+    CopiedNativeBytes physics;
+    CopiedNativeBytes support;
+};
+
+// The completion copies and membership come from one protected observation
+// at the physics return. Supply the current lifetime from the collector,
+// clearing it on matching Scene removal or attachment retirement. A collector
+// that missed any publication in this update must withhold the completion.
+bool matches_completed_native_player_water_support(
+    const ObservedPlayerWaterSupport& sample, const NativeWaterSupportCompletionCopy& completion,
+    const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world) noexcept;
 
 struct NativeActorPhysicsModeWriteCopy {
     std::uint64_t image_base;
