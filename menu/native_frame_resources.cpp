@@ -127,6 +127,26 @@ bool NativeAlmanacFrameResources::begin_teardown(const NativeAlmanacTeardown& te
     return true;
 }
 
+bool NativeAlmanacFrameResources::wait_for_resize(std::uint32_t milliseconds) noexcept
+{
+    if (milliseconds > AlmanacFrameBackend::max_wait_milliseconds
+        || (state_ != State::resizing && state_ != State::resize_retired)) {
+        return false;
+    }
+    if (state_ == State::resize_retired || try_release_retired()) {
+        return true;
+    }
+    // try_release_retired also queues a recovery marker for an unfenced draw.
+    if (unfenced_) {
+        return false;
+    }
+    if (resources_live_ && milliseconds != 0) {
+        backend_.wait_for_completion(last_fence_, milliseconds);
+    }
+    // Never trust an event wake or the backend's wait result as completion.
+    return try_release_retired();
+}
+
 bool NativeAlmanacFrameResources::try_release_retired() noexcept
 {
     if (state_ != State::retiring && state_ != State::resizing) {

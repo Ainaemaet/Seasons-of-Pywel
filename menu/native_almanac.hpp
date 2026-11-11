@@ -26,6 +26,8 @@ public:
     AlmanacFrameResult draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept;
 
     bool begin_resize(const NativeAlmanacResizeBegin& resize) noexcept;
+    // Bounded outside-Present maintenance. On false, keep the native call held.
+    bool wait_for_resize(std::uint32_t milliseconds) noexcept;
     bool observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept;
     bool accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept;
     bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;

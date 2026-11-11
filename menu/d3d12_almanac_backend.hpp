@@ -38,6 +38,8 @@ public:
 
     bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept override;
     AlmanacFrameCompletion completion() noexcept override;
+    AlmanacFrameWait wait_for_completion(std::uint64_t value,
+                                         std::uint32_t milliseconds) noexcept override;
     AlmanacRecordResult record(std::uint32_t buffer_index) noexcept override;
     void execute(std::uint32_t buffer_index) noexcept override;
     bool signal(std::uint64_t value) noexcept override;

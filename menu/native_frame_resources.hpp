@@ -11,6 +11,8 @@ struct AlmanacFrameCompletion {
     bool device_lost;
 };
 
+enum class AlmanacFrameWait { completed, pending, failed, device_lost };
+
 enum class AlmanacRecordResult { deferred, recorded, failed };
 
 enum class AlmanacFrameResult { skipped, submitted, submitted_without_fence };
@@ -20,9 +22,14 @@ enum class AlmanacFrameResult { skipped, submitted, submitted_without_fence };
 // recording submits nothing. Device loss is reported only after confirmation.
 class AlmanacFrameBackend {
 public:
+    static constexpr std::uint32_t max_wait_milliseconds = 1000;
     virtual ~AlmanacFrameBackend() = default;
     virtual bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept = 0;
     virtual AlmanacFrameCompletion completion() noexcept = 0;
+    // Bounded maintenance only, never Present. A wake/result does not replace
+    // an independent completion query before releasing resources.
+    virtual AlmanacFrameWait wait_for_completion(std::uint64_t value,
+                                                 std::uint32_t milliseconds) noexcept = 0;
     virtual AlmanacRecordResult record(std::uint32_t buffer_index) noexcept = 0;
     virtual void execute(std::uint32_t buffer_index) noexcept = 0;
     virtual bool signal(std::uint64_t value) noexcept = 0;
@@ -49,6 +56,9 @@ public:
     bool accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept;
     bool begin_teardown(const NativeAlmanacTeardown& teardown) noexcept;
     bool try_release_retired() noexcept;
+    // After begin_resize, wait once on our last successfully queued fence.
+    // False retains resources; the native resize must not be forwarded yet.
+    bool wait_for_resize(std::uint32_t milliseconds) noexcept;
 
 private:
     enum class State { empty, bound, ready, stopped, retiring, resizing, resize_retired };

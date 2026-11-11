@@ -295,6 +295,14 @@ this ordering, while separately refusing buffer release until the
 overlay's own fence completes. The source must still arrange that
 completion and release before forwarding the actual ResizeBuffers call.
 The engine's wait return cannot replace that requirement.
+The bounded resize wait now uses the overlay's private fence and a retained
+Windows event, with a maximum of one second per call. A timeout or API
+failure keeps resources alive. Retries reuse the pending registration.
+An event wake is followed by a fresh completion query; a wake alone never
+releases a buffer. An unfenced submission first needs a successful recovery
+marker on the same queue. The composed owner releases geometry after the
+frame resources retire. Wiring the native source to hold and retry the
+actual resize call remains pending; this path is not installed.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 

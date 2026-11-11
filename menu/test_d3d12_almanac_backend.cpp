@@ -89,6 +89,11 @@ struct GraphicsDouble {
     bool device_lost = false;
     int fail_buffer = -1;
     std::uint64_t completed = 0;
+    HANDLE wait_event = nullptr;
+    std::uint64_t event_value = 0;
+    unsigned event_registrations = 0;
+    bool event_registration_fails = false;
+    bool complete_on_registration = false;
     std::uint64_t last_signal = 0;
     std::uint32_t allocator_count = 0;
     std::uint32_t rtv_count = 0;
@@ -279,6 +284,20 @@ struct GraphicsDouble {
             return d.signal_succeeds ? S_OK : E_FAIL;
         };
         fence_api.GetCompletedValue = [](ID3D12Fence* self) { return mock(self).owner->completed; };
+        fence_api.SetEventOnCompletion = [](ID3D12Fence* self, UINT64 value, HANDLE event) -> HRESULT {
+            auto& d = *mock(self).owner;
+            ++d.event_registrations;
+            if (d.event_registration_fails) {
+                return E_FAIL;
+            }
+            d.wait_event = event;
+            d.event_value = value;
+            if (d.complete_on_registration) {
+                d.completed = value;
+                d.valid &= SetEvent(event) != FALSE; // CPU event only; this is a COM double.
+            }
+            return S_OK;
+        };
         device_api.GetDeviceRemovedReason = [](ID3D12Device* self) -> HRESULT {
             return mock(self).owner->device_lost ? DXGI_ERROR_DEVICE_REMOVED : S_OK;
         };
@@ -366,6 +385,55 @@ void check_recording_and_loss()
     require(backend.completion().device_lost, "confirmed device removal was lost");
     backend.release();
     require(graphics.valid && graphics.all_released(), "failure path leaked resources");
+}
+
+void check_frame_completion_wait()
+{
+    using Wait = AlmanacFrameWait;
+    GraphicsDouble d;
+    AlmanacD3D12Backend backend{GraphicsDouble::draw, &d};
+    require(backend.wait_for_completion(1, 1) == Wait::failed && d.prepare(backend)
+            && backend.wait_for_completion(1, 1) == Wait::failed,
+            "an absent/unqueued fence was waited");
+    require(backend.signal(1) && !backend.signal(1) && !backend.signal(0)
+            && !backend.signal(std::numeric_limits<std::uint64_t>::max()),
+            "private fence markers were not monotonic");
+    require(backend.wait_for_completion(1, 0) == Wait::pending
+            && backend.wait_for_completion(1, 1001) == Wait::failed
+            && backend.wait_for_completion(1, INFINITE) == Wait::failed
+            && d.event_registrations == 0, "polling or oversized waits registered an event");
+    d.event_registration_fails = true;
+    require(backend.wait_for_completion(1, 1) == Wait::failed && d.event_registrations == 1
+            && d.buffers[0].references == 2, "event-registration failure released the buffer");
+    d.event_registration_fails = false;
+    require(backend.wait_for_completion(1, 1) == Wait::pending && d.event_registrations == 2
+            && d.event_value == 1 && d.wait_event, "unfinished frame did not retain one wait event");
+    require(backend.wait_for_completion(1, 1) == Wait::pending && d.event_registrations == 2,
+            "a retry accumulated fence event registrations");
+    require(SetEvent(d.wait_event) != FALSE && backend.wait_for_completion(1, 1) == Wait::pending
+            && d.buffers[0].references == 2, "a spurious event wake was treated as completion");
+    d.completed = 1;
+    require(backend.wait_for_completion(1, 1) == Wait::completed && backend.signal(2),
+            "independently completed marker was not recognized");
+    d.complete_on_registration = true;
+    require(backend.wait_for_completion(2, 1) == Wait::completed && d.event_value == 2
+            && d.event_registrations == 3 && backend.wait_for_completion(3, 1) == Wait::failed,
+            "the next queued marker did not use its own completion target");
+    backend.release();
+    require(d.valid && d.all_released(), "completion-wait fixture left live references");
+
+    GraphicsDouble lost;
+    AlmanacD3D12Backend removed{GraphicsDouble::draw, &lost};
+    require(lost.prepare(removed) && removed.signal(1)
+            && removed.wait_for_completion(1, 1) == Wait::pending, "loss wait fixture could not queue");
+    lost.completed = std::numeric_limits<std::uint64_t>::max();
+    require(removed.wait_for_completion(1, 1) == Wait::failed && lost.buffers[0].references == 2,
+            "unconfirmed device loss released the buffer");
+    lost.device_lost = true;
+    require(removed.wait_for_completion(1, 1) == Wait::device_lost,
+            "confirmed device loss was mistaken for an ordinary completion");
+    removed.release();
+    require(lost.valid && lost.all_released(), "removed wait fixture left references");
 }
 
 struct FontDouble : GraphicsDouble {
@@ -1321,10 +1389,12 @@ void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
             "composed resize fixture did not submit");
     const NativeAlmanacResizeBegin begin{events.creation.frame, 0x40f5ad0, 1, 1};
     const NativeAlmanacResizeDispatch call{0x40f5bb0, events.present.receiver, 1};
-    require(menu.begin_resize(begin) && menu.draw(events.present, 1) == Result::skipped && !d.retire(menu)
-            && !menu.input().visible(), "resize did not suspend input or retain the outstanding draw");
+    require(menu.begin_resize(begin) && menu.draw(events.present, 1) == Result::skipped
+            && !menu.wait_for_resize(1) && d.event_registrations == 1
+            && d.buffers[0].references == 3 && !menu.input().visible(),
+            "bounded composed wait did not suspend input or retain the outstanding draw");
     d.completed = 1;
-    require(d.retire(menu) && menu.observe_resize_call(call) && d.buffers[0].references == 1
+    require(menu.wait_for_resize(1) && menu.observe_resize_call(call) && d.buffers[0].references == 1
             && d.buffers[1].references == 1 && d.font.heap.references == 2 && d.queue.references == 3,
             "resize kept old back-buffer references or lost the existing atlas");
 
@@ -1356,6 +1426,7 @@ try {
     check_bound_backend();
     check_refusals();
     check_recording_and_loss();
+    check_frame_completion_wait();
     check_font_upload();
     check_font_upload_failures();
     check_atlas_bridge();

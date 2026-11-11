@@ -139,6 +139,19 @@ bool NativeAlmanac::begin_resize(const NativeAlmanacResizeBegin& resize) noexcep
     return true;
 }
 
+bool NativeAlmanac::wait_for_resize(std::uint32_t milliseconds) noexcept
+{
+    const std::lock_guard lock{render_mutex_};
+    if (retirement_ != Retirement::resize || !frames_.wait_for_resize(milliseconds)) {
+        return false;
+    }
+    if (renderer_) {
+        renderer_->geometry.release();
+    }
+    retirement_ = Retirement::none;
+    return true;
+}
+
 bool NativeAlmanac::observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept
 {
     const std::lock_guard lock{render_mutex_};

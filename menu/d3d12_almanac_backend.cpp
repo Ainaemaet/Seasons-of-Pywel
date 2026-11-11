@@ -50,6 +50,18 @@ struct AlmanacD3D12Backend::Resources {
     ComOwner<ID3D12GraphicsCommandList> commands;
     DXGI_SWAP_CHAIN_DESC1 desc{};
     std::optional<std::uint32_t> recorded;
+    std::uint64_t last_signaled = 0;
+    HANDLE completion_event = nullptr;
+    std::optional<std::uint64_t> event_target;
+
+    ~Resources()
+    {
+        // The owner retains these resources through pending waits and releases
+        // only after fence completion or confirmed device removal.
+        if (completion_event) {
+            CloseHandle(completion_event);
+        }
+    }
 };
 
 AlmanacD3D12Backend::AlmanacD3D12Backend(AlmanacD3D12Draw draw, void* context) noexcept
@@ -163,6 +175,61 @@ AlmanacFrameCompletion AlmanacD3D12Backend::completion() noexcept
     return {value, lost};
 }
 
+AlmanacFrameWait AlmanacD3D12Backend::wait_for_completion(
+    std::uint64_t value, std::uint32_t milliseconds) noexcept
+{
+    if (!resources_ || value == 0 || value > resources_->last_signaled
+        || milliseconds > AlmanacFrameBackend::max_wait_milliseconds) {
+        return AlmanacFrameWait::failed;
+    }
+    auto observed = completion();
+    if (observed.device_lost) {
+        return AlmanacFrameWait::device_lost;
+    }
+    if (observed.value == std::numeric_limits<std::uint64_t>::max()) {
+        return AlmanacFrameWait::failed;
+    }
+    if (observed.value >= value) {
+        return AlmanacFrameWait::completed;
+    }
+    if (milliseconds == 0) {
+        return AlmanacFrameWait::pending;
+    }
+    auto& state = *resources_;
+    if (state.event_target && observed.value >= *state.event_target) {
+        state.event_target.reset();
+    }
+    if (state.event_target && *state.event_target != value) {
+        return AlmanacFrameWait::pending;
+    }
+    if (!state.completion_event) {
+        state.completion_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!state.completion_event) {
+            return AlmanacFrameWait::failed;
+        }
+    }
+    if (!state.event_target) {
+        auto* fence = state.fence.get();
+        if (FAILED(fence->lpVtbl->SetEventOnCompletion(fence, value, state.completion_event))) {
+            return AlmanacFrameWait::failed;
+        }
+        state.event_target = value;
+    }
+    const auto result = WaitForSingleObject(state.completion_event, milliseconds);
+    observed = completion();
+    if (observed.device_lost) {
+        return AlmanacFrameWait::device_lost;
+    }
+    if (observed.value == std::numeric_limits<std::uint64_t>::max()) {
+        return AlmanacFrameWait::failed;
+    }
+    if (observed.value >= value) {
+        return AlmanacFrameWait::completed;
+    }
+    return result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT
+        ? AlmanacFrameWait::pending : AlmanacFrameWait::failed;
+}
+
 AlmanacRecordResult AlmanacD3D12Backend::record(std::uint32_t index) noexcept
 {
     if (!resources_ || index >= resources_->desc.BufferCount || resources_->recorded) {
@@ -212,11 +279,16 @@ void AlmanacD3D12Backend::execute(std::uint32_t index) noexcept
 
 bool AlmanacD3D12Backend::signal(std::uint64_t value) noexcept
 {
-    if (!resources_) {
+    if (!resources_ || value <= resources_->last_signaled
+        || value == std::numeric_limits<std::uint64_t>::max()) {
         return false;
     }
     auto* queue = resources_->queue.get();
-    return SUCCEEDED(queue->lpVtbl->Signal(queue, resources_->fence.get(), value));
+    if (FAILED(queue->lpVtbl->Signal(queue, resources_->fence.get(), value))) {
+        return false;
+    }
+    resources_->last_signaled = value;
+    return true;
 }
 
 void AlmanacD3D12Backend::release() noexcept

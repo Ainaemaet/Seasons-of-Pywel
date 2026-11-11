@@ -162,6 +162,10 @@ public:
     unsigned signals = 0;
     unsigned releases = 0;
     bool premature_release = false;
+    bool finish_wait = false;
+    AlmanacFrameWait wait_result = AlmanacFrameWait::pending;
+    unsigned waits = 0;
+    std::uint64_t wait_target = 0;
     std::uint64_t fence_queued = 0;
 
     bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t count) noexcept override
@@ -173,6 +177,19 @@ public:
     }
 
     AlmanacFrameCompletion completion() noexcept override { return completed; }
+
+    AlmanacFrameWait wait_for_completion(std::uint64_t value, std::uint32_t milliseconds) noexcept override
+    {
+        ++waits;
+        wait_target = value;
+        if (milliseconds > max_wait_milliseconds || value > fence_queued) {
+            return AlmanacFrameWait::failed;
+        }
+        if (finish_wait) {
+            completed.value = value;
+        }
+        return wait_result;
+    }
 
     AlmanacRecordResult record(std::uint32_t) noexcept override
     {
@@ -382,6 +399,46 @@ void check_resize_request_owner()
             "retired resize request admitted");
 }
 
+void check_resize_wait()
+{
+    for (const bool lose_signal : {false, true}) {
+        FrameFixture fixture;
+        FrameBackendDouble backend;
+        NativeAlmanacFrameResources resources{FrameFixture::window, backend};
+        require(resources.accept_creation(fixture.creation, 2) && resources.prepare(),
+                "resize wait fixture could not prepare");
+        backend.signaling_succeeds = !lose_signal;
+        const auto expected = lose_signal ? AlmanacFrameResult::submitted_without_fence
+                                          : AlmanacFrameResult::submitted;
+        require(resources.draw(fixture.present, 0) == expected, "resize wait fixture did not submit");
+        require(!resources.wait_for_resize(1) && backend.waits == 0,
+                "a normal active frame entered retirement waiting");
+        const NativeAlmanacResizeBegin begin{fixture.creation.frame, 0x40f5ad0, 1, 1};
+        require(resources.begin_resize(begin) && !resources.wait_for_resize(1001) && backend.waits == 0,
+                "oversized wait was allowed");
+        require(!resources.wait_for_resize(0) && backend.waits == 0 && backend.releases == 0,
+                "polling waited or released unfinished resources");
+        backend.wait_result = AlmanacFrameWait::completed; // Deliberately false evidence.
+        require(!resources.wait_for_resize(1) && backend.releases == 0 && !backend.premature_release,
+                "backend wait status replaced actual completion");
+        if (lose_signal) {
+            require(backend.waits == 0, "unfenced work entered a completion wait");
+            backend.signaling_succeeds = true;
+        } else {
+            require(backend.waits == 1 && backend.wait_target == 1, "wrong frame fence target was waited");
+        }
+        backend.finish_wait = true;
+        require(resources.wait_for_resize(1) && backend.wait_target == 1 && backend.releases == 1
+                && !backend.premature_release && resources.wait_for_resize(0),
+                "completed recovery/frame marker did not retire safely");
+        require(resources.draw(fixture.present, 1) == AlmanacFrameResult::skipped
+                && resources.observe_resize_call({0x40f5bb0, FrameFixture::chain4, 1}),
+                "native call was not qualified after old references retired");
+        require(resources.begin_teardown(fixture.teardown) && resources.try_release_retired(),
+                "resize wait fixture did not finish teardown");
+    }
+}
+
 void check_resize_generation()
 {
     using Result = AlmanacFrameResult;
@@ -452,6 +509,7 @@ try {
     check_frame_failures();
     check_resize_request_owner();
     check_resize_generation();
+    check_resize_wait();
     std::cout << "Verified direct Almanac creation, Present ownership, fences, swap-chain resize and retirement\n";
     return 0;
 } catch (const std::exception& error) {
