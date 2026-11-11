@@ -636,6 +636,28 @@ and nested outer updates invalidate the trace. The trace stores copied
 identities and results. A live adapter still needs safe copies of
 selection, the completed support record and the current body lifetime.
 
+The scheduler can invoke the same movement loop from two sites,
+0x9a0703 and 0x9a0738. Both reach 0x9a07a0, which clears the phase
+word at image +0x70dc13c before tail-dispatching 0x9993e0. Use the
+actual invocation and stack identity to pair support observations.
+That phase word supplies no ownership witness at the movement call.
+
+On the checked movement branch, the physics call at 0xb08784 returns
+before 0xb08790 calls the follow-on consumer. In its eligible
+support path, R8 contains physics and RAX the support record. The
+native read at 0xb0275b puts the primary key into R14. At 0xb02762
+the key is still primary, before the all-ones test and the alternate
+key load at 0xb02768. This gives a copied-register observation for
+one branch. It does not supply the subkey or active body membership.
+The consumer releases its initial actor guard at 0xb026e1 before the
+key read. The later entity lookup does not protect that earlier read.
+
+The separate actor status update takes the counted actor guard at
+0x7e05ec, then publishes its status record. That interval belongs to
+the status publication, not the movement support update. Connect
+their observations only through independently qualified ownership
+and ordered events.
+
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370
 establishes its movement link through actor +0x68, component +0x40,
