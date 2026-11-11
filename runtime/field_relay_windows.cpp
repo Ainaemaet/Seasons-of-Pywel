@@ -164,6 +164,11 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
         return NativeWaterPhysicsBoundary{rva, snapshot.rsp,
             snapshot.gpr[rva == support_physics_update_call ? 2 : 5]};
     }
+    case support_contact_call:
+        return NativeWaterContactCall{support_contact_call, snapshot.rsp, snapshot.gpr[2], snapshot.gpr[3]};
+    case support_selected_hit:
+        return NativeWaterSelectedHit{support_selected_hit, snapshot.rsp, snapshot.gpr[1],
+            snapshot.gpr[13], snapshot.gpr[6], static_cast<std::uint32_t>(snapshot.gpr[0])};
     case support_publisher_capture: {
         const auto caller = read_stack_return(image, snapshot.rsp, support_publisher_frame_bytes, read, context);
         if (!caller) {

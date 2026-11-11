@@ -752,30 +752,66 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     trace.report_loss();
     require(!finish_presence() && presence_stack.reads == 4, "a lost route inherited presence");
 
-    struct DiagnosticMemory {
-        std::array<CopiedNativeBytes, 12> ranges;
+    constexpr auto contact_stack = call.stack - 0x19a0;
+    constexpr auto hit_stack = contact_stack - 0xe30;
+    constexpr auto diagnostic_packet = contact_stack + 0x1c0;
+    constexpr std::uint64_t result_entries = 0x900000;
+    constexpr std::uint64_t selected_offset = 0x58;
+    const NativeWaterContactCall diagnostic_contact{support_contact_call, contact_stack, physics_address, diagnostic_packet};
+    const NativeWaterSelectedHit diagnostic_hit{
+        support_selected_hit, hit_stack, diagnostic_packet, result_entries, selected_offset, subkey
     };
-    std::array<std::array<std::uint8_t, 8>, 11> diagnostic_words{};
+    auto diagnostic_publisher = primary;
+    diagnostic_publisher.entry.stack = contact_stack - 8;
+    diagnostic_publisher.packet = diagnostic_packet;
+    auto diagnostic_key = stores.key;
+    diagnostic_key.boundary.stack = diagnostic_publisher.entry.stack - support_publisher_frame_bytes;
+    diagnostic_key.packet = diagnostic_packet;
+    auto diagnostic_tail = tail;
+    diagnostic_tail.boundary.stack = diagnostic_key.boundary.stack;
+    diagnostic_tail.packet = diagnostic_packet;
+
+    struct DiagnosticMemory {
+        std::array<CopiedNativeBytes, 20> ranges;
+        unsigned hit_reads = 0;
+        bool release_hit = false;
+    };
+    std::array<std::array<std::uint8_t, 8>, 17> diagnostic_words{};
     const auto active_stack = call.stack - 0x480;
-    const std::array<std::uint64_t, 11> diagnostic_addresses{
+    const std::array<std::uint64_t, 17> diagnostic_addresses{
         actor_slot, guarded.slots[0], guarded.slots[1], guarded.slots[2], guarded.slots[3],
         read_subkey.at, presence_stack.slots[0], presence_stack.slots[1], presence_stack.slots[2],
-        presence_stack.slots[3], active_stack + 0x28
+        presence_stack.slots[3], active_stack + 0x28, contact_stack + 0x338,
+        call.stack - 0x808, call.stack - 8, hit_stack + 0xd68, hit_stack + 0xda8, contact_stack - 8
     };
-    const std::array<std::uint64_t, 11> diagnostic_values{
+    const std::array<std::uint64_t, 17> diagnostic_values{
         player.actor.address, guarded.values[0], guarded.values[1], guarded.values[2], guarded.values[3],
         subkey, presence_stack.returns[0], presence_stack.returns[1], presence_stack.returns[2],
-        presence_stack.returns[3], image + 0x3cbcd71
+        presence_stack.returns[3], image + 0x3cbcd71, image + 0x397b01c, image + 0x3983475,
+        image + support_physics_update_return, image + 0x1311831, image + 0x398809d, image + 0x397f0e0
     };
     DiagnosticMemory diagnostic_memory{};
     for (std::size_t i = 0; i < diagnostic_words.size(); ++i) {
         put(diagnostic_words[i], 0, diagnostic_values[i]);
         diagnostic_memory.ranges[i] = {diagnostic_addresses[i], diagnostic_words[i]};
     }
+    std::array<std::uint8_t, 12> diagnostic_descriptor{}, diagnostic_hit_keys{};
+    put(diagnostic_descriptor, 0, result_entries);
+    put(diagnostic_descriptor, 8, std::uint32_t{2});
+    put(diagnostic_hit_keys, 0, surface.body_key);
+    put(diagnostic_hit_keys, 8, subkey);
+    diagnostic_memory.ranges[17] = {hit_stack + 0x170, diagnostic_descriptor};
+    diagnostic_memory.ranges[18] = {result_entries + selected_offset + 0x40, diagnostic_hit_keys};
     diagnostic_memory.ranges.back() = guarded.actor;
     const auto diagnostic_read = [](void* context, std::uint64_t at,
                                     std::span<std::uint8_t> out) noexcept -> std::size_t {
-        const auto& memory = *static_cast<DiagnosticMemory*>(context);
+        auto& memory = *static_cast<DiagnosticMemory*>(context);
+        if (at == result_entries + selected_offset + 0x40) {
+            ++memory.hit_reads;
+            if (memory.release_hit) {
+                return 0;
+            }
+        }
         for (const auto& range : memory.ranges) {
             if (range.address == at && range.bytes.size() >= out.size()) {
                 std::ranges::copy(range.bytes.first(out.size()), out.begin());
@@ -785,7 +821,11 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         return 0;
     };
     WaterDiagnostic diagnostic(image, diagnostic_read, &diagnostic_memory);
-    const WaterDiagnosticPublication diagnostic_publication{player_copy, active, world};
+    auto diagnostic_player = player_copy;
+    diagnostic_player.support.controller_packet = diagnostic_packet;
+    diagnostic_player.support.publication_packet = diagnostic_packet;
+    diagnostic_player.support.contact.address = diagnostic_packet;
+    const WaterDiagnosticPublication diagnostic_publication{diagnostic_player, active, world};
     const WaterDiagnosticCompletion diagnostic_completion{
         {physics_address, completed_physics}, {support_address, completed_support}, completion.player, active, world
     };
@@ -813,14 +853,25 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         emit(diagnostic_active_row);
         emit(diagnostic_active_return);
     };
-    const auto emit_support = [&] {
+    const auto emit_worker = [&] {
         emit(scheduled);
         emit(movement_call);
         emit(movement_guard);
         emit(call);
-        emit(primary);
-        emit(stores.key);
-        emit(tail);
+        emit(diagnostic_contact);
+        diagnostic_memory.release_hit = false;
+    };
+    const auto emit_publication = [&] {
+        diagnostic_memory.release_hit = true;
+        // The same stack slot now holds the native publisher return.
+        emit(diagnostic_publisher);
+        emit(diagnostic_key);
+        emit(diagnostic_tail);
+    };
+    const auto emit_support = [&] {
+        emit_worker();
+        emit(diagnostic_hit);
+        emit_publication();
         emit(after);
         emit(primary_load);
         emit(dispatch_read);
@@ -834,6 +885,8 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit(scheduled_return);
     const auto joined = diagnostic.counts();
     require(joined.scheduled == 1 && joined.guarded_actors == 1 && joined.native_store_pairs == 1
+                && joined.selected_worker_hits == 1 && joined.selected_hits_published == 1
+                && diagnostic_memory.hit_reads == 1
                 && joined.publications == 1 && joined.completed_support == 1 && joined.matching_presence == 1
                 && joined.active_rows == 1 && joined.selected_actors == 1 && joined.same_call_selection == 1
                 && joined.same_call_active_row == 1 && joined.same_call_overlap == 1 && !joined.lost,
@@ -861,6 +914,38 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(diagnostic.counts().missing_publication == 1 && diagnostic.counts().missing_completion == 1
                 && diagnostic.counts().same_call_overlap == 1,
             "missing copied state was indistinguishable from native rejection");
+
+    const auto matched_hits = diagnostic.counts().selected_hits_published;
+    emit_worker();
+    auto outside = diagnostic_hit;
+    outside.entry_offset = 2 * selected_offset;
+    auto wrong_frame = diagnostic_hit;
+    wrong_frame.stack -= 8;
+    const auto prior_reads = diagnostic_memory.hit_reads;
+    emit(wrong_frame);
+    emit(outside);
+    require(diagnostic_memory.hit_reads == prior_reads, "out-of-bounds or foreign hit read the result array");
+    emit(diagnostic_hit);
+    emit(outside);
+    emit_publication();
+    emit(scheduled_return);
+    require(diagnostic.counts().selected_hits_published == matched_hits,
+            "a rejected later hit inherited the earlier key");
+    emit_worker();
+    emit(diagnostic_hit);
+    emit(diagnostic_contact);
+    emit_publication();
+    emit(scheduled_return);
+    require(diagnostic.counts().selected_hits_published == matched_hits,
+            "a new contact query inherited a key from the reused stack");
+    emit_worker();
+    emit(diagnostic_hit);
+    put(diagnostic_hit_keys, 0, surface.body_key + 1);
+    emit(diagnostic_hit);
+    emit_publication();
+    emit(scheduled_return);
+    require(diagnostic.counts().selected_hits_published == matched_hits,
+            "a result that disagreed with the stored key confirmed the publication");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

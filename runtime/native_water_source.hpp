@@ -627,6 +627,8 @@ inline constexpr std::uint32_t support_movement_guard_return = 0x9664cd;
 inline constexpr std::uint32_t support_physics_update_call = 0x9667bb;
 inline constexpr std::uint32_t support_physics_update_return = 0x9667c0;
 inline constexpr std::uint32_t support_physics_return_capture = 0x9667c8;
+inline constexpr std::uint32_t support_contact_call = 0x397f0db;
+inline constexpr std::uint32_t support_selected_hit = 0x1311bd7;
 inline constexpr std::uint32_t support_publisher_entry = 0x397f710;
 inline constexpr std::uint32_t support_publisher_capture = 0x397f719;
 inline constexpr std::uint32_t support_after_key_store = 0x397f9c4;
@@ -642,6 +644,22 @@ struct NativeWaterPhysicsBoundary {
     std::uint32_t rva;
     std::uint64_t stack;
     std::uint64_t physics;
+};
+
+struct NativeWaterContactCall {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t physics;
+    std::uint64_t packet;
+};
+
+struct NativeWaterSelectedHit {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t packet;
+    std::uint64_t entries;
+    std::uint64_t entry_offset;
+    std::uint32_t subkey;
 };
 
 struct NativeWaterPublisherEntry {
@@ -669,6 +687,7 @@ struct NativeWaterSupportStoreTail {
 struct NativeWaterSupportStores {
     NativeWaterSupportStoreResult key;
     NativeWaterSupportStoreResult subkey;
+    bool selected_hit_matched = false;
 };
 
 struct NativeWaterSchedulerBoundary {
@@ -767,6 +786,12 @@ public:
     bool capture_movement_actor(NativeWaterMovementGuardReturn event, std::uint64_t image,
                                 NativeRangeReader read, void* context) noexcept;
     bool begin(NativeWaterPhysicsBoundary entry) noexcept;
+    // Copy only the worker-owned result key and subkey. These are value
+    // observations of native support, with no water body or lifetime claim.
+    bool contact_call(NativeWaterContactCall call, std::uint64_t image,
+                      NativeRangeReader read, void* context) noexcept;
+    bool capture_selected_hit(NativeWaterSelectedHit event, std::uint64_t image,
+                              NativeRangeReader read, void* context) noexcept;
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
     bool capture_key(NativeWaterSupportStoreResult key) noexcept;
     std::optional<NativeWaterSupportStores> capture_subkey(
@@ -820,6 +845,16 @@ private:
     WaterSupportPublicationStamp stamp_{};
     std::optional<NativeWaterPublisherEntry> support_publisher_;
     std::optional<NativeWaterSupportStoreResult> pending_key_;
+    struct ContactKey {
+        std::uint64_t key;
+        std::uint32_t subkey;
+    };
+    struct PendingContact {
+        NativeWaterContactCall call;
+        std::optional<ContactKey> hit;
+    };
+    std::optional<PendingContact> contact_;
+    std::optional<ContactKey> published_contact_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;
 };

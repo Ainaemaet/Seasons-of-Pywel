@@ -8,7 +8,8 @@ namespace pywel {
 
 using WaterUpdateEvent = std::variant<std::monostate, NativeWaterSchedulerBoundary,
                                      NativeWaterMovementCall, NativeWaterMovementGuardReturn,
-                                     NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
+                                     NativeWaterPhysicsBoundary, NativeWaterContactCall, NativeWaterSelectedHit,
+                                     NativeWaterPublisherEntry,
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
                                      NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
@@ -42,6 +43,8 @@ struct WaterDiagnosticCounts {
     std::uint64_t scheduled = 0;
     std::uint64_t guarded_actors = 0;
     std::uint64_t native_store_pairs = 0;
+    std::uint64_t selected_worker_hits = 0;
+    std::uint64_t selected_hits_published = 0;
     std::uint64_t missing_publication = 0;
     std::uint64_t publications = 0;
     std::uint64_t missing_completion = 0;
@@ -86,6 +89,8 @@ private:
     void on(NativeWaterMovementCall, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterMovementGuardReturn, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterPhysicsBoundary, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterContactCall, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSelectedHit, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterPublisherEntry, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportStoreResult, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportStoreTail, const WaterDiagnosticCopies&) noexcept;

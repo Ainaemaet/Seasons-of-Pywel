@@ -145,6 +145,20 @@ void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnostic
     publication_.reset();
 }
 
+void WaterDiagnostic::on(NativeWaterContactCall event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        support_.contact_call(event, image_, read_, context_);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSelectedHit event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_ && support_.capture_selected_hit(event, image_, read_, context_)) {
+        ++counts_.selected_worker_hits;
+    }
+}
+
 void WaterDiagnostic::on(NativeWaterPublisherEntry event, const WaterDiagnosticCopies&) noexcept
 {
     if (call_) {
@@ -170,6 +184,7 @@ void WaterDiagnostic::on(NativeWaterSupportStoreTail event, const WaterDiagnosti
         return;
     }
     ++counts_.native_store_pairs;
+    counts_.selected_hits_published += pair->selected_hit_matched;
     if (!copies.publication || !copies.current) {
         ++counts_.missing_publication;
         return;

@@ -11,7 +11,7 @@ namespace pywel {
 
 inline constexpr std::size_t field_relay_count = 12;
 inline constexpr std::size_t selected_actor_relay_count = 2;
-inline constexpr std::size_t water_update_relay_count = 12;
+inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
 
@@ -46,7 +46,7 @@ std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selec
     NativeRangeReader read, void* context) noexcept;
 
 // Plans the movement call, nested physics call and return, publisher entry
-// after its prologue, both support stores and the primary-key consumer.
+// after its prologue, the contact worker, both support stores and the primary-key consumer.
 std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_update_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;

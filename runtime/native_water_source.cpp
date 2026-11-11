@@ -1336,11 +1336,84 @@ bool NativeWaterSupportTrace::begin(NativeWaterPhysicsBoundary entry) noexcept
     return true;
 }
 
+namespace {
+
+constexpr std::uint64_t physics_update_frame = 0x7f8;
+constexpr std::uint64_t support_substep_frame = 0xe58;
+constexpr std::uint64_t support_step_frame = 0x338;
+constexpr std::uint64_t contact_call_distance = physics_update_frame + support_substep_frame + support_step_frame + 24;
+constexpr std::uint64_t hit_worker_frame = 0xd68;
+constexpr std::uint64_t controller_script_frame = 0x38;
+constexpr std::uint64_t controller_dispatch_frame = 0x78;
+constexpr std::uint64_t hit_call_distance = hit_worker_frame + controller_script_frame + controller_dispatch_frame + 24;
+constexpr std::uint64_t contact_packet_offset = 0x1c0;
+
+}  // namespace
+
+bool NativeWaterSupportTrace::contact_call(NativeWaterContactCall call, std::uint64_t image,
+                                           NativeRangeReader read, void* context) noexcept
+{
+    contact_.reset();
+    if (!entry_ || lost_ || call.rva != support_contact_call || call.physics != entry_->physics
+        || !call.stack || entry_->stack <= contact_call_distance || call.stack != entry_->stack - contact_call_distance
+        || call.stack > max_address - contact_packet_offset || call.packet != call.stack + contact_packet_offset
+        || !matches_stack_return(image, call.stack + support_step_frame, support_step_return, 0, read, context)
+        || !matches_stack_return(image, entry_->stack - physics_update_frame - 16, support_substep_return, 0, read, context)
+        || !matches_stack_return(image, entry_->stack - 8, support_physics_update_return, 0, read, context)) {
+        return false;
+    }
+    contact_ = PendingContact{call, std::nullopt};
+    return true;
+}
+
+bool NativeWaterSupportTrace::capture_selected_hit(NativeWaterSelectedHit event, std::uint64_t image,
+                                                   NativeRangeReader read, void* context) noexcept
+{
+    if (!contact_ || event.rva != support_selected_hit || !event.stack || contact_->call.stack <= hit_call_distance
+        || event.stack != contact_->call.stack - hit_call_distance) {
+        return false;
+    }
+
+    // Every visit to this site in the same worker replaces the prior winner.
+    contact_->hit.reset();
+    if (!read || event.packet != contact_->call.packet
+        || !matches_stack_return(image, event.stack + hit_worker_frame, 0x1311831, 0, read, context)
+        || !matches_stack_return(image, event.stack + hit_worker_frame + controller_script_frame + 8,
+                                 0x398809d, 0, read, context)
+        || !matches_stack_return(image, contact_->call.stack - 8, 0x397f0e0, 0, read, context)) {
+        return false;
+    }
+    constexpr std::uint64_t result_stride = 0x58;
+    constexpr std::uint64_t array_descriptor = 0x170;
+    constexpr std::uint64_t key_offset = 0x40;
+    std::array<std::uint8_t, 12> descriptor{};
+    if (!event.entries || event.entry_offset % result_stride != 0
+        || event.entries > max_address - (result_stride - 1)
+        || event.entry_offset > max_address - (result_stride - 1) - event.entries
+        || read(context, event.stack + array_descriptor, descriptor) != descriptor.size()
+        || value_at<std::uint64_t>(descriptor, 0) != event.entries
+        || event.entry_offset / result_stride >= value_at<std::uint32_t>(descriptor, 8)) {
+        return false;
+    }
+    std::array<std::uint8_t, 12> key_pair{};
+    if (read(context, event.entries + event.entry_offset + key_offset, key_pair) != key_pair.size()) {
+        return false;
+    }
+    const auto key = value_at<std::uint64_t>(key_pair, 0);
+    if (key == max_address || value_at<std::uint32_t>(key_pair, 8) != event.subkey) {
+        return false;
+    }
+    contact_->hit = ContactKey{key, event.subkey};
+    return true;
+}
+
 std::optional<WaterSupportPublicationStamp> NativeWaterSupportTrace::publisher(
     NativeWaterPublisherEntry event) noexcept
 {
     expected_key_read_.reset();
     pending_presence_.reset();
+    const auto contact = std::exchange(contact_, std::nullopt);
+    published_contact_.reset();
     if (!entry_ || lost_) {
         return std::nullopt;
     }
@@ -1360,6 +1433,9 @@ std::optional<WaterSupportPublicationStamp> NativeWaterSupportTrace::publisher(
         return std::nullopt;
     }
     support_publisher_ = event;
+    if (contact && contact->call.packet == event.packet && contact->call.stack - 8 == event.entry.stack) {
+        published_contact_ = contact->hit;
+    }
     return stamp_;
 }
 
@@ -1396,6 +1472,7 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
     NativeWaterSupportStoreTail tail, NativeRangeReader read, void* context) noexcept
 {
     const auto key = std::exchange(pending_key_, std::nullopt);
+    const auto hit = std::exchange(published_contact_, std::nullopt);
     if (!support_publisher_) {
         return std::nullopt;
     }
@@ -1415,8 +1492,10 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
         report_loss();
         return std::nullopt;
     }
+    const auto value = value_at<std::uint32_t>(subkey, 0);
     return NativeWaterSupportStores{
-        *key, {tail.boundary, tail.packet, tail.record, value_at<std::uint32_t>(subkey, 0)}
+        *key, {tail.boundary, tail.packet, tail.record, value},
+        hit && hit->key == key->value && hit->subkey == value
     };
 }
 
@@ -1474,6 +1553,8 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     entry_.reset();
     support_publisher_.reset();
     pending_key_.reset();
+    contact_.reset();
+    published_contact_.reset();
     movement_actor_.reset();
     const auto movement = std::exchange(movement_, std::nullopt);
     auto sample = std::exchange(sample_, std::nullopt);
@@ -1599,6 +1680,8 @@ void NativeWaterSupportTrace::report_loss() noexcept
     sample_.reset();
     support_publisher_.reset();
     pending_key_.reset();
+    contact_.reset();
+    published_contact_.reset();
 }
 
 void NativeWaterSupportTrace::end_scheduler_call() noexcept
