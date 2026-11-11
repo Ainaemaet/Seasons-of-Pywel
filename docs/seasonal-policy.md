@@ -616,7 +616,9 @@ The completed-update replay carries the selected substep as copied
 values. It requires the physics return at 0x9667c0, the same update
 and last publication sequence, and the matching final support record.
 The current Scene, attachment, world and active body generation must
-still match. A matching Scene removal or attachment retirement clears
+still match. A fresh protected selection must still link the same
+session, selected user and active main actor at completion. A matching
+Scene removal or attachment retirement clears
 the collector's current lifetime. An unobserved publication or lost
 lifetime invalidates completion. The replay checks protected copies
 supplied by its caller. The actor guards already released before the

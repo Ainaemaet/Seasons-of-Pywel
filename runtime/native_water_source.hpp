@@ -405,6 +405,8 @@ struct NativePlayerWaterSupportCopy {
 struct ObservedPlayerWaterSupport {
     ObservedWaterSupport support;
     std::uint64_t actor;
+    std::uint64_t session;
+    std::uint64_t selected_user;
     std::uint64_t update_invocation;
     std::uint64_t publication_sequence;
 };
@@ -424,9 +426,10 @@ struct NativeWaterSupportCompletionCopy {
     std::uint64_t physics_receiver;
     CopiedNativeBytes physics;
     CopiedNativeBytes support;
+    NativeSelectedPlayerCopy player;
 };
 
-// The completion copies and membership come from one protected observation
+// The completion copies, player selection and membership come from one protected observation
 // at the physics return. Supply the current lifetime from the collector,
 // clearing it on matching Scene removal or attachment retirement. A collector
 // that missed any publication in this update must withhold the completion.
@@ -469,7 +472,7 @@ public:
                  const NativePhysicsWorldCopy& world) noexcept;
     std::optional<ObservedPlayerWaterSupport> complete(
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-        const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+        const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
         const NativePhysicsWorldCopy& world) noexcept;
     void report_loss() noexcept;
 

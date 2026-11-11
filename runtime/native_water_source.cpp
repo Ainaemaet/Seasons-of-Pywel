@@ -884,7 +884,10 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     if (!support) {
         return std::nullopt;
     }
-    return ObservedPlayerWaterSupport{*support, actor, copy.update_invocation, copy.publication_sequence};
+    return ObservedPlayerWaterSupport{
+        *support, actor, copy.player.session.address, copy.player.selected_user.address,
+        copy.update_invocation, copy.publication_sequence
+    };
 }
 
 bool matches_completed_native_player_water_support(
@@ -902,6 +905,10 @@ bool matches_completed_native_player_water_support(
         || !present(completion.physics, 0x459) || !present(completion.support, 0x1d4)
         || completion.support.address != published.record
         || !current || *current != hit.token
+        || completion.player.actor.address != sample.actor
+        || completion.player.session.address != sample.session
+        || completion.player.selected_user.address != sample.selected_user
+        || !matches_selected_player(current->token.attachment.image_base, completion.player)
         || match_native_water_membership(*current, active, world) != NativeWaterMembership::active) {
         return false;
     }
@@ -974,7 +981,7 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
 
 std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-    const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+    const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
     const NativePhysicsWorldCopy& world) noexcept
 {
     if (!entry_) {
@@ -990,7 +997,7 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     packet_ = 0;
     auto sample = std::exchange(sample_, std::nullopt);
     const NativeWaterSupportCompletionCopy completion{
-        stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support
+        stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support, player
     };
     if (lost_ || !sample || !matches_completed_native_player_water_support(*sample, completion, current, active, world)) {
         return std::nullopt;

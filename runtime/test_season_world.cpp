@@ -294,15 +294,39 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
 
     auto completed_physics = physics;
     auto completed_support = support;
+    auto completed_actor = actor;
+    std::array<std::uint8_t, 0xd8> completed_user{};
+    std::ranges::copy(player.selected_user.bytes.first(completed_user.size()), completed_user.begin());
+    auto completed_player = player_copy.player;
+    completed_player.actor.bytes = completed_actor;
+    completed_player.selected_user.bytes = completed_user;
     NativeWaterSupportCompletionCopy completion{
         update_invocation, publication_sequence, 0x9667c0, physics_address,
-        {physics_address, completed_physics}, {support_address, completed_support}
+        {physics_address, completed_physics}, {support_address, completed_support}, completed_player
     };
     std::optional<BoundNativeWaterToken> current = token;
     const auto completed = [&] {
         return matches_completed_native_player_water_support(*observed, completion, current, active, world);
     };
     require(completed(), "the last physical publication survived the completed update but was refused");
+    completed_actor[0x94] = 0;
+    require(!completed(), "the inactive former player was still accepted");
+    completed_actor[0x94] = actor[0x94];
+    completion.player.actor.address += 0x100;
+    put(completed_user, 0xd0, completion.player.actor.address);
+    require(!completed(), "a new main actor inherited the old actor's support publication");
+    completion.player.actor.address = completed_player.actor.address;
+    put(completed_user, 0xd0, completed_player.actor.address);
+    std::array<std::uint8_t, 0x60> other_manager{};
+    std::ranges::copy(player.actor_manager.bytes.first(other_manager.size()), other_manager.begin());
+    completion.player.actor_manager.bytes = other_manager;
+    completion.player.selected_user.address += 0x100;
+    put(other_manager, 0x58, completion.player.selected_user.address);
+    put(completed_actor, 0xa0, completion.player.selected_user.address);
+    require(!completed(), "a different selected user inherited the prior user's support publication");
+    completion.player = completed_player;
+    put(completed_actor, 0xa0, completed_player.selected_user.address);
+    require(completed(), "restoring the original selection did not restore the qualified completion");
     ++completion.last_publication_sequence;
     require(!completed(), "a later support reset or overwrite was ignored");
     --completion.last_publication_sequence;
@@ -355,7 +379,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                                                0x397f112, contact_address};
     const auto finish = [&](NativeWaterPhysicsBoundary boundary) {
         return trace.complete(boundary, {physics_address, completed_physics}, {support_address, completed_support},
-                              current, active, world);
+                              completion.player, current, active, world);
     };
     const auto start_with_support = [&] {
         require(trace.begin(call), "physics trace did not admit the verified update call");
@@ -370,6 +394,11 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(traced && traced->update_invocation == first_stamp.update && traced->publication_sequence == 1
             && traced->support.key == surface.body_key, "completed trace did not return the copied support values");
     require(!finish(after), "the same update was completed twice");
+
+    start_with_support();
+    completed_actor[0x94] = 0;
+    require(!finish(after), "trace completion ignored a lost player selection");
+    completed_actor[0x94] = actor[0x94];
 
     const auto stale_stamp = start_with_support();
     auto reset = primary;
