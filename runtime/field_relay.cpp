@@ -225,7 +225,18 @@ std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selec
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept
 {
-    return plan_relays(selected_actor_sites, image_base, placements, read, context);
+    auto relays = plan_relays(selected_actor_sites, image_base, placements, read, context);
+    constexpr std::array<std::uint8_t, 49> selection_gate{
+        0x48, 0x8b, 0x05, 0x74, 0xdf, 0xbd, 0x06, 0x48, 0x8b, 0x50, 0x30, 0x48,
+        0x8b, 0x4d, 0x20, 0x48, 0x8b, 0x81, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x39,
+        0x42, 0x58, 0x0f, 0x85, 0x03, 0x01, 0x00, 0x00, 0x80, 0xb9, 0x94, 0x00,
+        0x00, 0x00, 0x00, 0x0f, 0x84, 0xf6, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x55,
+        0xf8,
+    };
+    if (!relays || !match_original(0x5e2185, selection_gate, read, context)) {
+        return std::nullopt;
+    }
+    return relays;
 }
 
 std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_update_relays(
@@ -376,10 +387,20 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
     auto relays = plan_relays(water_active_sites, image_base, placements, read, context);
     constexpr std::array<std::uint8_t, 6> prologue{0x40, 0x53, 0x48, 0x83, 0xec, 0x20};
     constexpr std::array<std::uint8_t, 4> row_branch{0x74, 0x08, 0xb0, 1};
+    constexpr std::array<std::uint8_t, 14> row_gate{
+        0xf6, 0x44, 0x08, 0x54, 0x03, 0x74, 0x19, 0x44, 0x39, 0x4c, 0x08, 0x50,
+        0x75, 0x12,
+    };
+    constexpr std::array<std::uint8_t, 14> call_args{
+        0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48,
+        0x8b, 0xce,
+    };
     constexpr std::array<std::uint8_t, 3> caller{0xff, 0x50, 0x78};
     constexpr std::array<std::uint8_t, 8> caller_branch{0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0, 0};
     if (!relays || !match_original(0x3ccff90, prologue, read, context)
+        || !match_original(0x3cd0008, row_gate, read, context)
         || !match_original(0x3cd001e, row_branch, read, context)
+        || !match_original(0x3cbcd60, call_args, read, context)
         || !match_original(0x3cbcd6e, caller, read, context)
         || !match_original(0x3cbcd71, caller_branch, read, context)) {
         return std::nullopt;

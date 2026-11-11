@@ -1,5 +1,6 @@
 #include "water_diagnostic.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -76,19 +77,30 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         return;
     }
 
-    if (call_->presence && call_->presence->present && call_->presence->support && copies.current) {
-        const auto& sample = *call_->presence->support;
-        const auto& hit = sample.support.hit;
-        if (sample.movement_actor_verified && hit.token == *copies.current) {
-            const auto& selected = call_->selected;
-            const auto& active = call_->active;
-            const bool same_selection = selected && selected->actor == sample.actor
-                && selected->selected_user == sample.selected_user;
-            const bool same_active_row = active && active->token == hit.token
-                && active->body == hit.body && active->handle == hit.handle;
-            counts_.same_call_selection += same_selection;
-            counts_.same_call_active_row += same_active_row;
-            counts_.same_call_overlap += same_selection && same_active_row;
+    const auto& presence = call_->presence;
+    if (presence && presence->row) {
+        const auto same_row = [&](const std::optional<ObservedNativeWaterActiveCheck>& active) {
+            return active && active->receiver == presence->receiver && active->row == presence->row;
+        };
+        const auto& selected = call_->selected;
+        const bool same_actor = selected && selected->actor == presence->guarded_actor;
+        const bool same_native_row = std::ranges::any_of(call_->active, same_row);
+        counts_.same_call_native_selection += same_actor;
+        counts_.same_call_native_row += same_native_row;
+        counts_.same_call_native_overlap += same_actor && same_native_row;
+
+        if (presence->support && copies.current) {
+            const auto& sample = *presence->support;
+            const auto& hit = sample.support.hit;
+            if (sample.movement_actor_verified && hit.token == *copies.current) {
+                const bool same_selection = same_actor && selected->selected_user == sample.selected_user;
+                const bool same_active_row = std::ranges::any_of(call_->active, [&](const auto& active) {
+                    return same_row(active) && active->token == hit.token;
+                });
+                counts_.same_call_selection += same_selection;
+                counts_.same_call_active_row += same_active_row;
+                counts_.same_call_overlap += same_selection && same_active_row;
+            }
         }
     }
     reset_call();
@@ -243,8 +255,8 @@ void WaterDiagnostic::on(NativeWaterActivePredicateEntry event, const WaterDiagn
 {
     if (copies.current) {
         active_.begin_shape(event, *copies.current, read_, context_);
-    } else {
-        active_.report_loss();
+    } else if (call_ && event.stack < call_->begin.stack) {
+        active_.begin_shape(event, image_, read_, context_);
     }
 }
 
@@ -255,11 +267,36 @@ void WaterDiagnostic::on(NativeWaterActivePredicateResult event, const WaterDiag
 
 void WaterDiagnostic::on(NativeWaterActiveShapeReturn event, const WaterDiagnosticCopies& copies) noexcept
 {
-    const auto row = active_.finish_shape(event, copies.current);
-    counts_.active_rows += row.has_value();
+    const auto check = active_.finish_shape_check(event, copies.current);
     if (call_) {
         counts_.active_positive_in_scheduler += event.rva == active_shape_return_positive && event.al == 1;
-        call_->active = row;
+    }
+    if (!check) {
+        return;
+    }
+    counts_.native_active_rows += check->row.has_value();
+    counts_.active_rows += check->row && check->token;
+    if (!call_) {
+        return;
+    }
+
+    auto& active = call_->active;
+    auto slot = std::ranges::find_if(active, [&](const auto& previous) {
+        return previous && previous->receiver == check->receiver && previous->key == check->key;
+    });
+    if (!check->row) {
+        if (slot != active.end()) {
+            slot->reset();
+        }
+        return;
+    }
+    if (slot == active.end()) {
+        slot = std::ranges::find_if(active, [](const auto& previous) { return !previous; });
+    }
+    if (slot == active.end()) {
+        ++counts_.active_row_overflow;
+    } else {
+        *slot = check;
     }
 }
 

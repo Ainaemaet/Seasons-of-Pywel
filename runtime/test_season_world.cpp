@@ -895,7 +895,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                 && joined.publications == 1 && joined.completed_support == 1 && joined.matching_presence == 1
                 && joined.primary_key_dispatches == 1 && joined.native_present_rows == 1
                 && joined.active_rows == 1 && joined.selected_actors == 1 && joined.same_call_selection == 1
-                && joined.same_call_active_row == 1 && joined.same_call_overlap == 1 && !joined.lost,
+                && joined.same_call_active_row == 1 && joined.same_call_overlap == 1
+                && joined.same_call_native_row == 1 && joined.same_call_native_selection == 1
+                && joined.same_call_native_overlap == 1 && !joined.lost,
             "the diagnostic did not correlate the complete guarded native observation sequence");
     diagnostic.selected(diagnostic_actor);
     emit_active();
@@ -965,22 +967,42 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         emit_raw(diagnostic_key);
         emit_raw(diagnostic_tail);
     };
+    const auto emit_raw_lookup = [&] {
+        emit_raw(after);
+        emit_raw(primary_load);
+        emit_raw(dispatch_read);
+        emit_raw(presence_entry);
+        emit_raw(presence_row);
+        emit_raw(presence_result);
+    };
+    const auto emit_raw_active = [&](NativeWaterActivePredicateEntry entry, NativeWaterActivePredicateResult row) {
+        emit_raw(entry);
+        emit_raw(row);
+        emit_raw(NativeWaterActiveShapeReturn{active_shape_return_positive, entry.stack + 0x30, entry.receiver, 1});
+    };
+    auto unrelated_entry = diagnostic_active_entry;
+    auto unrelated_row = diagnostic_active_row;
+    unrelated_entry.receiver += 0x100;
+    unrelated_row.receiver = unrelated_entry.receiver;
     raw_update();
     const auto record_reads = diagnostic_memory.record_reads;
-    emit_raw(after);
-    emit_raw(primary_load);
-    emit_raw(dispatch_read);
-    emit_raw(presence_entry);
-    emit_raw(presence_row);
-    emit_raw(presence_result);
+    emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+    emit_raw_lookup();
+    emit_raw_active(unrelated_entry, unrelated_row);
+    diagnostic.selected(diagnostic_actor);
     emit_raw(scheduled_return);
     const auto raw_result = diagnostic.counts();
     require(raw_result.primary_key_dispatches == before_raw.primary_key_dispatches + 1
                 && raw_result.native_present_rows == before_raw.native_present_rows + 1
                 && raw_result.completed_support == before_raw.completed_support
                 && raw_result.matching_presence == before_raw.matching_presence
+                && raw_result.native_active_rows == before_raw.native_active_rows + 2
+                && raw_result.same_call_native_row == before_raw.same_call_native_row + 1
+                && raw_result.same_call_native_selection == before_raw.same_call_native_selection + 1
+                && raw_result.same_call_native_overlap == before_raw.same_call_native_overlap + 1
+                && raw_result.same_call_overlap == before_raw.same_call_overlap
                 && diagnostic_memory.record_reads == record_reads,
-            "the native primary and alternate presence observations required copies or reread the record");
+            "the native row and selected-actor join required snapshots, depended on the last body, or reread the record");
 
     const auto reject_raw = [&](auto extra, NativeWaterPhysicsBoundary boundary,
                                 NativeWaterPrimaryKeyLoad load, const char* message) {
@@ -1018,6 +1040,56 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit_raw(scheduled_return);
     require(diagnostic.counts().native_present_rows == raw_result.native_present_rows,
             "the wrong receiver confirmed the observed presence row");
+
+    const auto reject_overlap = [&](auto active, auto selection, const char* message) {
+        const auto before = diagnostic.counts();
+        raw_update();
+        emit_raw_lookup();
+        active();
+        selection();
+        emit_raw(scheduled_return);
+        require(diagnostic.counts().same_call_native_overlap == before.same_call_native_overlap, message);
+    };
+    const auto selected_here = [&] { diagnostic.selected(diagnostic_actor); };
+    reject_overlap([&] { emit_raw_active(unrelated_entry, unrelated_row); }, selected_here,
+                   "a different world receiver joined the observed native row");
+    reject_overlap([&] {
+        auto changed_row = diagnostic_active_row;
+        changed_row.page += 0xc0;
+        emit_raw_active(diagnostic_active_entry, changed_row);
+    }, selected_here, "a different row address joined the observed native row");
+    reject_overlap([&] {
+        emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+        emit_raw(diagnostic_active_entry);
+        emit_raw(NativeWaterActiveShapeReturn{active_shape_return_negative, active_stack + 0x30, active.receiver, 0});
+    }, selected_here, "a later negative shape check retained the earlier active row");
+    reject_overlap([&] { emit_raw_active(diagnostic_active_entry, diagnostic_active_row); }, [&] {
+        diagnostic.selected(diagnostic_actor);
+        diagnostic.selected({diagnostic_actor.actor, diagnostic_actor.selected_user + 8});
+    }, "an intervening selection change still confirmed the guarded actor");
+    diagnostic.selected(diagnostic_actor);
+    reject_overlap([&] { emit_raw_active(diagnostic_active_entry, diagnostic_active_row); }, [] {},
+                   "selection outside the scheduler call joined the guarded actor");
+    reject_overlap([] {}, selected_here, "the next scheduler call inherited the active row");
+
+    const auto before_overflow = diagnostic.counts();
+    raw_update();
+    emit_raw_lookup();
+    emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        auto extra_entry = diagnostic_active_entry;
+        auto extra_row = diagnostic_active_row;
+        extra_row.handle = i + 42;
+        extra_row.page_index = 1;
+        extra_row.row_offset = std::uint64_t{i} * 0xc0;
+        extra_entry.token_argument = (std::uint64_t{1} << 63) | extra_row.handle;
+        emit_raw_active(extra_entry, extra_row);
+    }
+    diagnostic.selected(diagnostic_actor);
+    emit_raw(scheduled_return);
+    require(diagnostic.counts().active_row_overflow == before_overflow.active_row_overflow + 1
+                && diagnostic.counts().same_call_native_overlap == before_overflow.same_call_native_overlap + 1,
+            "a full active row buffer hid its overflow or lost its recorded match");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();
@@ -2564,6 +2636,11 @@ struct WaterSourceFixture {
                 "positive continuation without a row proved membership");
         require(begin_shape() && native_active.capture_shape_row(shape_row)
                     && !native_active.finish_shape(shape_positive, newer), "a recycled token inherited the active shape row");
+        require(begin_shape() && native_active.capture_shape_row(shape_row), "could not stage an active row before retirement");
+        const auto retired_check = native_active.finish_shape_check(shape_positive, newer);
+        require(retired_check && retired_check->receiver == shape_entry.receiver
+                    && retired_check->key == shape_entry.token_argument && !retired_check->row,
+                "a completed check after retirement did not revoke the earlier row");
         ++shape_caller.return_address;
         require(!begin_shape() && !native_active.capture_shape_row(shape_row),
                 "a different caller entered the shape predicate");

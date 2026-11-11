@@ -2,6 +2,7 @@
 
 #include "native_water_source.hpp"
 
+#include <array>
 #include <variant>
 
 namespace pywel {
@@ -57,6 +58,11 @@ struct WaterDiagnosticCounts {
     std::uint64_t selected_in_scheduler = 0;
     std::uint64_t active_positive_in_scheduler = 0;
     std::uint64_t active_rows = 0;
+    std::uint64_t native_active_rows = 0;
+    std::uint64_t active_row_overflow = 0;
+    std::uint64_t same_call_native_selection = 0;
+    std::uint64_t same_call_native_row = 0;
+    std::uint64_t same_call_native_overlap = 0;
     std::uint64_t same_call_selection = 0;
     std::uint64_t same_call_active_row = 0;
     std::uint64_t same_call_overlap = 0;
@@ -81,7 +87,8 @@ private:
         NativeWaterSchedulerBoundary begin;
         std::uint64_t actor;
         std::optional<ObservedNativeSelectedActor> selected;
-        std::optional<ObservedNativeWaterActiveBody> active;
+        // The shape caller can check several keys inside one scheduler call.
+        std::array<std::optional<ObservedNativeWaterActiveCheck>, 8> active;
         std::optional<ObservedNativeWaterSupportPresence> presence;
         bool selection_changed = false;
     };

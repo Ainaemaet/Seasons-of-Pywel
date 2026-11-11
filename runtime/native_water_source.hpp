@@ -224,6 +224,20 @@ struct NativeWaterActiveShapeReturn {
     std::uint8_t al;
 };
 
+struct ObservedNativeWaterRow {
+    std::uint64_t body;
+    std::uint32_t handle;
+
+    bool operator==(const ObservedNativeWaterRow&) const = default;
+};
+
+struct ObservedNativeWaterActiveCheck {
+    std::uint64_t receiver;
+    std::uint64_t key;
+    std::optional<ObservedNativeWaterRow> row;
+    std::optional<BoundNativeWaterToken> token;
+};
+
 struct ObservedNativeWaterActiveBody {
     BoundNativeWaterToken token;
     std::uint64_t body;
@@ -244,7 +258,13 @@ public:
         NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept;
     bool begin_shape(NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token,
                      NativeRangeReader read, void* context) noexcept;
+    // The raw shape observation carries register values only. It does
+    // not establish the world generation or extend a native lifetime.
+    bool begin_shape(NativeWaterActivePredicateEntry entry, std::uint64_t image,
+                     NativeRangeReader read, void* context) noexcept;
     bool capture_shape_row(NativeWaterActivePredicateResult row) noexcept;
+    std::optional<ObservedNativeWaterActiveCheck> finish_shape_check(
+        NativeWaterActiveShapeReturn result, const std::optional<BoundNativeWaterToken>& current) noexcept;
     std::optional<ObservedNativeWaterActiveBody> finish_shape(
         NativeWaterActiveShapeReturn result, const std::optional<BoundNativeWaterToken>& current) noexcept;
     void report_loss() noexcept { pending_.reset(); }
@@ -252,11 +272,11 @@ public:
 private:
     struct Pending {
         NativeWaterActivePredicateEntry entry;
-        BoundNativeWaterToken token;
+        std::optional<BoundNativeWaterToken> token;
         std::optional<NativeWaterActivePredicateResult> shape_row;
     };
-    std::optional<ObservedNativeWaterActiveBody> finish_row(
-        NativeWaterActivePredicateResult row, const std::optional<BoundNativeWaterToken>& current) noexcept;
+    bool begin_shape(NativeWaterActivePredicateEntry entry, std::uint64_t image,
+                     std::optional<BoundNativeWaterToken> token, NativeRangeReader read, void* context) noexcept;
     std::optional<Pending> pending_;
 };
 
@@ -757,16 +777,12 @@ struct NativeWaterSupportPresenceReturn {
     std::uint8_t al;
 };
 
-struct ObservedNativeWaterPresenceRow {
-    std::uint64_t body;
-    std::uint32_t handle;
-};
-
 struct ObservedNativeWaterSupportPresence {
     std::optional<ObservedPlayerWaterSupport> support;
+    std::uint64_t guarded_actor;
     std::uint64_t receiver;
     std::uint64_t key;
-    std::optional<ObservedNativeWaterPresenceRow> row;
+    std::optional<ObservedNativeWaterRow> row;
     bool present;
 };
 
@@ -844,15 +860,17 @@ private:
     struct PendingPrimaryKey {
         NativeWaterPrimaryKeyRead expected;
         std::optional<ObservedPlayerWaterSupport> support;
+        std::uint64_t guarded_actor;
         bool loaded_primary = false;
     };
     struct PendingSupportPresence {
         std::optional<ObservedPlayerWaterSupport> support;
         std::uint64_t consumer_stack;
         std::uint64_t key;
+        std::uint64_t guarded_actor;
         std::uint64_t image = 0;
         std::uint64_t receiver = 0;
-        std::optional<ObservedNativeWaterPresenceRow> row;
+        std::optional<ObservedNativeWaterRow> row;
     };
     struct ReturnedSupport {
         std::optional<NativeWaterMovementCall> movement;
@@ -860,7 +878,7 @@ private:
     };
     std::optional<ReturnedSupport> finish_physics_update(NativeWaterPhysicsBoundary boundary) noexcept;
     void expect_primary_key(const NativeWaterMovementCall& movement, std::uint64_t physics,
-                            std::uint64_t record, std::uint64_t key,
+                            std::uint64_t record, std::uint64_t key, std::uint64_t guarded_actor,
                             std::optional<ObservedPlayerWaterSupport> support) noexcept;
     std::optional<PendingPrimaryKey> expected_key_read_;
     std::optional<PendingSupportPresence> pending_presence_;

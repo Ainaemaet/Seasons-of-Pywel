@@ -374,6 +374,13 @@ void verify_selected_actor_gateway()
     constexpr auto guard = stack + 0xf8;
     static constexpr std::array<std::uint8_t, 5> call_bytes{0xe8, 0x75, 0xb6, 0x34, 0x01};
     static constexpr std::array<std::uint8_t, 5> return_bytes{0x90, 0x80, 0x7d, 0x08, 0x00};
+    static constexpr std::array<std::uint8_t, 49> selection_gate{
+        0x48, 0x8b, 0x05, 0x74, 0xdf, 0xbd, 0x06, 0x48, 0x8b, 0x50, 0x30, 0x48,
+        0x8b, 0x4d, 0x20, 0x48, 0x8b, 0x81, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x39,
+        0x42, 0x58, 0x0f, 0x85, 0x03, 0x01, 0x00, 0x00, 0x80, 0xb9, 0x94, 0x00,
+        0x00, 0x00, 0x00, 0x0f, 0x84, 0xf6, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x55,
+        0xf8,
+    };
     constexpr std::array<pywel::WindowsFieldRelayPlacement, 2> placements{{
         {pywel::selected_player_guard_call, base - 0x2000, 1024},
         {pywel::selected_player_guard_return, base - 0x1000, 1024},
@@ -385,6 +392,7 @@ void verify_selected_actor_gateway()
         unsigned reads = 0;
         unsigned deliveries = 0;
         bool changed_return_site = false;
+        bool changed_selection_gate = false;
     } capture;
     const auto put = [](auto& bytes, std::size_t at, std::uint64_t value) {
         std::memcpy(bytes.data() + at, &value, sizeof(value));
@@ -400,6 +408,13 @@ void verify_selected_actor_gateway()
     put(capture.actor_bytes, 0xa0, user);
 
     const auto read_code = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        if (at == base + 0x5e2185 && out.size() == selection_gate.size()) {
+            std::ranges::copy(selection_gate, out.begin());
+            if (static_cast<Capture*>(context)->changed_selection_gate) {
+                out[0] ^= 1;
+            }
+            return out.size();
+        }
         if (out.size() != call_bytes.size()) {
             return 0;
         }
@@ -447,6 +462,10 @@ void verify_selected_actor_gateway()
     capture.changed_return_site = true;
     require(!pywel::plan_windows_selected_actor_relays(placements, binding, read_code, &capture),
             "selected actor gateway planned a partial pair after the return instruction changed");
+    capture.changed_return_site = false;
+    capture.changed_selection_gate = true;
+    require(!pywel::plan_windows_selected_actor_relays(placements, binding, read_code, &capture),
+            "selected actor gateway admitted a changed selection gate");
 
     const auto target = binding.target();
     GatewaySnapshot call{}, result{};
@@ -778,6 +797,14 @@ void verify_water_presence_gateway()
         Code{0x3ccff96, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
         Code{0x3cd0016, 8, {0xf6, 0x84, 0x08, 0x8c, 0, 0, 0, 1}},
         Code{0x3cd001e, 4, {0x74, 0x08, 0xb0, 1}},
+        Code{0x3cd0008, 14, {
+            0xf6, 0x44, 0x08, 0x54, 0x03, 0x74, 0x19, 0x44, 0x39, 0x4c, 0x08, 0x50,
+            0x75, 0x12,
+        }},
+        Code{0x3cbcd60, 14, {
+            0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48,
+            0x8b, 0xce,
+        }},
         Code{0x3cbcd6e, 3, {0xff, 0x50, 0x78}},
         Code{0x3cbcd71, 8, {0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0, 0}},
         Code{0x3cbcd79, 7, {0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06}},
@@ -818,9 +845,11 @@ void verify_water_presence_gateway()
     const auto active_plan = plan_windows_water_active_relays(active_placements, binding, read, &capture);
     require(active_plan && (*active_plan)[1].code.resume[8] == 0xc3
                 && (*active_plan)[3].code.resume[8] == 0xc3, "the active shape predicate relays did not plan");
-    capture.changed_rva = 0x3cbcd71;
-    require(!plan_windows_water_active_relays(active_placements, binding, read, &capture),
-            "a changed native active branch was admitted");
+    for (const auto rva : {0x3cbcd60u, 0x3cbcd71u, 0x3cd0008u}) {
+        capture.changed_rva = rva;
+        require(!plan_windows_water_active_relays(active_placements, binding, read, &capture),
+                "a changed native active argument or branch was admitted");
+    }
     const auto prior_reads = capture.reads;
     const auto target = binding.target();
     GatewaySnapshot snapshot{};

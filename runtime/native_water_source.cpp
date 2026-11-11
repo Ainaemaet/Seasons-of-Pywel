@@ -683,6 +683,20 @@ bool matches_active_predicate_entry(const NativeWaterActivePredicateEntry& entry
         && entry.receiver == token.world + 0x20;
 }
 
+std::optional<ObservedNativeWaterRow> read_active_row(NativeWaterActivePredicateEntry entry,
+                                                     NativeWaterActivePredicateResult result) noexcept
+{
+    const auto index = result.handle & world_body_index_mask;
+    const auto offset = (index % world_bodies_per_page) * world_body_stride;
+    if (result.stack != entry.stack || result.receiver != entry.receiver
+        || ((entry.token_argument & direct_token_bit) && static_cast<std::uint32_t>(entry.token_argument) != result.handle)
+        || index == world_body_index_mask || result.page_index != index / world_bodies_per_page
+        || result.row_offset != offset || result.page == 0 || result.page > max_address - offset - 0x8c) {
+        return std::nullopt;
+    }
+    return ObservedNativeWaterRow{result.page + offset, result.handle};
+}
+
 }  // namespace
 
 bool NativeWaterActiveBodyTrace::begin(
@@ -702,20 +716,35 @@ bool NativeWaterActiveBodyTrace::begin(
 std::optional<ObservedNativeWaterActiveBody> NativeWaterActiveBodyTrace::finish(
     NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept
 {
-    if (!pending_ || pending_->entry.rva != world_active_after_prologue || result.rva != world_active_positive) {
-        report_loss();
+    const auto pending = std::exchange(pending_, std::nullopt);
+    if (!pending || !current || pending->token != current
+        || pending->entry.rva != world_active_after_prologue || result.rva != world_active_positive) {
         return std::nullopt;
     }
-    return finish_row(result, current);
+    const auto row = read_active_row(pending->entry, result);
+    return row ? std::optional{ObservedNativeWaterActiveBody{*current, row->body, row->handle}} : std::nullopt;
 }
 
 bool NativeWaterActiveBodyTrace::begin_shape(NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token,
                                             NativeRangeReader read, void* context) noexcept
 {
-    if (entry.rva != active_shape_predicate_entry || !matches_active_predicate_entry(entry, token)
-        || entry.stack > max_address - 0x30
-        || !matches_stack_return(token.token.attachment.image_base, entry.stack + 0x28,
-                                 {shape_active_return}, read, context)) {
+    return matches_active_predicate_entry(entry, token)
+        && begin_shape(entry, token.token.attachment.image_base, token, read, context);
+}
+
+bool NativeWaterActiveBodyTrace::begin_shape(NativeWaterActivePredicateEntry entry, std::uint64_t image,
+                                            NativeRangeReader read, void* context) noexcept
+{
+    return begin_shape(entry, image, std::nullopt, read, context);
+}
+
+bool NativeWaterActiveBodyTrace::begin_shape(
+    NativeWaterActivePredicateEntry entry, std::uint64_t image, std::optional<BoundNativeWaterToken> token,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (entry.rva != active_shape_predicate_entry || !entry.stack || entry.stack > max_address - 0x30
+        || entry.receiver <= 0x20 || entry.token_argument == max_address
+        || !matches_stack_return(image, entry.stack + 0x28, {shape_active_return}, read, context)) {
         return false;
     }
     if (pending_) {
@@ -742,35 +771,36 @@ bool NativeWaterActiveBodyTrace::capture_shape_row(NativeWaterActivePredicateRes
 std::optional<ObservedNativeWaterActiveBody> NativeWaterActiveBodyTrace::finish_shape(
     NativeWaterActiveShapeReturn result, const std::optional<BoundNativeWaterToken>& current) noexcept
 {
+    const auto check = finish_shape_check(result, current);
+    if (!check || !check->row || !check->token) {
+        return std::nullopt;
+    }
+    return ObservedNativeWaterActiveBody{*check->token, check->row->body, check->row->handle};
+}
+
+std::optional<ObservedNativeWaterActiveCheck> NativeWaterActiveBodyTrace::finish_shape_check(
+    NativeWaterActiveShapeReturn result, const std::optional<BoundNativeWaterToken>& current) noexcept
+{
     if (!pending_ || pending_->entry.rva != active_shape_predicate_entry
         || result.stack != pending_->entry.stack + 0x30) {
         return std::nullopt;
     }
-    if (result.rva != active_shape_return_positive || result.al != 1
-        || result.receiver != pending_->entry.receiver || !pending_->shape_row) {
-        report_loss();
+    const auto pending = *std::exchange(pending_, std::nullopt);
+    const auto& entry = pending.entry;
+    const bool negative = result.rva == active_shape_return_negative && result.al == 0;
+    const bool positive = result.rva == active_shape_return_positive && result.al == 1;
+    if (result.receiver != entry.receiver || (!positive && !negative)) {
         return std::nullopt;
     }
-    return finish_row(*pending_->shape_row, current);
-}
-
-std::optional<ObservedNativeWaterActiveBody> NativeWaterActiveBodyTrace::finish_row(
-    NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept
-{
-    const auto pending = std::exchange(pending_, std::nullopt);
-    if (!pending || !current || *current != pending->token
-        || result.stack != pending->entry.stack || result.receiver != pending->entry.receiver) {
+    if (negative || (pending.token && pending.token != current)) {
+        return ObservedNativeWaterActiveCheck{entry.receiver, entry.token_argument, std::nullopt, std::nullopt};
+    }
+    if (!pending.shape_row) {
         return std::nullopt;
     }
-    const auto token_argument = pending->entry.token_argument;
-    const auto index = result.handle & world_body_index_mask;
-    const auto offset = (index % world_bodies_per_page) * world_body_stride;
-    if (((token_argument & direct_token_bit) && static_cast<std::uint32_t>(token_argument) != result.handle)
-        || index == world_body_index_mask || result.page_index != index / world_bodies_per_page
-        || result.row_offset != offset || result.page == 0 || result.page > max_address - offset - 0x8c) {
-        return std::nullopt;
-    }
-    return ObservedNativeWaterActiveBody{*current, result.page + offset, result.handle};
+    const auto row = read_active_row(entry, *pending.shape_row);
+    return row ? std::optional{ObservedNativeWaterActiveCheck{entry.receiver, entry.token_argument, row, pending.token}}
+               : std::nullopt;
 }
 
 bool ObservedNativeWaterBodyDeactivation::invalidates(const ObservedNativeWaterActiveBody& active) const noexcept
@@ -1543,12 +1573,12 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
 
 void NativeWaterSupportTrace::expect_primary_key(
     const NativeWaterMovementCall& movement, std::uint64_t physics, std::uint64_t record,
-    std::uint64_t key, std::optional<ObservedPlayerWaterSupport> support) noexcept
+    std::uint64_t key, std::uint64_t guarded_actor, std::optional<ObservedPlayerWaterSupport> support) noexcept
 {
     expected_key_read_ = PendingPrimaryKey{{
         support_primary_key_read, support_consumer_return, movement.stack - support_consumer_frame_bytes,
         movement.movement_owner, physics, record, key
-    }, support};
+    }, support, guarded_actor};
 }
 
 std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace::finish_physics_update(
@@ -1575,7 +1605,8 @@ std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace:
         return std::nullopt;
     }
     if (returned.movement && movement_actor && stored && movement_actor->physics == boundary.physics) {
-        expect_primary_key(*returned.movement, boundary.physics, stored->record, stored->key, std::nullopt);
+        expect_primary_key(*returned.movement, boundary.physics, stored->record, stored->key,
+                           movement_actor->actor, std::nullopt);
     }
     return returned;
 }
@@ -1601,7 +1632,8 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     const auto& sample = *returned->sample;
     if (returned->movement && returned->movement->movement_owner == sample.movement_owner) {
         const auto& published = sample.support;
-        expect_primary_key(*returned->movement, published.physics, published.record, published.key, sample);
+        expect_primary_key(*returned->movement, published.physics, published.record, published.key,
+                           sample.movement_actor_verified ? sample.actor : 0, sample);
     }
     return sample;
 }
@@ -1637,7 +1669,9 @@ bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read
         return false;
     }
     if (dispatch && read.stack > presence_concrete_frame) {
-        pending_presence_ = PendingSupportPresence{pending->support, read.stack, read.key, 0, 0, std::nullopt};
+        pending_presence_ = PendingSupportPresence{
+            pending->support, read.stack, read.key, pending->guarded_actor, 0, 0, std::nullopt
+        };
     }
     return true;
 }
@@ -1700,7 +1734,7 @@ bool NativeWaterSupportTrace::capture_presence_row(NativeWaterSupportPresenceRow
             return false;
         }
     }
-    pending.row = ObservedNativeWaterPresenceRow{body, row.handle};
+    pending.row = ObservedNativeWaterRow{body, row.handle};
     return true;
 }
 
@@ -1720,7 +1754,7 @@ std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::captu
         return std::nullopt;
     }
     return ObservedNativeWaterSupportPresence{
-        pending.support, pending.receiver, pending.key, present ? pending.row : std::nullopt, present
+        pending.support, pending.guarded_actor, pending.receiver, pending.key, present ? pending.row : std::nullopt, present
     };
 }
 
