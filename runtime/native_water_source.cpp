@@ -36,6 +36,8 @@ constexpr std::uint32_t water_classification_return = 0x7d80cf;
 constexpr std::uint32_t water_hit_shape_return = 0x3cfad2a;
 constexpr std::uint64_t water_hit_origin = 0x71c08f0;
 constexpr std::uint32_t water_status_fallback_return = 0x7d62f4;
+constexpr std::uint32_t water_clearance_return = 0x7d816f;
+constexpr std::uint32_t water_fallback_after_outputs = 0x7d8192;
 constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
 constexpr std::uint64_t actor_session_slot = 0x71c0100;
 constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
@@ -621,6 +623,37 @@ std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
     }
 
     return match_native_water_surface_hit(token, active, copy.hit, world);
+}
+
+std::optional<ObservedPlayerWaterFallback> match_native_player_water_fallback(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterFallbackCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    constexpr std::size_t position_bytes = 3 * sizeof(float);
+    const auto& hit = copy.first.hit;
+    const auto& clearance = copy.clearance;
+    if (!copy.invocation || copy.invocation != clearance.invocation
+        || copy.invocation != copy.completion_invocation
+        || clearance.query_return_rva != water_clearance_return || clearance.returned_al != 0
+        || clearance.receiver != hit.query_receiver || clearance.output_packet != hit.query_output
+        || !copy.first_query_input || clearance.input_packet != copy.first_query_input
+        || copy.first_query_input == hit.query_output
+        || copy.after_output_stores_rva != water_fallback_after_outputs || copy.returned_al != 1
+        || !present(copy.position, position_bytes) || copy.position_argument != copy.position.address
+        || !present(copy.success, 1) || copy.success_argument != copy.success.address || copy.success.bytes[0] != 1
+        || copy.position.address > max_address - (position_bytes - 1)
+        || (copy.success.address >= copy.position.address
+            && copy.success.address - copy.position.address < position_bytes)) {
+        return std::nullopt;
+    }
+
+    const auto first = match_native_player_water_surface_hit(token, active, copy.first, world);
+    // The native XY and Z stores preserve the first packet's bits.
+    if (!first || !std::ranges::equal(copy.position.bytes.first(position_bytes),
+                                     hit.converted_hit.bytes.subspan(8, position_bytes))) {
+        return std::nullopt;
+    }
+    return ObservedPlayerWaterFallback{*first, copy.position.address, copy.success.address};
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

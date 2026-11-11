@@ -677,6 +677,63 @@ struct WaterSourceFixture {
         require(player_surface && player_surface->body == surface->body
                 && player_surface->world_position == surface->world_position,
                 "the selected player's guarded status hit was refused");
+
+        constexpr std::uint64_t invocation = 19;
+        constexpr std::uint64_t query_input = 0x580000;
+        constexpr std::uint64_t xyz_output = 0x590000;
+        constexpr std::uint64_t flag_output = 0x590080;
+        std::array<std::uint8_t, 12> output_xyz{};
+        std::array<std::uint8_t, 1> output_flag{1};
+        put(output_xyz, 0, world_position);
+        const NativePlayerWaterFallbackCopy fallback{
+            invocation, player_hit, query_input,
+            {invocation, 0x7d816f, query_receiver, query_input, converted_hit_address, 0},
+            invocation, 0x7d8192, 1, xyz_output, flag_output,
+            {xyz_output, output_xyz}, {flag_output, output_flag}
+        };
+        const auto match_fallback = [&](const NativePlayerWaterFallbackCopy& copy) {
+            return match_native_player_water_fallback(*bound, active, copy, copied_world);
+        };
+        const auto completed = match_fallback(fallback);
+        require(completed && completed->first.body == surface->body
+                && completed->first.world_position == world_position
+                && completed->position_output == xyz_output && completed->success_output == flag_output,
+                "completed selected-player fallback did not preserve the first hit and its outputs");
+        const auto reject_fallback = [&](auto alter, const char* failure) {
+            auto changed = fallback;
+            alter(changed);
+            require(!match_fallback(changed), failure);
+        };
+        reject_fallback([](auto& c) { ++c.clearance.invocation; }, "clearance from another invocation admitted");
+        reject_fallback([](auto& c) { ++c.completion_invocation; }, "completion from another invocation admitted");
+        reject_fallback([](auto& c) { c.clearance.query_return_rva = c.first.hit.query_return_rva; },
+                        "the first query was accepted as the clearance query");
+        reject_fallback([](auto& c) { ++c.clearance.receiver; }, "clearance on another receiver admitted");
+        reject_fallback([](auto& c) { ++c.clearance.input_packet; }, "clearance on another input packet admitted");
+        reject_fallback([](auto& c) { ++c.clearance.output_packet; }, "clearance with another output packet admitted");
+        reject_fallback([](auto& c) { c.first_query_input = 0; }, "missing first query input admitted");
+        reject_fallback([](auto& c) { c.clearance.returned_al = 1; }, "a clearance hit admitted");
+        reject_fallback([](auto& c) { c.after_output_stores_rva = 0x7d818e; },
+                        "the fallback was accepted before the last output store");
+        reject_fallback([](auto& c) { c.returned_al = 0; }, "a failed fallback return admitted");
+        reject_fallback([](auto& c) { ++c.position_argument; }, "position copied from another output admitted");
+        reject_fallback([](auto& c) { ++c.success_argument; }, "success copied from another output admitted");
+        reject_fallback([](auto& c) { c.position.bytes = c.position.bytes.first(11); }, "a partial XYZ admitted");
+        reject_fallback([](auto& c) { c.success_argument = c.success.address = c.position.address + 4; },
+                        "overlapping XYZ and success outputs admitted");
+        reject_fallback([](auto& c) { c.first.main_player_guard_receiver++; }, "an unowned fallback admitted");
+
+        output_flag[0] = 2;
+        require(!match_fallback(fallback), "a nonzero byte other than the exact success flag admitted");
+        output_flag[0] = 1;
+        output_xyz[0] ^= 1;
+        require(!match_fallback(fallback), "a changed bit in the completed XYZ admitted");
+        output_xyz[0] ^= 1;
+        auto reused_packet = converted_hit;
+        put(reused_packet, 0x40, token.token + 1);
+        reject_fallback([&](auto& c) { c.first.hit.converted_hit.bytes = reused_packet; },
+                        "a reused packet replaced the preserved first hit");
+        require(match_fallback(fallback).has_value(), "restored fallback refused");
         auto wrong_owner = player_hit;
         wrong_owner.fallback_receiver++;
         require(!match_player_surface(wrong_owner), "unrelated status invocation admitted");
@@ -3010,7 +3067,7 @@ try {
     verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);
     verify_shared_field_plan(baseline, profiles);
-    std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication and source checks "
+    std::cout << "Verified shared seasonal field planning, climate, water-part, reach, publication, source, and completed fallback checks "
                  "using the native Nas River climate fixture\n";
 }
 catch (const std::exception& error) {

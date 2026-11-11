@@ -443,14 +443,21 @@ therefore describe different decisions.
 The native update writes the working status at +0x1478 through
 0x7d6660, then copies 0x70 bytes to +0x108 at 0x7e065c. Its detailed
 builder can take the fallback at 0x7d62ef. The fallback publishes the
-first ray's XYZ only after its clearance query misses. The builder
-reads the Y output at 0x7d62fe and uses it in its depth arithmetic.
-The condition and movement readers consume fields of the rebuilt or
-cached record. Neither reader receives the first ray's body key.
-A replay tying the two observations together needs an explicit
-producer invocation and a checked clearance outcome. The AI
-condition still needs a consumer that demonstrably selects a
-swimming or grounded state for the controlled actor.
+first ray's XYZ only after its clearance query misses. R8 points to
+the XYZ output at caller RSP+0x40. R9 points to its success byte.
+The depth arithmetic at 0x7d62fe reads caller RSP+0x5c, which is Y
+from the separate RDX input vector. At 0x7d630b the caller passes
+the R8 result slot to a helper that overwrites it. The result must
+be copied before that reuse.
+
+The offline fallback replay joins the selected player's first hit
+with the clearance miss on the same receiver and the same RDX and
+R8 query packets. It checks the invocation, success byte, return
+value, and exact XYZ bits copied before the caller reuses the result
+slot. The condition and movement readers consume fields of the
+rebuilt or cached record. The first ray's body key remains within
+the contact route. A separate consumer still needs to establish
+which native state selects swimming or footing for the player.
 
 ### Actor water queries and physical contact
 

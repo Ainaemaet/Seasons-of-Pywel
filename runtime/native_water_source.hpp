@@ -269,6 +269,45 @@ std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterClearanceCopy {
+    std::uint64_t invocation;
+    std::uint32_t query_return_rva;
+    std::uint64_t receiver;
+    std::uint64_t input_packet;
+    std::uint64_t output_packet;
+    std::uint8_t returned_al;
+};
+
+struct NativePlayerWaterFallbackCopy {
+    // The collector associates the preserved first hit, second query, and
+    // return stores with one protected fallback invocation.
+    std::uint64_t invocation;
+    NativePlayerWaterSurfaceHitCopy first;
+    std::uint64_t first_query_input;
+    NativeWaterClearanceCopy clearance;
+    std::uint64_t completion_invocation;
+    std::uint32_t after_output_stores_rva;
+    std::uint8_t returned_al;
+    // R8 and R9 from fallback entry. RDX is a separate input vector.
+    std::uint64_t position_argument;
+    std::uint64_t success_argument;
+    CopiedNativeBytes position;
+    CopiedNativeBytes success;
+};
+
+struct ObservedPlayerWaterFallback {
+    ObservedWaterSurfaceHit first;
+    std::uint64_t position_output;
+    std::uint64_t success_output;
+};
+
+// Match one completed selected-player fallback. Copy the first hit before
+// the clearance query reuses its packet. The result is a native contact
+// observation and carries no AI, swimming, or footing decision.
+std::optional<ObservedPlayerWaterFallback> match_native_player_water_fallback(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterFallbackCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;
