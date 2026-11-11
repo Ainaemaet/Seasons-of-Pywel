@@ -568,6 +568,20 @@ struct NativeWaterPublisherEntry {
     std::uint64_t packet;
 };
 
+struct NativeWaterSupportStoreResult {
+    NativeWaterPhysicsBoundary boundary;
+    // RDI, RCX and RAX immediately after the native store.
+    std::uint64_t packet;
+    std::uint64_t record_register;
+    std::uint64_t value;
+};
+
+// Both results are captured in order inside the pending publisher invocation.
+struct NativeWaterSupportStores {
+    NativeWaterSupportStoreResult key;
+    NativeWaterSupportStoreResult subkey;
+};
+
 struct NativeWaterMovementCall {
     std::uint32_t rva;
     std::uint64_t stack;
@@ -606,7 +620,7 @@ public:
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
     bool observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
                  const NativeWaterMembershipCopy& active, NativePlayerWaterSupportCopy copy,
-                 const NativePhysicsWorldCopy& world) noexcept;
+                 const NativeWaterSupportStores& stores, const NativePhysicsWorldCopy& world) noexcept;
     std::optional<ObservedPlayerWaterSupport> complete(
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
         const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
@@ -621,7 +635,7 @@ private:
     std::optional<NativeWaterPhysicsBoundary> entry_;
     std::optional<NativeWaterPrimaryKeyRead> expected_key_read_;
     WaterSupportPublicationStamp stamp_{};
-    std::uint64_t packet_ = 0;
+    std::optional<NativeWaterPublisherEntry> support_publisher_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;
 };

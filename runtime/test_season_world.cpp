@@ -377,6 +377,12 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     constexpr NativeWaterPhysicsBoundary after{0x9667c0, call.stack, physics_address};
     constexpr NativeWaterPublisherEntry primary{{0x397f710, call.stack - 0x100, physics_address},
                                                0x397f112, contact_address};
+    const NativeWaterSupportStores stores{
+        {{0x397f9c4, primary.entry.stack - 0x58, physics_address},
+         contact_address, support_address + 0x1c0, surface.body_key},
+        {{0x397f9d7, primary.entry.stack - 0x58, physics_address},
+         contact_address, support_address, subkey},
+    };
     const auto finish = [&](NativeWaterPhysicsBoundary boundary) {
         return trace.complete(boundary, {physics_address, completed_physics}, {support_address, completed_support},
                               completion.player, current, active, world);
@@ -390,10 +396,29 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         require(trace.movement_call(movement_call), "trace refused the verified movement caller");
         require(trace.begin(call), "physics trace did not admit the verified update call");
         const auto stamp = trace.publisher(primary);
-        require(stamp && stamp->sequence == 1 && trace.observe(*stamp, token, active, player_copy, world),
+        require(stamp && stamp->sequence == 1 && trace.observe(*stamp, token, active, player_copy, stores, world),
                 "physics trace failed to collect its first support publication");
         return *stamp;
     };
+
+    const auto reject_store = [&](auto alter, const char* failure) {
+        require(trace.begin(call), "physics trace did not recover before a new store check");
+        const auto stamp = trace.publisher(primary);
+        auto invalid_stores = stores;
+        alter(invalid_stores);
+        require(stamp && !trace.observe(*stamp, token, active, player_copy, invalid_stores, world)
+                      && !trace.observe(*stamp, token, active, player_copy, stores, world) && !finish(after),
+                failure);
+    };
+    reject_store([](auto& result) { result.key.boundary.rva = 0x397f9c1; }, "pre-store key was accepted");
+    reject_store([](auto& result) { result.subkey.boundary.rva = 0x397fa62; }, "shared branch tail proved a subkey store");
+    reject_store([](auto& result) { result.subkey.boundary.stack -= 8; }, "other publisher frame supplied a subkey");
+    reject_store([](auto& result) { ++result.key.boundary.physics; }, "other physics receiver supplied the key");
+    reject_store([](auto& result) { ++result.subkey.packet; }, "other packet supplied a subkey");
+    reject_store([](auto& result) { ++result.key.record_register; }, "other record received the key");
+    reject_store([](auto& result) { ++result.subkey.record_register; }, "other record received the subkey");
+    reject_store([](auto& result) { ++result.key.value; }, "stored key disagreed with the selected hit");
+    reject_store([](auto& result) { ++result.subkey.value; }, "stored subkey disagreed with the selected hit");
 
     const auto first_stamp = start_with_support();
     const auto traced = finish(after);
@@ -442,13 +467,13 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     auto reset = primary;
     reset.caller_return_rva = 0x3977d55;
     require(!trace.publisher(reset), "a reset was admitted as a selected support sample");
-    require(!trace.observe(stale_stamp, token, active, player_copy, world) && !finish(after),
+    require(!trace.observe(stale_stamp, token, active, player_copy, stores, world) && !finish(after),
             "the late reset failed to discard the earlier support");
 
     start_with_support();
     trace.publisher(reset);
     const auto new_stamp = trace.publisher(primary);
-    require(new_stamp && new_stamp->sequence == 3 && trace.observe(*new_stamp, token, active, player_copy, world)
+    require(new_stamp && new_stamp->sequence == 3 && trace.observe(*new_stamp, token, active, player_copy, stores, world)
             && finish(after), "a later qualified publication did not supersede a reset");
 
     start_with_support();
@@ -477,7 +502,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     const auto packet_stamp = trace.publisher(primary);
     auto wrong_packet = player_copy;
     ++wrong_packet.support.publication_packet;
-    require(packet_stamp && !trace.observe(*packet_stamp, token, active, wrong_packet, world) && !finish(after),
+    require(packet_stamp && !trace.observe(*packet_stamp, token, active, wrong_packet, stores, world) && !finish(after),
             "support from a different packet was accepted");
 
     put(movement, 0x68, player.actor.address + 1);

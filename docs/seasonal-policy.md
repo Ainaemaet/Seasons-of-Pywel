@@ -663,10 +663,17 @@ the packet in RDX, and its caller return at the top of the native stack.
 The six verified direct callers all advance the publication sequence.
 A later publisher clears the previous sample even if the bytes happen
 to stay equal. Only the selected substep caller can supply a new
-qualified sample. Unknown sites, mismatched receivers, lost events
-and nested outer updates invalidate the trace. The trace stores copied
-identities and results. A live adapter still needs safe copies of
-selection, the completed support record and the current body lifetime.
+qualified sample. The trace now requires register observations just
+after both primary stores, at 0x397f9c4 and 0x397f9d7. Each has
+the publisher entry stack minus 0x58, RBX physics and RDI packet.
+RCX is record +0x1c0 after the key store and record after the subkey
+store. RAX and EAX contain the corresponding stored values. The
+shared tail is reachable without either primary store. The publisher
+can also copy the previous primary key and subkey into the alternate
+fields on entry. That copy is separate from a new support sample.
+Unknown sites, mismatched receivers, lost events and nested outer
+updates invalidate the trace. It still expects protected copies for
+selection, completed support and current body membership.
 
 The scheduler can invoke the same movement loop from two sites,
 0x9a0703 and 0x9a0738. Both reach 0x9a07a0, which clears the phase
@@ -689,6 +696,13 @@ movement call, publisher or reported loss discards the expectation.
 This observation supplies no fresh subkey or body membership.
 The consumer releases its initial actor guard at 0xb026e1 before the
 key read. The later entity lookup does not protect that earlier read.
+The other checked consumer reads support +0x1c0 at 0xb7c505
+after releasing its actor guard at 0xb7c29f. Its apparent +0x1d0
+read is a stack array, not the support subkey. The selected-actor
+guard at 0x5e21bb follows a native comparison of actor +0xa0
+against manager +0x58. Its constructor follows that user's +0xd0
+and retains the resulting actor. This is the separate guarded
+water-status route. The movement return does not inherit it.
 
 The physics owner's mode-zero world update has a separate outer scope.
 At 0x3cec57a the owner passes the TLS receiver and a 0x60 descriptor
