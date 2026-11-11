@@ -60,6 +60,7 @@ struct StartupStatus {
     std::string startup_witness{};
     StartupWaterStatus water = StartupWaterStatus::not_checked;
     std::optional<WaterPreferences> water_preferences{};
+    std::string_view almanac_status{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
@@ -84,7 +85,10 @@ struct StartupLoaderRoute {
 };
 StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
                                        NativeRangeReader read, void* context);
-std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller);
+bool matches_almanac_startup(const StartupLoaderRoute& route, std::span<void* const> frames,
+                             std::uint64_t game_base) noexcept;
+std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller,
+                                             bool* qualified_almanac_startup = nullptr);
 
 // Check the local profiles and D3D12 capture windows only on a matching host.
 // Calendar and water settings come from separate bounded files beside the ASI.

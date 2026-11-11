@@ -20,6 +20,8 @@ using AlmanacNativeCreateForHwnd = HRESULT (STDMETHODCALLTYPE*)(
 using AlmanacNativeChainQuery = HRESULT (STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);
 using AlmanacNativePresentCall = HRESULT (STDMETHODCALLTYPE*)(IDXGISwapChain4*, UINT, UINT);
 
+using AlmanacAdmitNativeChain = bool (*)(void*, const NativeAlmanacFrameCreation&) noexcept;
+
 struct AlmanacNativeCreationOutcome {
     bool native_result = false;
     bool bound = false;
@@ -35,7 +37,8 @@ public:
         : menu_(menu), window_(window), read_(read), context_(context) {}
 
     AlmanacNativeCreationOutcome create_owned(void* wrapper, std::uint64_t generation,
-        AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode) noexcept;
+        AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
+        AlmanacAdmitNativeChain admit = nullptr, void* context = nullptr) noexcept;
 
     HRESULT create_for_hwnd(std::uint32_t return_rva, IDXGIFactory2* factory, IUnknown* queue, HWND window,
         const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,

@@ -1723,7 +1723,7 @@ struct FrameSourceDouble : ComposedGraphics {
     } wrapper{this, {}};
     static_assert(offsetof(Wrapper, chain4) == 0xa8);
 
-    enum class Fault { none, wrong_factory_site, duplicate_factory, failed_query, short_read, failed_wrapper, wrong_device };
+    enum class Fault { none, wrong_factory_site, duplicate_factory, failed_query, short_read, failed_wrapper, wrong_device, unavailable_sdk };
     Fault fault;
     MockObject<IDXGISwapChain1> chain1_view;
     IDXGISwapChain1Vtbl chain1_api{};
@@ -1846,10 +1846,13 @@ void check_native_frame_source(const AlmanacGeometryBytecode& bytecode)
 {
     using Fault = FrameSourceDouble::Fault;
     for (const auto fault : {Fault::wrong_factory_site, Fault::duplicate_factory, Fault::failed_query,
-                             Fault::short_read, Fault::failed_wrapper, Fault::wrong_device, Fault::none}) {
+                             Fault::short_read, Fault::failed_wrapper, Fault::wrong_device, Fault::unavailable_sdk, Fault::none}) {
         FrameSourceDouble d{fault};
+        const auto admit = [](void* context, const NativeAlmanacFrameCreation&) noexcept {
+            return static_cast<FrameSourceDouble*>(context)->fault != Fault::unavailable_sdk;
+        };
         const auto outcome = d.source.create_owned(&d.wrapper, 1, d.wrapper_original,
-                                                   GetModuleHandleW(nullptr), bytecode);
+                                                   GetModuleHandleW(nullptr), bytecode, admit, &d);
         require(d.valid && d.wrapper_calls == 1 && d.query_calls == 1
                 && d.factory_calls == (fault == Fault::duplicate_factory ? 2u : 1u)
                 && outcome.native_result == (fault != Fault::failed_wrapper)

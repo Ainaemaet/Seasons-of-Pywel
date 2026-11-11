@@ -617,7 +617,17 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
     }
 }
 
-std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller)
+bool matches_almanac_startup(const StartupLoaderRoute& route, std::span<void* const> frames,
+                             std::uint64_t game_base) noexcept
+{
+    constexpr std::uint64_t observed_game_return = 0x87e48e1;
+    return game_base && game_base <= UINT64_MAX - observed_game_return && route.description == "GetCommandLineW"
+        && route.origin_frame != 0 && frames.size() > route.origin_frame
+        && reinterpret_cast<std::uintptr_t>(frames[route.origin_frame]) == game_base + observed_game_return;
+}
+
+std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller,
+                                             bool* qualified_almanac_startup)
 {
     std::ostringstream report;
     report << "loader route=";
@@ -638,6 +648,9 @@ std::string describe_current_startup_witness(std::span<void* const> frames, cons
     report << route.description;
 
     const auto game = GetModuleHandleW(nullptr);
+    if (qualified_almanac_startup) {
+        *qualified_almanac_startup = matches_almanac_startup(route, frames, reinterpret_cast<std::uint64_t>(game));
+    }
     const auto append_frame = [&](const void* frame) {
         MEMORY_BASIC_INFORMATION info{};
         if (VirtualQuery(frame, &info, sizeof(info)) != sizeof(info) || info.Type != MEM_IMAGE
@@ -739,6 +752,10 @@ std::string describe_startup(const StartupStatus& status)
     if (status.field_image) {
         message += ", field capture ";
         message += describe_loaded_image(*status.field_image);
+    }
+    if (!status.almanac_status.empty()) {
+        message += ", Almanac ";
+        message += status.almanac_status;
     }
     if (!status.startup_witness.empty()) {
         message += ", ";

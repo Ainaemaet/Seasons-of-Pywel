@@ -68,8 +68,8 @@ AlmanacResizeOutcome AlmanacResizeSource::run_owned(
     }
     const NativeAlmanacResizeEnd end{completed->frame, 0x40f5bb3, 0x40f5d2f,
                                      call.result, receiver, begin.sequence};
-    outcome.renderer_resumed = menu_.accept_resize(end, completed->buffer_count)
-        && menu_.prepare(profile_module, bytecode);
+    outcome.replacement_accepted = menu_.accept_resize(end, completed->buffer_count);
+    outcome.renderer_resumed = outcome.replacement_accepted && menu_.prepare(profile_module, bytecode);
     return outcome;
 }
 

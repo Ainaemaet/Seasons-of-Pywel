@@ -63,7 +63,8 @@ struct AlmanacFrameSource::Creation {
 thread_local AlmanacFrameSource::Creation* AlmanacFrameSource::active_creation_ = nullptr;
 
 AlmanacNativeCreationOutcome AlmanacFrameSource::create_owned(void* wrapper, std::uint64_t generation,
-    AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode) noexcept
+    AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
+    AlmanacAdmitNativeChain admit, void* context) noexcept
 {
     if (!original) {
         return {};
@@ -120,12 +121,17 @@ AlmanacNativeCreationOutcome AlmanacFrameSource::create_owned(void* wrapper, std
     const auto queue_identity = d3d12::identity_of(queue_device.get());
     const auto chain_identity = d3d12::identity_of(chain_device.get());
     const auto chain1 = reinterpret_cast<std::uint64_t>(capture.chain1);
-    outcome.bound = menu_.accept_creation({snapshot.frame, {owner, graphics_owner},
+    const NativeAlmanacFrameCreation creation{snapshot.frame, {owner, graphics_owner},
         factory_call, capture.create_result, reinterpret_cast<std::uint64_t>(capture.factory),
         reinterpret_cast<std::uint64_t>(hwnd), reinterpret_cast<std::uint64_t>(queue.get()), chain1,
         query_return, capture.query_result, chain1, reinterpret_cast<std::uint64_t>(chain.get()),
         static_cast<std::uint32_t>(queue_desc.Type), reinterpret_cast<std::uint64_t>(queue_identity.get()),
-        reinterpret_cast<std::uint64_t>(chain_identity.get())}, desc.BufferCount);
+        reinterpret_cast<std::uint64_t>(chain_identity.get())};
+    // Install lifetime callbacks only after the copied identities agree.
+    if (!queue_identity || queue_identity.get() != chain_identity.get() || (admit && !admit(context, creation))) {
+        return outcome;
+    }
+    outcome.bound = menu_.accept_creation(creation, desc.BufferCount);
     outcome.renderer_ready = outcome.bound && menu_.prepare(module, bytecode);
     return outcome;
 }

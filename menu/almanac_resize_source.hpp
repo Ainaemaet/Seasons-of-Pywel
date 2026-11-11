@@ -23,6 +23,7 @@ struct AlmanacResizeOutcome {
     bool original_result = false;
     bool renderer_resumed = false;
     std::optional<std::int32_t> dxgi_result;
+    bool replacement_accepted = false;
 };
 
 // These are host bridges, not arbitrary native addresses. The host qualifies

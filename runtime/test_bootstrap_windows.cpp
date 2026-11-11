@@ -308,7 +308,15 @@ void verify_loader_witness(const std::filesystem::path& file)
             && fixture.reads == fixture.ranges.size(),
             "pinned deferred startup route refused");
     frames.back() = reinterpret_cast<void*>(pinned_base + 0x1f918);
-    require(verify().description == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+    const auto command_line = verify();
+    require(command_line.description == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+    std::array with_origin{frames[0], frames[1], frames[2], frames[3],
+                           reinterpret_cast<void*>(pinned_base + 0x87e48e1)};
+    require(pywel::matches_almanac_startup(command_line, with_origin, pinned_base)
+            && !pywel::matches_almanac_startup(startup, with_origin, pinned_base)
+            && !pywel::matches_almanac_startup(command_line, frames, pinned_base)
+            && !pywel::matches_almanac_startup(command_line, with_origin, pinned_base + 1),
+            "Almanac startup did not enforce the qualified proxy and game origin");
     for (const auto enumeration : {0x21d84, 0x21e64}) {
         for (const auto parent : {0x30eac, 0x30f6c, 0x31058}) {
             const std::array enumerated{
