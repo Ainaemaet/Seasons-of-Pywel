@@ -8,6 +8,7 @@
 #include "almanac_font_atlas.hpp"
 #include "d3d12_almanac_geometry.hpp"
 #include "native_almanac.hpp"
+#include "almanac_resize_source.hpp"
 
 #include <imgui.h>
 
@@ -1373,6 +1374,149 @@ void check_composed_resize_serialization(const AlmanacGeometryBytecode& bytecode
             "serialized fixture left live resources");
 }
 
+enum class ResizeSourceMode { complete, failed_hresult, wrong_call, duplicate_call };
+
+struct ResizeSourceDouble {
+    ComposedGraphics& graphics;
+    ComposedEvents& events;
+    AlmanacResizeSource& source;
+    NativeAlmanac& menu;
+    const AlmanacGeometryBytecode& bytecode;
+    ResizeSourceMode mode;
+    unsigned wrapper_calls = 0, dxgi_calls = 0, refreshes = 0;
+    std::uint64_t pending_calls = 0;
+    bool valid = true;
+    bool nested_refused = false;
+    std::int32_t actual = S_OK;
+    AlmanacResizeArguments arguments{};
+    AlmanacResizeArguments forwarded{};
+
+    static void pending(void* context, std::uint64_t count) noexcept
+    {
+        auto& d = *static_cast<ResizeSourceDouble*>(context);
+        d.valid &= d.wrapper_calls == 0 && d.dxgi_calls == 0
+            && d.graphics.buffers[0].references == 3
+            && d.menu.draw(d.events.present, 1) == AlmanacFrameResult::skipped;
+        d.pending_calls = count;
+        if (count == 3) {
+            d.graphics.completed = d.graphics.last_signal;
+        }
+    }
+
+    static std::int32_t dxgi(void* context, const AlmanacResizeArguments& args) noexcept
+    {
+        auto& d = *static_cast<ResizeSourceDouble*>(context);
+        d.valid &= d.graphics.buffers[0].references == 1 && d.graphics.buffers[1].references == 1;
+        ++d.dxgi_calls;
+        d.forwarded = args;
+        return d.actual;
+    }
+
+    struct ForwardProbe {
+        AlmanacResizeArguments expected;
+        bool valid = false;
+        unsigned calls = 0;
+        static std::int32_t forward(void* context, const AlmanacResizeArguments& arguments) noexcept
+        {
+            auto& probe = *static_cast<ForwardProbe*>(context);
+            probe.valid = arguments == probe.expected;
+            ++probe.calls;
+            return -123;
+        }
+    };
+
+    static bool wrapper(void* context) noexcept
+    {
+        auto& d = *static_cast<ResizeSourceDouble*>(context);
+        ++d.wrapper_calls;
+        d.valid &= d.pending_calls == 3 && !d.menu.input().visible();
+        const NativeAlmanacResizeBegin nested{d.events.creation.frame, 0x40f5ad0, 1, 2};
+        const auto refused = d.source.run_owned(nested, wrapper, refresh, context,
+            GetModuleHandleW(nullptr), d.bytecode, pending);
+        d.nested_refused = !refused.original_called;
+        if (d.mode == ResizeSourceMode::complete) {
+            ForwardProbe probe{d.arguments};
+            const NativeAlmanacResizeDispatch same_call{0x40f5bb0, d.arguments.receiver, 1};
+            auto foreign = std::async(std::launch::async, [&] {
+                return d.source.resize_buffers(same_call, d.arguments, ForwardProbe::forward, &probe);
+            });
+            d.valid &= foreign.get() == std::optional<std::int32_t>{-123}
+                && probe.valid && probe.calls == 1;
+        }
+        const NativeAlmanacResizeDispatch call{
+            d.mode == ResizeSourceMode::wrong_call ? 0x40f680du : 0x40f5bb0u,
+            d.arguments.receiver, 1};
+        const auto result = d.source.resize_buffers(call, d.arguments, dxgi, context);
+        d.valid &= result && *result == d.actual;
+        if (d.mode == ResizeSourceMode::duplicate_call) {
+            const auto second = d.source.resize_buffers(call, d.arguments, dxgi, context);
+            d.valid &= second && *second == d.actual;
+        }
+        return true; // Deliberately true even for the failed DXGI result.
+    }
+
+    static std::optional<AlmanacResizeCompletion> refresh(void* context) noexcept
+    {
+        auto& d = *static_cast<ResizeSourceDouble*>(context);
+        ++d.refreshes;
+        if (d.actual >= 0) {
+            ++d.events.present.frame.chain.generation;
+            d.events.teardown.chain = d.events.present.frame.chain;
+            d.graphics.completed = 0;
+            d.graphics.allocator_count = 0;
+            d.graphics.created_buffers = 0;
+            d.graphics.rtv_count = 0;
+        }
+        return AlmanacResizeCompletion{d.events.present.frame, 2};
+    }
+};
+
+void check_resize_source(const AlmanacGeometryBytecode& bytecode)
+{
+    for (const auto mode : {ResizeSourceMode::complete, ResizeSourceMode::failed_hresult,
+                           ResizeSourceMode::wrong_call, ResizeSourceMode::duplicate_call}) {
+        ComposedGraphics graphics;
+        ComposedEvents events{graphics};
+        NativeAlmanac menu{events.window};
+        AlmanacResizeSource source{menu};
+        require(menu.accept_creation(events.creation, 2)
+                && menu.prepare(GetModuleHandleW(nullptr), bytecode)
+                && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
+                && menu.draw(events.present, 0) == AlmanacFrameResult::skipped
+                && graphics.advance_fonts(menu), "resize source fixture could not prepare");
+        graphics.font.completed = 1;
+        require(graphics.advance_fonts(menu) && menu.draw(events.present, 0) == AlmanacFrameResult::submitted,
+                "resize source fixture did not submit its initial draw");
+        ResizeSourceDouble d{graphics, events, source, menu, bytecode, mode};
+        d.actual = mode == ResizeSourceMode::failed_hresult ? E_FAIL : S_OK;
+        d.arguments = {events.present.receiver, 2, 1920, 1080, DXGI_FORMAT_R10G10B10A2_UNORM, 0x80};
+        require(!source.resize_buffers({0x40f5bb0, events.present.receiver, 1},
+                    d.arguments, nullptr, nullptr), "missing bridge fabricated a native HRESULT");
+        NativeAlmanacResizeBegin begin{events.creation.frame, 0x40f5ad0, 0, 1};
+        const auto invalid = source.run_owned(begin, ResizeSourceDouble::wrapper, ResizeSourceDouble::refresh,
+            &d, GetModuleHandleW(nullptr), bytecode, ResizeSourceDouble::pending);
+        require(!invalid.original_called && d.wrapper_calls == 0 && graphics.buffers[0].references == 3,
+                "non-resize admission forwarded an original call");
+        begin.operation = 1;
+        const auto result = source.run_owned(begin, ResizeSourceDouble::wrapper, ResizeSourceDouble::refresh,
+            &d, GetModuleHandleW(nullptr), bytecode, ResizeSourceDouble::pending);
+        const bool single = mode == ResizeSourceMode::complete || mode == ResizeSourceMode::failed_hresult;
+        require(result.original_called && result.original_result && d.wrapper_calls == 1 && d.valid
+                && d.nested_refused && d.forwarded == d.arguments
+                && d.dxgi_calls == (mode == ResizeSourceMode::duplicate_call ? 2u : 1u)
+                && d.refreshes == (single ? 1u : 0u)
+                && result.dxgi_result == (single ? std::optional<std::int32_t>{d.actual} : std::nullopt)
+                && result.renderer_resumed == (mode == ResizeSourceMode::complete),
+                "resize source forwarded early, changed a result/argument or resumed an unqualified attempt");
+        require(menu.begin_teardown(events.teardown) && !graphics.retire(menu),
+                "resize source fixture lost atlas retirement");
+        graphics.font.completed = 2;
+        require(graphics.retire(menu) && graphics.valid && graphics.font.valid
+                && graphics.all_released() && graphics.font.all_released(),
+                "resize source fixture retained resources after final retirement");
+    }
+}
+
 void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
 {
     ComposedGraphics d;
@@ -1442,6 +1586,7 @@ try {
     check_composed_recording_failure(bytecode);
     check_composed_resize(bytecode);
     check_composed_resize_serialization(bytecode);
+    check_resize_source(bytecode);
     std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {

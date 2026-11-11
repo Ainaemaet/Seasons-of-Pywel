@@ -303,6 +303,16 @@ releases a buffer. An unfenced submission first needs a successful recovery
 marker on the same queue. The composed owner releases geometry after the
 frame resources retire. Wiring the native source to hold and retry the
 actual resize call remains pending; this path is not installed.
+The owned resize source now connects that wait to an original wrapper call
+and its nested DXGI bridge. It holds the wrapper until retirement completes,
+then forwards each actual DXGI call with its original arguments and result.
+Only one same-thread matching call can qualify the refreshed generation.
+Nested admission, another call site and duplicate calls cannot resume the
+renderer. A true wrapper return cannot promote a failed DXGI HRESULT. The
+host still has to qualify and install the ABI bridges and protect teardown
+through the source lifetime; this coordinator is tested with CPU doubles.
+A fence that never completes keeps the owned native call held. Pending
+reporting does not cancel it, release its resources or invent success.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 
