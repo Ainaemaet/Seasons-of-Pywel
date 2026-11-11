@@ -576,12 +576,26 @@ handle and top shape against the active world and water body. The
 class-8 fallback and the correction query require their own caller
 sites even though their raw packets share a converter.
 
-Separately, the contact handler at 0x397f710 can publish the key at
-packet +0x78 and subkey at +0x80 into the support object reached from
-physics +0x2c0. Its discriminator and eligibility branches can clear
-both fields. The correction hit does not establish that this support
-packet uses the same key, that the movement receiver belongs to the
-selected player, or that a swim or footing transition has completed.
+The physical contact route uses the CharacterPhysicsMoveControllerScript
+stored at physics +0x1b0. The factory installs vtable 0x5a9ae70 and
+initializes the controller's query receiver from image +0x70dd0f8.
+Slot +0x10 calls 0x1311810 with the packet and enters the worker at
+0x1311840. Its query returns at 0x1311a2a with an array of 0x58-byte
+converted hits. The same converter used by correction and status takes
+each raw 0xa0-byte hit. It copies the body key and subkey into the
+converted entry at +0x40 and +0x48. The winning entry supplies the
+contact packet key at +0x78, subkey at +0x80, position and object.
+The subsequent classification affects the material field. It does
+not gate the key and subkey stores in the controller.
+
+The caller at 0x397f10d passes the same packet to the contact handler.
+The replay requires the eligible type-0 branch to publish both fields
+at support +0x1c0 and +0x1d0 through physics +0x2c0. The type-1 and
+type-2 branch clears the key and can leave the previous subkey there.
+The replay uses the winning hit's body resolver and top shape to match
+an active generation in the same world. Its evidence is scoped to
+one physics receiver. Selected-player ownership, a protected runtime
+collection interval and the movement response still need verification.
 
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370

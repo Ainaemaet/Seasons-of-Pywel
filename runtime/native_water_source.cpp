@@ -52,6 +52,16 @@ constexpr std::uint32_t actor_physics_mode_selector_return = 0x9755ec;
 constexpr std::uint32_t actor_physics_mode_setter_return = 0x975603;
 constexpr std::uint32_t physics_mode_store = 0x397cdbf;
 constexpr std::uint64_t actor_physics_vtable = 0x608bd18;
+constexpr std::uint64_t support_controller_vtable = 0x5a9ae70;
+constexpr std::uint64_t support_query_slot = 0x70dd0f8;
+constexpr std::uint32_t support_controller_return = 0x398809d;
+constexpr std::uint32_t support_worker_return = 0x1311831;
+constexpr std::uint32_t support_query_return = 0x1311a2a;
+constexpr std::uint32_t support_converter_return = 0x3cfca3b;
+constexpr std::uint32_t support_classification_return = 0x1311bf8;
+constexpr std::uint32_t support_publication_return = 0x397f112;
+constexpr std::uint32_t support_key_store = 0x397f9c1;
+constexpr std::uint32_t support_subkey_store = 0x397f9d1;
 constexpr std::size_t physics_mode_offset = 0x2ee;
 constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
 constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
@@ -587,8 +597,7 @@ std::optional<ObservedWaterSurfaceHit> match_converted_water_hit(
         || copy.returned_top_shape == 0
         || copy.returned_top_shape != value_at<std::uint64_t>(active.body.bytes, 0x78)
         || !present(copy.raw_hit, 0xa0) || copy.converter_input != copy.raw_hit.address
-        || !present(copy.converted_hit, 0x48) || copy.query_output != copy.converted_hit.address
-        || copy.converter_output != copy.query_output
+        || !present(copy.converted_hit, 0x48) || copy.converter_output != copy.converted_hit.address
         || !present(copy.origin, 0x10) || image > max_address - water_hit_origin - 0xf
         || copy.origin.address != image + water_hit_origin) {
         return std::nullopt;
@@ -628,7 +637,8 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
     const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
 {
     if (copy.query_return_rva != water_query_return || copy.converter_return_rva != water_hit_converter_return
-        || copy.classification_return_rva != water_classification_return || copy.classification != 8) {
+        || copy.classification_return_rva != water_classification_return || copy.classification != 8
+        || copy.query_output != copy.converter_output) {
         return std::nullopt;
     }
     return match_converted_water_hit(token, active, copy, world);
@@ -729,6 +739,7 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_correction_hit(
     if (hit.query_return_rva != water_correction_query_return
         || hit.converter_return_rva != water_correction_converter_return
         || hit.classification_return_rva != water_correction_classification_return
+        || hit.query_output != hit.converter_output
         || (hit.classification != 0x38 && hit.classification != 0x39)
         || image == 0 || image > max_address - actor_session_slot - 7
         || !present(copy.enabled_flag, 1) || copy.enabled_flag.address != image + water_correction_enabled
@@ -744,6 +755,73 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_correction_hit(
     }
 
     return match_converted_water_hit(token, active, hit, world);
+}
+
+std::optional<ObservedWaterSupport> match_native_water_support(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    const auto& hit = copy.hit;
+    if (copy.controller_return_rva != support_controller_return
+        || copy.worker_return_rva != support_worker_return
+        || copy.publication_return_rva != support_publication_return
+        || copy.key_store_rva != support_key_store || copy.subkey_store_rva != support_subkey_store
+        || hit.query_return_rva != support_query_return || hit.converter_return_rva != support_converter_return
+        || hit.classification_return_rva != support_classification_return
+        || image == 0 || image > max_address - support_query_slot - 7
+        || !present(copy.physics, 0x459) || !present(copy.controller, 0x10) || !present(copy.query_slot, 8)
+        || !present(copy.result_view, 0x10) || !present(copy.result_array, 0xc)
+        || !present(copy.contact, 0x90) || !present(copy.support, 0x1d4)
+        || !present(hit.converted_hit, 0x58)) {
+        return std::nullopt;
+    }
+
+    const auto physics = copy.physics.bytes;
+    const auto controller = copy.controller.bytes;
+    const auto contact = copy.contact.bytes;
+    if (copy.publication_receiver != copy.physics.address || copy.controller_receiver != copy.controller.address
+        || value_at<std::uint64_t>(physics, 0) != image + actor_physics_vtable
+        || value_at<std::uint64_t>(physics, 0x1b0) != copy.controller.address
+        || value_at<std::uint64_t>(physics, 0x2c0) != copy.support.address || physics[0x458] != 1
+        || value_at<std::uint64_t>(controller, 0) != image + support_controller_vtable
+        || value_at<std::uint64_t>(controller, 8) != hit.query_receiver
+        || copy.query_slot.address != image + support_query_slot
+        || value_at<std::uint64_t>(copy.query_slot.bytes, 0) != hit.query_receiver
+        || copy.controller_packet != copy.contact.address || copy.publication_packet != copy.contact.address
+        || contact[0x84] != 0 || hit.query_output != copy.result_view.address
+        || value_at<std::uint64_t>(copy.result_view.bytes, 0) != copy.result_array.address
+        || value_at<std::uint64_t>(copy.result_view.bytes, 8) != 0) {
+        return std::nullopt;
+    }
+
+    const auto entries = value_at<std::uint64_t>(copy.result_array.bytes, 0);
+    const auto count = value_at<std::uint32_t>(copy.result_array.bytes, 8);
+    const auto slot = hit.converted_hit.address;
+    constexpr std::uint64_t result_stride = 0x58;
+    if (entries == 0 || slot < entries || slot > max_address - (result_stride - 1)
+        || (slot - entries) % result_stride != 0 || (slot - entries) / result_stride >= count) {
+        return std::nullopt;
+    }
+
+    const auto body_hit = match_converted_water_hit(token, active, hit, world);
+    if (!body_hit) {
+        return std::nullopt;
+    }
+
+    const auto converted = hit.converted_hit.bytes;
+    const auto key = value_at<std::uint64_t>(converted, 0x40);
+    const auto subkey = value_at<std::uint32_t>(converted, 0x48);
+    if (subkey != value_at<std::uint32_t>(hit.raw_hit.bytes, 0x70)
+        || key != value_at<std::uint64_t>(contact, 0x78)
+        || subkey != value_at<std::uint32_t>(contact, 0x80)
+        || key != value_at<std::uint64_t>(copy.support.bytes, 0x1c0)
+        || subkey != value_at<std::uint32_t>(copy.support.bytes, 0x1d0)
+        || value_at<std::uint64_t>(converted, 0x50) != value_at<std::uint64_t>(contact, 0x88)
+        || !std::ranges::equal(converted.subspan(8, 12), contact.subspan(0x68, 12))) {
+        return std::nullopt;
+    }
+    return ObservedWaterSupport{*body_hit, copy.physics.address, subkey};
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

@@ -176,6 +176,96 @@ void verify_native_water_correction_hit(const BoundNativeWaterToken& token, cons
     require(!match(), "a blocked cached correction admitted");
 }
 
+void verify_native_water_support(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+                                 const NativePhysicsWorldCopy& world, const NativeWaterSurfaceHitCopy& surface,
+                                 const ObservedWaterSurfaceHit& expected)
+{
+    const auto image = token.token.attachment.image_base;
+    constexpr std::uint64_t physics_address = 0x800000;
+    constexpr std::uint64_t controller_address = 0x810000;
+    constexpr std::uint64_t result_view_address = 0x820000;
+    constexpr std::uint64_t result_array_address = 0x830000;
+    constexpr std::uint64_t contact_address = 0x840000;
+    constexpr std::uint64_t support_address = 0x850000;
+    constexpr std::uint32_t subkey = 0x21700a;
+    constexpr std::uint64_t object = 0x860000;
+    std::array<std::uint8_t, 0x459> physics{};
+    std::array<std::uint8_t, 0x10> controller{};
+    std::array<std::uint8_t, 8> query_slot{};
+    std::array<std::uint8_t, 0x10> result_view{};
+    std::array<std::uint8_t, 0xc> result_array{};
+    std::array<std::uint8_t, 0x90> contact{};
+    std::array<std::uint8_t, 0x1d4> support{};
+    std::array<std::uint8_t, 0xa0> raw{};
+    std::array<std::uint8_t, 0x58> converted{};
+    std::ranges::copy(surface.raw_hit.bytes, raw.begin());
+    std::ranges::copy(surface.converted_hit.bytes, converted.begin());
+    put(raw, 0x70, subkey);
+    put(converted, 0x48, subkey);
+    put(converted, 0x50, object);
+    put(physics, 0, image + 0x608bd18);
+    put(physics, 0x1b0, controller_address);
+    put(physics, 0x2c0, support_address);
+    physics[0x458] = 1;
+    put(controller, 0, image + 0x5a9ae70);
+    put(controller, 8, surface.query_receiver);
+    put(query_slot, 0, surface.query_receiver);
+    put(result_view, 0, result_array_address);
+    put(result_array, 0, surface.converted_hit.address - std::uint64_t{0x58});
+    put(result_array, 8, std::uint32_t{2});
+    put(contact, 0x68, expected.world_position);
+    put(contact, 0x78, surface.body_key);
+    put(contact, 0x80, subkey);
+    put(contact, 0x88, object);
+    put(support, 0x1c0, surface.body_key);
+    put(support, 0x1d0, subkey);
+    auto hit = surface;
+    hit.query_return_rva = 0x1311a2a;
+    hit.converter_return_rva = 0x3cfca3b;
+    hit.classification_return_rva = 0x1311bf8;
+    hit.query_output = result_view_address;
+    hit.raw_hit.bytes = raw;
+    hit.converted_hit.bytes = converted;
+    NativeWaterSupportCopy copy{
+        0x398809d, 0x1311831, 0x397f112, 0x397f9c1, 0x397f9d1, controller_address, physics_address,
+        contact_address, contact_address, hit, {physics_address, physics}, {controller_address, controller},
+        {image + 0x70dd0f8, query_slot}, {result_view_address, result_view}, {result_array_address, result_array},
+        {contact_address, contact}, {support_address, support}
+    };
+    const auto match = [&] { return match_native_water_support(token, active, copy, world); };
+    const auto result = match();
+    require(result && result->hit.body == expected.body && result->hit.handle == expected.handle
+            && result->hit.top_shape == expected.top_shape && result->hit.world_position == expected.world_position
+            && result->physics == physics_address && result->subkey == subkey,
+            "a complete native support publication did not identify the active body");
+    const auto reject = [&](auto alter, const char* failure) {
+        const auto before = copy;
+        alter(copy);
+        require(!match(), failure);
+        copy = before;
+    };
+    reject([&](auto& c) { c.hit = surface; }, "the fallback hit was accepted as native support");
+    reject([](auto& c) { ++c.publication_receiver; }, "support from another physics receiver admitted");
+    reject([](auto& c) { ++c.publication_packet; }, "publication from another contact packet admitted");
+    reject([](auto& c) { ++c.subkey_store_rva; }, "a partial support publication admitted");
+    reject([](auto& c) { ++c.hit.classified_key; }, "a different classified support key admitted");
+    reject([](auto& c) { ++c.hit.returned_top_shape; }, "a different top shape admitted");
+    put(result_array, 8, std::uint32_t{1});
+    require(!match(), "a hit outside the result array was accepted");
+    put(result_array, 8, std::uint32_t{2});
+    put(support, 0x1c0, UINT64_MAX);
+    require(!match(), "a cleared key was accepted with the old subkey");
+    put(support, 0x1c0, surface.body_key);
+    contact[0x84] = 2;
+    require(!match(), "a discarded contact packet was accepted");
+    contact[0x84] = 0;
+    put(support, 0x1d0, subkey + 1);
+    require(!match(), "a mismatched published subkey was accepted");
+    put(support, 0x1d0, subkey);
+    put(raw, 0x70, subkey + 1);
+    require(!match(), "a different raw support subkey was accepted");
+}
+
 void verify_native_actor_physics_mode_write()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -985,6 +1075,7 @@ struct WaterSourceFixture {
                 "classified water hit did not yield its converted position");
         verify_surface_binding(source, asset, delivery, *pose, *surface);
         verify_native_water_correction_hit(*bound, active, copied_world, surface_hit, *surface);
+        verify_native_water_support(*bound, active, copied_world, surface_hit, *surface);
         constexpr std::uint64_t status_address = 0x510000;
         constexpr std::uint64_t player_context_address = 0x520000;
         constexpr std::uint64_t player_address = 0x530000;

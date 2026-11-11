@@ -339,6 +339,39 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_correction_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterCorrectionHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterSupportCopy {
+    std::uint32_t controller_return_rva;
+    std::uint32_t worker_return_rva;
+    std::uint32_t publication_return_rva;
+    std::uint32_t key_store_rva;
+    std::uint32_t subkey_store_rva;
+    std::uint64_t controller_receiver;
+    std::uint64_t publication_receiver;
+    std::uint64_t controller_packet;
+    std::uint64_t publication_packet;
+    NativeWaterSurfaceHitCopy hit;
+    CopiedNativeBytes physics;
+    CopiedNativeBytes controller;
+    CopiedNativeBytes query_slot;
+    CopiedNativeBytes result_view;
+    CopiedNativeBytes result_array;
+    CopiedNativeBytes contact;
+    CopiedNativeBytes support;
+};
+
+struct ObservedWaterSupport {
+    ObservedWaterSurfaceHit hit;
+    std::uint64_t physics;
+    std::uint32_t subkey;
+};
+
+// The collector follows one protected controller invocation through the
+// selected hit and both support stores, copying the result array before it
+// is released. This identifies the published support for one physics object.
+std::optional<ObservedWaterSupport> match_native_water_support(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeActorPhysicsModeWriteCopy {
     std::uint64_t image_base;
     std::uint32_t update_return_rva;
