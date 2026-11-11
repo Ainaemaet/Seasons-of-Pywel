@@ -176,6 +176,87 @@ void verify_native_water_correction_hit(const BoundNativeWaterToken& token, cons
     require(!match(), "a blocked cached correction admitted");
 }
 
+void verify_native_selected_actor_reader(std::uint64_t image, const NativeSelectedPlayerCopy& player)
+{
+    constexpr std::uint64_t stack = 0xa83000;
+    constexpr std::uint64_t guard = stack + 0xf8;
+    std::array<std::uint8_t, 0x31> guards{};
+    std::array<std::uint8_t, 0xa8> actor{};
+    std::ranges::copy(player.actor.bytes.first(actor.size()), actor.begin());
+    put(guards, 0, image + 0x5900468);
+    put(guards, 8, player.actor.address);
+    guards[0x10] = 1;
+    put(guards, 0x20, image + 0x5900448);
+    put(guards, 0x28, player.actor.address);
+    guards[0x30] = 1;
+
+    struct Reader {
+        CopiedNativeBytes guards;
+        CopiedNativeBytes actor;
+        unsigned calls = 0;
+        bool short_actor_read = false;
+
+        static std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> destination) noexcept
+        {
+            auto& reader = *static_cast<Reader*>(context);
+            ++reader.calls;
+            const auto& range = address == reader.guards.address ? reader.guards : reader.actor;
+            if (range.address != address || range.bytes.size() != destination.size()) {
+                return 0;
+            }
+            const auto count = destination.size() - (reader.short_actor_read && address == reader.actor.address);
+            std::memcpy(destination.data(), range.bytes.data(), count);
+            return count;
+        }
+    } reader{{guard, guards}, {player.actor.address, actor}};
+
+    const NativeSelectedActorGuardCall call{0x5e21b6, stack, player.actor.address, player.selected_user.address, guard};
+    constexpr NativeSelectedActorGuardReturn result{0x5e21bb, stack, guard};
+    NativeSelectedActorTrace trace;
+    const auto finish = [&](NativeSelectedActorGuardReturn event) {
+        return trace.finish(image, event, Reader::read, &reader);
+    };
+    require(trace.begin(call), "selected actor trace refused the native call");
+    const auto selected = finish(result);
+    require(selected && selected->actor == call.actor && selected->selected_user == call.selected_user
+                && reader.calls == 2 && !finish(result), "guarded selection did not use exactly two bounded reads");
+    const auto reject_return = [&](auto alter) {
+        auto changed = result;
+        alter(changed);
+        reader.calls = 0;
+        require(trace.begin(call) && !finish(changed) && !finish(result) && reader.calls == 0,
+                "unmatched actor guard return read native ranges or survived its invocation");
+    };
+    reject_return([](auto& event) { ++event.rva; });
+    reject_return([](auto& event) { ++event.stack; });
+    reject_return([](auto& event) { ++event.returned_guard; });
+
+    auto wrong_call = call;
+    ++wrong_call.guard_argument;
+    require(!trace.begin(wrong_call), "selected actor trace admitted a guard outside the native frame");
+    require(trace.begin(call) && !trace.begin(call) && !finish(result), "reentrant guard reused its earlier call");
+    require(trace.begin(call), "selected actor trace did not recover from reentry");
+    trace.report_loss();
+    require(!finish(result), "selected actor trace read after losing its call");
+
+    reader.calls = 0;
+    guards[0x10] = 0;
+    require(trace.begin(call) && !finish(result) && reader.calls == 1, "failed main guard permitted an actor read");
+    guards[0x10] = 1;
+    put(guards, 0x28, call.actor + 8);
+    require(trace.begin(call) && !finish(result) && reader.calls == 2, "lookup guard retained a different actor");
+    put(guards, 0x28, call.actor);
+
+    put(actor, 0xa0, call.selected_user + 8);
+    require(trace.begin(call) && !finish(result), "actor user changed after the game selection check");
+    put(actor, 0xa0, call.selected_user);
+    actor[0x94] = 0;
+    require(trace.begin(call) && !finish(result), "inactive actor passed guarded selection");
+    actor[0x94] = 1;
+    reader.short_actor_read = true;
+    require(trace.begin(call) && !finish(result), "partial guarded actor read was accepted");
+}
+
 void verify_native_water_support(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
                                  const NativePhysicsWorldCopy& world, const NativeWaterSurfaceHitCopy& surface,
                                  const ObservedWaterSurfaceHit& expected, const NativeSelectedPlayerCopy& player)
@@ -1523,6 +1604,7 @@ struct WaterSourceFixture {
             {{player_address, player}, {image + 0x71c0100, session_slot}, {session_address, session},
              {manager_address, actor_manager}, {user_address, selected_user}}, {guard_address, main_guard}
         };
+        verify_native_selected_actor_reader(image, player_hit.player);
         verify_native_water_support(*bound, active, copied_world, surface_hit, *surface, player_hit.player);
         const auto match_player_surface = [&](const NativePlayerWaterSurfaceHitCopy& copy) {
             return match_native_player_water_surface_hit(*bound, active, copy, copied_world);

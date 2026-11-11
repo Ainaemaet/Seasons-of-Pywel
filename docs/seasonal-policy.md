@@ -701,8 +701,14 @@ after releasing its actor guard at 0xb7c29f. Its apparent +0x1d0
 read is a stack array, not the support subkey. The selected-actor
 guard at 0x5e21bb follows a native comparison of actor +0xa0
 against manager +0x58. Its constructor follows that user's +0xd0
-and retains the resulting actor. This is the separate guarded
-water-status route. The movement return does not inherit it.
+and retains the resulting actor. At 0x5e21bb the original lookup
+guard and the main-actor guard are both live. Their stack offsets
+are +0x118 and +0xf8. The read-only source pairs 0x5e21b6 with
+0x5e21bb on the same stack, copies both guards in one read, then
+copies the retained actor header and verifies its type, active
+flag and user link. It does not follow the session or manager
+pointers. It reports the actor selected by this invocation. The
+movement return does not inherit either guard.
 
 The physics owner's mode-zero world update has a separate outer scope.
 At 0x3cec57a the owner passes the TLS receiver and a 0x60 descriptor

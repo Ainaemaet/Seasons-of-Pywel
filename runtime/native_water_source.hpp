@@ -371,6 +371,45 @@ struct NativeSelectedPlayerCopy {
     CopiedNativeBytes selected_user;
 };
 
+struct NativeSelectedActorGuardCall {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    // RCX, RAX and RDX at the guard construction call.
+    std::uint64_t actor;
+    std::uint64_t selected_user;
+    std::uint64_t guard_argument;
+};
+
+struct NativeSelectedActorGuardReturn {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t returned_guard;
+};
+
+struct ObservedNativeSelectedActor {
+    std::uint64_t actor;
+    std::uint64_t selected_user;
+};
+
+// One instance per observing thread. Match the call after the game's
+// selection check and finish synchronously while both actor guards are live.
+// The result describes that invocation and does not pin selection or actor
+// lifetime after the return callback.
+class NativeSelectedActorTrace {
+public:
+    NativeSelectedActorTrace() = default;
+    NativeSelectedActorTrace(const NativeSelectedActorTrace&) = delete;
+    NativeSelectedActorTrace& operator=(const NativeSelectedActorTrace&) = delete;
+
+    bool begin(NativeSelectedActorGuardCall call) noexcept;
+    std::optional<ObservedNativeSelectedActor> finish(
+        std::uint64_t image, NativeSelectedActorGuardReturn result, NativeRangeReader read, void* context) noexcept;
+    void report_loss() noexcept { pending_.reset(); }
+
+private:
+    std::optional<NativeSelectedActorGuardCall> pending_;
+};
+
 struct NativePlayerWaterSurfaceHitCopy {
     std::uint32_t fallback_return_rva;
     std::uint64_t fallback_receiver;
