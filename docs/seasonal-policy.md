@@ -594,8 +594,23 @@ at support +0x1c0 and +0x1d0 through physics +0x2c0. The type-1 and
 type-2 branch clears the key and can leave the previous subkey there.
 The replay uses the winning hit's body resolver and top shape to match
 an active generation in the same world. Its evidence is scoped to
-one physics receiver. Selected-player ownership, a protected runtime
-collection interval and the movement response still need verification.
+one physics receiver.
+
+The scheduled movement branch at 0x999476 reads an actor from
+scheduler +0x298 and calls through its component's movement owner at
++0x1a0. The owner links back to the actor. The same actor's component
++0x40 supplies the root and root +0xc8 supplies movement. The movement
+object links to the actor at +0x68 and to context at +0x60. Context
++0x140 supplies the physics receiver for 0x9667bb. The same receiver
+continues through 0x3983470 and 0x397b017 to the support publication.
+
+The offline player support replay checks that chain and independently
+matches the selected session user and their main actor. The native
+actor and movement guards in the outer calls release before the
+physics update. The substep loop at 0x3983475 can publish again in
+the same movement update. The replay qualifies one substep and its
+player. The runtime collection interval and the final movement response
+still need verification.
 
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370

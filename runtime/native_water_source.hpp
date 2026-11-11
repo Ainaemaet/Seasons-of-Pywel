@@ -246,6 +246,14 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeSelectedPlayerCopy {
+    CopiedNativeBytes actor;
+    CopiedNativeBytes session_slot;
+    CopiedNativeBytes session;
+    CopiedNativeBytes actor_manager;
+    CopiedNativeBytes selected_user;
+};
+
 struct NativePlayerWaterSurfaceHitCopy {
     std::uint32_t fallback_return_rva;
     std::uint64_t fallback_receiver;
@@ -254,11 +262,7 @@ struct NativePlayerWaterSurfaceHitCopy {
     NativeWaterSurfaceHitCopy hit;
     CopiedNativeBytes status;
     CopiedNativeBytes actor_context;
-    CopiedNativeBytes actor;
-    CopiedNativeBytes session_slot;
-    CopiedNativeBytes session;
-    CopiedNativeBytes actor_manager;
-    CopiedNativeBytes selected_user;
+    NativeSelectedPlayerCopy player;
     CopiedNativeBytes main_player_guard;
 };
 
@@ -371,6 +375,39 @@ struct ObservedWaterSupport {
 std::optional<ObservedWaterSupport> match_native_water_support(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
+struct NativePlayerWaterSupportCopy {
+    std::uint32_t scheduled_return_rva;
+    std::uint32_t movement_return_rva;
+    std::uint32_t physics_update_return_rva;
+    std::uint32_t substep_return_rva;
+    std::uint32_t step_return_rva;
+    std::uint64_t scheduler_receiver;
+    std::uint64_t movement_owner_receiver;
+    std::uint64_t movement_receiver;
+    std::uint64_t physics_receiver;
+    NativeSelectedPlayerCopy player;
+    CopiedNativeBytes scheduler;
+    CopiedNativeBytes scheduled_actor;
+    CopiedNativeBytes actor_component;
+    CopiedNativeBytes movement_owner;
+    CopiedNativeBytes actor_root;
+    CopiedNativeBytes movement;
+    CopiedNativeBytes movement_context;
+    NativeWaterSupportCopy support;
+};
+
+struct ObservedPlayerWaterSupport {
+    ObservedWaterSupport support;
+    std::uint64_t actor;
+};
+
+// Copy the selection, owner chain and one nested physics substep under
+// collector-provided lifetime protection. The result is that substep's
+// publication. Later substeps can publish again in the same actor update.
+std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
 struct NativeActorPhysicsModeWriteCopy {
     std::uint64_t image_base;

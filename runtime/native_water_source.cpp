@@ -62,6 +62,11 @@ constexpr std::uint32_t support_classification_return = 0x1311bf8;
 constexpr std::uint32_t support_publication_return = 0x397f112;
 constexpr std::uint32_t support_key_store = 0x397f9c1;
 constexpr std::uint32_t support_subkey_store = 0x397f9d1;
+constexpr std::uint32_t support_scheduled_return = 0x99947b;
+constexpr std::uint32_t support_movement_return = 0xb08789;
+constexpr std::uint32_t support_physics_update_return = 0x9667c0;
+constexpr std::uint32_t support_substep_return = 0x3983475;
+constexpr std::uint32_t support_step_return = 0x397b01c;
 constexpr std::size_t physics_mode_offset = 0x2ee;
 constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
 constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
@@ -129,6 +134,20 @@ bool has_client_actor_vtable(CopiedNativeBytes actor, std::uint64_t image_base) 
     const auto vtable = value_at<std::uint64_t>(actor.bytes, 0);
     return vtable >= image_base
         && std::ranges::find(client_actor_vtables, vtable - image_base) != client_actor_vtables.end();
+}
+
+bool matches_selected_player(std::uint64_t image, const NativeSelectedPlayerCopy& player) noexcept
+{
+    return image != 0 && image <= max_address - actor_session_slot - 7
+        && present(player.actor, 0xa8) && present(player.session_slot, 8) && present(player.session, 0x38)
+        && present(player.actor_manager, 0x60) && present(player.selected_user, 0xd8)
+        && has_client_actor_vtable(player.actor, image) && player.actor.bytes[0x94] != 0
+        && player.session_slot.address == image + actor_session_slot
+        && value_at<std::uint64_t>(player.session_slot.bytes, 0) == player.session.address
+        && value_at<std::uint64_t>(player.session.bytes, 0x30) == player.actor_manager.address
+        && value_at<std::uint64_t>(player.actor_manager.bytes, 0x58) == player.selected_user.address
+        && value_at<std::uint64_t>(player.actor.bytes, 0xa0) == player.selected_user.address
+        && value_at<std::uint64_t>(player.selected_user.bytes, 0xd0) == player.actor.address;
 }
 
 // The caller has already matched the active row and its world.
@@ -651,26 +670,18 @@ std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
     const auto image = token.token.attachment.image_base;
     if (copy.fallback_return_rva != water_status_fallback_return
         || copy.main_player_guard_return_rva != selected_player_guard_return
-        || image == 0 || image > max_address - actor_session_slot - 7
         || !present(copy.status, 0x70) || !present(copy.actor_context, 0x10)
-        || !present(copy.actor, 0xa8) || !present(copy.session_slot, 8)
-        || !present(copy.session, 0x38) || !present(copy.actor_manager, 0x60)
-        || !present(copy.selected_user, 0xd8) || !present(copy.main_player_guard, 0x11)) {
+        || !present(copy.main_player_guard, 0x11) || !matches_selected_player(image, copy.player)) {
         return std::nullopt;
     }
 
-    if (!has_client_actor_vtable(copy.actor, image) || copy.fallback_receiver != copy.status.address
+    const auto actor = copy.player.actor.address;
+    if (copy.fallback_receiver != copy.status.address
         || value_at<std::uint64_t>(copy.status.bytes, 0x68) != copy.actor_context.address
-        || value_at<std::uint64_t>(copy.actor_context.bytes, 8) != copy.actor.address
-        || copy.actor.bytes[0x94] == 0 || copy.session_slot.address != image + actor_session_slot
-        || value_at<std::uint64_t>(copy.session_slot.bytes, 0) != copy.session.address
-        || value_at<std::uint64_t>(copy.session.bytes, 0x30) != copy.actor_manager.address
-        || value_at<std::uint64_t>(copy.actor_manager.bytes, 0x58) != copy.selected_user.address
-        || value_at<std::uint64_t>(copy.actor.bytes, 0xa0) != copy.selected_user.address
-        || value_at<std::uint64_t>(copy.selected_user.bytes, 0xd0) != copy.actor.address
-        || copy.main_player_guard_receiver != copy.actor.address
+        || value_at<std::uint64_t>(copy.actor_context.bytes, 8) != actor
+        || copy.main_player_guard_receiver != actor
         || value_at<std::uint64_t>(copy.main_player_guard.bytes, 0) != image + common_actor_guard_vtable
-        || value_at<std::uint64_t>(copy.main_player_guard.bytes, 8) != copy.actor.address
+        || value_at<std::uint64_t>(copy.main_player_guard.bytes, 8) != actor
         || copy.main_player_guard.bytes[0x10] != 1) {
         return std::nullopt;
     }
@@ -822,6 +833,51 @@ std::optional<ObservedWaterSupport> match_native_water_support(
         return std::nullopt;
     }
     return ObservedWaterSupport{*body_hit, copy.physics.address, subkey};
+}
+
+std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    if (copy.scheduled_return_rva != support_scheduled_return
+        || copy.movement_return_rva != support_movement_return
+        || copy.physics_update_return_rva != support_physics_update_return
+        || copy.substep_return_rva != support_substep_return || copy.step_return_rva != support_step_return
+        || !matches_selected_player(token.token.attachment.image_base, copy.player)
+        || !present(copy.scheduler, 0x2a4) || copy.scheduler_receiver != copy.scheduler.address
+        || !present(copy.scheduled_actor, 8) || !present(copy.actor_component, 0x1a8)
+        || !present(copy.movement_owner, 0x10) || !present(copy.actor_root, 0xd0)
+        || !present(copy.movement, 0x70) || !present(copy.movement_context, 0x148)) {
+        return std::nullopt;
+    }
+
+    const auto actors = value_at<std::uint64_t>(copy.scheduler.bytes, 0x298);
+    const auto count = value_at<std::uint32_t>(copy.scheduler.bytes, 0x2a0);
+    const auto slot = copy.scheduled_actor.address;
+    constexpr std::uint64_t stride = sizeof(std::uint64_t);
+    const auto actor = copy.player.actor.address;
+    if (actors == 0 || slot < actors || slot > max_address - (stride - 1)
+        || (slot - actors) % stride != 0 || (slot - actors) / stride >= count
+        || value_at<std::uint64_t>(copy.scheduled_actor.bytes, 0) != actor
+        || value_at<std::uint64_t>(copy.player.actor.bytes, 0x68) != copy.actor_component.address
+        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x1a0) != copy.movement_owner.address
+        || copy.movement_owner_receiver != copy.movement_owner.address
+        || value_at<std::uint64_t>(copy.movement_owner.bytes, 8) != actor
+        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) != copy.actor_root.address
+        || value_at<std::uint64_t>(copy.actor_root.bytes, 0xc8) != copy.movement.address
+        || copy.movement_receiver != copy.movement.address
+        || value_at<std::uint64_t>(copy.movement.bytes, 0x68) != actor
+        || value_at<std::uint64_t>(copy.movement.bytes, 0x60) != copy.movement_context.address
+        || value_at<std::uint64_t>(copy.movement_context.bytes, 0x140) != copy.physics_receiver
+        || copy.physics_receiver != copy.support.publication_receiver) {
+        return std::nullopt;
+    }
+
+    const auto support = match_native_water_support(token, active, copy.support, world);
+    if (!support) {
+        return std::nullopt;
+    }
+    return ObservedPlayerWaterSupport{*support, actor};
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

@@ -178,7 +178,7 @@ void verify_native_water_correction_hit(const BoundNativeWaterToken& token, cons
 
 void verify_native_water_support(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
                                  const NativePhysicsWorldCopy& world, const NativeWaterSurfaceHitCopy& surface,
-                                 const ObservedWaterSurfaceHit& expected)
+                                 const ObservedWaterSurfaceHit& expected, const NativeSelectedPlayerCopy& player)
 {
     const auto image = token.token.attachment.image_base;
     constexpr std::uint64_t physics_address = 0x800000;
@@ -238,6 +238,63 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
             && result->hit.top_shape == expected.top_shape && result->hit.world_position == expected.world_position
             && result->physics == physics_address && result->subkey == subkey,
             "a complete native support publication did not identify the active body");
+    constexpr std::uint64_t scheduler_address = 0x870000;
+    constexpr std::uint64_t actor_slot = 0x880008;
+    constexpr std::uint64_t component_address = 0x890000;
+    constexpr std::uint64_t owner_address = 0x8a0000;
+    constexpr std::uint64_t root_address = 0x8b0000;
+    constexpr std::uint64_t movement_address = 0x8c0000;
+    constexpr std::uint64_t context_address = 0x8d0000;
+    std::array<std::uint8_t, 0x2a4> scheduler{};
+    std::array<std::uint8_t, 8> scheduled_actor{};
+    std::array<std::uint8_t, 0x1a8> component{};
+    std::array<std::uint8_t, 0x10> owner{};
+    std::array<std::uint8_t, 0xd0> root{};
+    std::array<std::uint8_t, 0x70> movement{};
+    std::array<std::uint8_t, 0x148> context{};
+    std::array<std::uint8_t, 0xa8> actor{};
+    std::memcpy(actor.data(), player.actor.bytes.data(), actor.size());
+    put(actor, 0x68, component_address);
+    put(scheduler, 0x298, actor_slot - std::uint64_t{8});
+    put(scheduler, 0x2a0, std::uint32_t{2});
+    put(scheduled_actor, 0, player.actor.address);
+    put(component, 0x1a0, owner_address);
+    put(owner, 8, player.actor.address);
+    put(component, 0x40, root_address);
+    put(root, 0xc8, movement_address);
+    put(movement, 0x68, player.actor.address);
+    put(movement, 0x60, context_address);
+    put(context, 0x140, physics_address);
+    NativePlayerWaterSupportCopy player_copy{
+        0x99947b, 0xb08789, 0x9667c0, 0x3983475, 0x397b01c,
+        scheduler_address, owner_address, movement_address, physics_address,
+        player, {scheduler_address, scheduler}, {actor_slot, scheduled_actor},
+        {component_address, component}, {owner_address, owner}, {root_address, root},
+        {movement_address, movement}, {context_address, context}, copy
+    };
+    player_copy.player.actor.bytes = actor;
+    const auto match_player = [&](const NativePlayerWaterSupportCopy& candidate) {
+        return match_native_player_water_support(token, active, candidate, world);
+    };
+    const auto observed = match_player(player_copy);
+    require(observed && observed->actor == player.actor.address && observed->support.physics == physics_address
+            && observed->support.hit.body == expected.body, "selected player support was refused");
+    const auto reject_player = [&](auto alter, const char* failure) {
+        auto changed = player_copy;
+        alter(changed);
+        require(!match_player(changed), failure);
+    };
+    reject_player([](auto& c) { ++c.scheduled_actor.address; }, "an unaligned actor list entry admitted");
+    reject_player([](auto& c) { ++c.player.selected_user.address; }, "an unselected actor admitted");
+    reject_player([](auto& c) { ++c.physics_receiver; }, "another actor's physics admitted");
+    reject_player([](auto& c) { ++c.substep_return_rva; }, "another physics substep admitted");
+    put(movement, 0x68, player.actor.address + 1);
+    require(!match_player(player_copy), "movement owned by a different actor was accepted");
+    put(movement, 0x68, player.actor.address);
+    put(support, 0x1c0, UINT64_MAX);
+    require(!match_player(player_copy), "the selected actor did not publish this support");
+    put(support, 0x1c0, surface.body_key);
+
     const auto reject = [&](auto alter, const char* failure) {
         const auto before = copy;
         alter(copy);
@@ -1075,7 +1132,6 @@ struct WaterSourceFixture {
                 "classified water hit did not yield its converted position");
         verify_surface_binding(source, asset, delivery, *pose, *surface);
         verify_native_water_correction_hit(*bound, active, copied_world, surface_hit, *surface);
-        verify_native_water_support(*bound, active, copied_world, surface_hit, *surface);
         constexpr std::uint64_t status_address = 0x510000;
         constexpr std::uint64_t player_context_address = 0x520000;
         constexpr std::uint64_t player_address = 0x530000;
@@ -1105,10 +1161,11 @@ struct WaterSourceFixture {
         main_guard[0x10] = 1;
         const NativePlayerWaterSurfaceHitCopy player_hit{
             0x7d62f4, status_address, 0x5e21bb, player_address, surface_hit,
-            {status_address, player_status}, {player_context_address, player_context}, {player_address, player},
-            {image + 0x71c0100, session_slot}, {session_address, session},
-            {manager_address, actor_manager}, {user_address, selected_user}, {guard_address, main_guard}
+            {status_address, player_status}, {player_context_address, player_context},
+            {{player_address, player}, {image + 0x71c0100, session_slot}, {session_address, session},
+             {manager_address, actor_manager}, {user_address, selected_user}}, {guard_address, main_guard}
         };
+        verify_native_water_support(*bound, active, copied_world, surface_hit, *surface, player_hit.player);
         const auto match_player_surface = [&](const NativePlayerWaterSurfaceHitCopy& copy) {
             return match_native_player_water_surface_hit(*bound, active, copy, copied_world);
         };
