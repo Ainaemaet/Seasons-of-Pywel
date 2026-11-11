@@ -589,6 +589,7 @@ struct ObservedPlayerWaterSupport {
     std::uint64_t movement_owner;
     std::uint64_t update_invocation;
     std::uint64_t publication_sequence;
+    bool movement_actor_verified = false;
 };
 
 // Copy the selection, owner chain and one nested physics substep under
@@ -620,6 +621,7 @@ bool matches_completed_native_player_water_support(
 
 inline constexpr std::uint32_t support_movement_call = 0xb08784;
 inline constexpr std::uint32_t support_movement_return = 0xb08789;
+inline constexpr std::uint32_t support_movement_guard_return = 0x9664cd;
 inline constexpr std::uint32_t support_physics_update_call = 0x9667bb;
 inline constexpr std::uint32_t support_physics_update_return = 0x9667c0;
 inline constexpr std::uint32_t support_physics_return_capture = 0x9667c8;
@@ -671,6 +673,15 @@ struct NativeWaterMovementCall {
     std::uint32_t rva;
     std::uint64_t stack;
     std::uint64_t movement_owner;
+};
+
+struct NativeWaterMovementGuardReturn {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t movement;
+    std::uint64_t actor_slot;
+    std::uint64_t guard;
+    std::uint64_t physics;
 };
 
 struct NativeWaterPrimaryKeyLoad {
@@ -741,6 +752,10 @@ public:
     // Supply every movement call on this route before its nested physics
     // call. A missed movement call or publisher must be reported as loss.
     bool movement_call(NativeWaterMovementCall call) noexcept;
+    // Copies the actor-to-owner links while the native movement guard is held.
+    // Player selection requires its own native observation.
+    bool capture_movement_actor(NativeWaterMovementGuardReturn event, std::uint64_t image,
+                                NativeRangeReader read, void* context) noexcept;
     bool begin(NativeWaterPhysicsBoundary entry) noexcept;
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
     bool capture_key(NativeWaterSupportStoreResult key) noexcept;
@@ -769,7 +784,13 @@ public:
     void report_loss() noexcept;
 
 private:
+    struct MovementActor {
+        std::uint64_t actor;
+        std::uint64_t movement;
+        std::uint64_t physics;
+    };
     std::optional<NativeWaterMovementCall> movement_;
+    std::optional<MovementActor> movement_actor_;
     std::optional<NativeWaterPhysicsBoundary> entry_;
     struct PendingPrimaryKey {
         NativeWaterPrimaryKeyRead expected;

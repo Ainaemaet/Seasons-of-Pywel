@@ -106,7 +106,7 @@ std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_wi
     NativeRangeReader read, void* context) noexcept;
 
 // The consumer handles each event synchronously on the observing thread.
-using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall,
+using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall, NativeWaterMovementGuardReturn,
                                      NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,

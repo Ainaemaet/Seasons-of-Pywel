@@ -54,6 +54,7 @@ constexpr std::array<Site, water_update_relay_count> water_update_sites{{
     {support_primary_key_load, 7, {0x4c, 0x8b, 0xb0, 0xc0, 0x01, 0, 0}},
     {support_primary_key_fallback, 7, {0x4c, 0x8b, 0xb0, 0xc8, 0x01, 0, 0}},
     {support_primary_key_dispatch, 5, {0xe8, 0x54, 0x02, 0xac, 0xff}, ReplayKind::call, 0x5c29d0},
+    {support_movement_guard_return, 8, {0x90, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x48, 0x68}},
 }};
 
 constexpr std::array<Site, water_presence_relay_count> water_presence_sites{{
@@ -245,6 +246,12 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
     constexpr std::array<std::uint8_t, 7> consumer_record{0x49, 0x8b, 0x80, 0xc0, 0x02, 0, 0};
     constexpr std::array<std::uint8_t, 6> consumer_branch{0x49, 0x83, 0xfe, 0xff, 0x75, 7};
     constexpr std::array<std::uint8_t, 8> consumer_args{0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x28};
+    constexpr std::array<std::uint8_t, 12> movement_guard_call{
+        0x48, 0x8d, 0x8d, 0xb0, 0, 0, 0, 0xe8, 0x13, 0xdf, 0xa7, 0xff
+    };
+    constexpr std::array<std::uint8_t, 17> movement_frame{
+        0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0x80, 0x48, 0x81, 0xec, 0x80, 0x01, 0, 0
+    };
     static_assert(shared_tail + tail_registers.size() == support_subkey_tail_capture);
     static_assert(support_physics_update_return + stack_address.size() == support_physics_return_capture);
     static_assert(support_publisher_entry + publisher_prologue.size() == support_publisher_capture);
@@ -256,7 +263,9 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
         || !match_original(0xb0267f, consumer_stack, read, context)
         || !match_original(0xb02754, consumer_record, read, context)
         || !match_original(0xb02762, consumer_branch, read, context)
-        || !match_original(0xb0276f, consumer_args, read, context)) {
+        || !match_original(0xb0276f, consumer_args, read, context)
+        || !match_original(0x96645f, movement_frame, read, context)
+        || !match_original(0x9664c1, movement_guard_call, read, context)) {
         return std::nullopt;
     }
     return relays;

@@ -491,6 +491,7 @@ void verify_water_update_gateway()
         {support_primary_key_load, base - 0x3000, 1024},
         {support_primary_key_fallback, base - 0x2000, 1024},
         {support_primary_key_dispatch, base - 0x1000, 1024},
+        {support_movement_guard_return, base - 0xa000, 1024},
     }};
     struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
     static constexpr std::array code{
@@ -512,6 +513,10 @@ void verify_water_update_gateway()
         Code{0xb02768, 7, {0x4c, 0x8b, 0xb0, 0xc8, 0x01, 0, 0}},
         Code{0xb0276f, 8, {0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x28}},
         Code{0xb02777, 5, {0xe8, 0x54, 0x02, 0xac, 0xff}},
+        Code{0x96645f, 17, {0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0x80,
+                             0x48, 0x81, 0xec, 0x80, 1, 0, 0}},
+        Code{0x9664c1, 12, {0x48, 0x8d, 0x8d, 0xb0, 0, 0, 0, 0xe8, 0x13, 0xdf, 0xa7, 0xff}},
+        Code{0x9664cd, 8, {0x90, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x48, 0x68}},
     };
     struct Capture {
         WaterUpdateEvent last{};
@@ -555,7 +560,7 @@ void verify_water_update_gateway()
                 && (*plan)[5].code.resume[6] == 0xc3 && (*plan)[8].code.resume[0] == 0xe9,
             "could not plan the support and consumer capture sites");
     for (const auto rva : {support_physics_update_return, support_publisher_entry,
-                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u}) {
+                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u, 0x9664c1u}) {
         capture.altered_rva = rva;
         require(!plan_windows_water_update_relays(placements, binding, read, &capture),
                 "a changed native stack anchor admitted the update plan");
@@ -573,6 +578,16 @@ void verify_water_update_gateway()
     const auto* movement = std::get_if<NativeWaterMovementCall>(&capture.last);
     require(movement && movement->stack == stack + 0x1a0 && movement->movement_owner == owner,
             "movement capture did not use native RDI and RSP");
+    snapshot.gpr[0] = stack + 0x1b0;
+    snapshot.gpr[5] = physics;
+    snapshot.gpr[6] = 0x420068;
+    snapshot.gpr[13] = 0x420000;
+    observe(support_movement_guard_return, stack);
+    const auto* guard = std::get_if<NativeWaterMovementGuardReturn>(&capture.last);
+    require(guard && guard->rva == support_movement_guard_return && guard->stack == stack
+                && guard->movement == 0x420000 && guard->actor_slot == 0x420068
+                && guard->guard == stack + 0x1b0 && guard->physics == physics && capture.stack_reads == 0,
+            "movement guard capture lost the protected actor slot, lock or physics registers");
     snapshot.gpr[2] = physics;
     observe(support_physics_update_call, stack);
     const auto* start = std::get_if<NativeWaterPhysicsBoundary>(&capture.last);
@@ -647,7 +662,7 @@ void verify_water_update_gateway()
     require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
     std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
     foreign.join();
-    require(capture.deliveries == 12 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
+    require(capture.deliveries == 13 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
 }
 
 void verify_water_presence_gateway()

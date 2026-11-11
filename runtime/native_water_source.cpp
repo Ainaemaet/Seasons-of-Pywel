@@ -1253,6 +1253,7 @@ bool NativeWaterSupportTrace::movement_call(NativeWaterMovementCall call) noexce
     expected_key_read_.reset();
     pending_presence_.reset();
     movement_.reset();
+    movement_actor_.reset();
     if (entry_) {
         report_loss();
         return false;
@@ -1261,6 +1262,49 @@ bool NativeWaterSupportTrace::movement_call(NativeWaterMovementCall call) noexce
         return false;
     }
     movement_ = call;
+    return true;
+}
+
+bool NativeWaterSupportTrace::capture_movement_actor(NativeWaterMovementGuardReturn event, std::uint64_t image,
+                                                     NativeRangeReader read, void* context) noexcept
+{
+    if (!movement_ || event.stack != movement_->stack - support_physics_frame_bytes) {
+        return false;
+    }
+    constexpr std::uint64_t guard_offset = 0x1b0;
+    constexpr std::uint64_t component_owner_offset = 0x1a0;
+    constexpr auto word = sizeof(std::uint64_t);
+    if (movement_actor_ || entry_ || event.rva != support_movement_guard_return || !image || !event.physics
+        || !event.movement || event.movement > max_address - 0x6f || event.actor_slot != event.movement + 0x68
+        || event.stack > max_address - guard_offset - (word - 1) || event.guard != event.stack + guard_offset
+        || !matches_stack_return(image, event.stack + support_physics_frame_bytes - word,
+                                 support_movement_return, 0, read, context)) {
+        report_loss();
+        return false;
+    }
+
+    std::array<std::uint8_t, word> pointer{};
+    if (read(context, event.actor_slot, pointer) != pointer.size()) {
+        report_loss();
+        return false;
+    }
+    const auto actor = value_at<std::uint64_t>(pointer, 0);
+    std::array<std::uint8_t, 0x70> header{};
+    if (!actor || actor > max_address - (header.size() - 1)
+        || read(context, actor, header) != header.size() || !has_client_actor_vtable({actor, header}, image)) {
+        report_loss();
+        return false;
+    }
+    const auto lock = value_at<std::uint64_t>(header, 8);
+    const auto component = value_at<std::uint64_t>(header, 0x68);
+    if (!lock || !component || component > max_address - component_owner_offset - (word - 1)
+        || read(context, event.guard, pointer) != pointer.size() || value_at<std::uint64_t>(pointer, 0) != lock
+        || read(context, component + component_owner_offset, pointer) != pointer.size()
+        || value_at<std::uint64_t>(pointer, 0) != movement_->movement_owner) {
+        report_loss();
+        return false;
+    }
+    movement_actor_ = MovementActor{actor, event.movement, event.physics};
     return true;
 }
 
@@ -1275,10 +1319,16 @@ bool NativeWaterSupportTrace::begin(NativeWaterPhysicsBoundary entry) noexcept
     if (entry.rva != support_physics_update_call || entry.stack == 0 || entry.physics == 0
         || stamp_.update == max_address) {
         movement_.reset();
+        movement_actor_.reset();
         return false;
     }
     if (movement_ && entry.stack != movement_->stack - support_physics_frame_bytes) {
         movement_.reset();
+        movement_actor_.reset();
+    }
+    if (movement_actor_ && entry.physics != movement_actor_->physics) {
+        report_loss();
+        return false;
     }
     entry_ = entry;
     ++stamp_.update;
@@ -1392,8 +1442,9 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
 
     copy.update_invocation = stamp_.update;
     copy.publication_sequence = stamp_.sequence;
-    const auto sample = match_native_player_water_support(token, active, copy, world);
-    if (!sample) {
+    auto sample = match_native_player_water_support(token, active, copy, world);
+    if (!sample || (movement_actor_ && (movement_actor_->actor != sample->actor
+        || movement_actor_->movement != copy.movement_receiver || movement_actor_->physics != sample->support.physics))) {
         return false;
     }
     const auto& published = sample->support;
@@ -1402,6 +1453,7 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
         || stores.subkey.value != published.subkey) {
         return false;
     }
+    sample->movement_actor_verified = movement_actor_.has_value();
     sample_ = sample;
     return true;
 }
@@ -1423,6 +1475,7 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     entry_.reset();
     support_publisher_.reset();
     pending_key_.reset();
+    movement_actor_.reset();
     const auto movement = std::exchange(movement_, std::nullopt);
     auto sample = std::exchange(sample_, std::nullopt);
     const NativeWaterSupportCompletionCopy completion{
@@ -1541,6 +1594,7 @@ void NativeWaterSupportTrace::report_loss() noexcept
 {
     lost_ = true;
     movement_.reset();
+    movement_actor_.reset();
     expected_key_read_.reset();
     pending_presence_.reset();
     sample_.reset();

@@ -558,6 +558,65 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(trace.capture_key(stores.key) && !trace.capture_subkey(tail, read_tail, &read_subkey)
                 && read_subkey.calls == 2 && !finish(after), "a short subkey read completed support");
 
+    constexpr std::uint64_t lock = 0xab5000;
+    auto guarded_actor = actor;
+    put(guarded_actor, 8, lock);
+    const NativeWaterMovementGuardReturn movement_guard{
+        support_movement_guard_return, call.stack, movement_address,
+        movement_address + 0x68, call.stack + 0x1b0, physics_address
+    };
+    struct GuardedMovement {
+        std::array<std::uint64_t, 4> slots;
+        std::array<std::uint64_t, 4> values;
+        CopiedNativeBytes actor;
+        unsigned reads = 0;
+    } guarded{
+        {call.stack + 0x198, movement_guard.actor_slot, movement_guard.guard, component_address + 0x1a0},
+        {image + support_movement_return, player.actor.address, lock, owner_address},
+        {player.actor.address, std::span(guarded_actor).first(0x70)}
+    };
+    const auto read_guarded = [](void* context, std::uint64_t address,
+                                 std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& state = *static_cast<GuardedMovement*>(context);
+        ++state.reads;
+        if (address == state.actor.address && out.size() == state.actor.bytes.size()) {
+            std::ranges::copy(state.actor.bytes, out.begin());
+            return out.size();
+        }
+        const auto slot = std::ranges::find(state.slots, address);
+        if (slot == state.slots.end() || out.size() != sizeof(std::uint64_t)) {
+            return 0;
+        }
+        const auto index = static_cast<std::size_t>(slot - state.slots.begin());
+        std::memcpy(out.data(), &state.values[index], out.size());
+        return out.size();
+    };
+    const auto copy_movement_guard = [&](NativeWaterMovementGuardReturn event) {
+        return trace.capture_movement_actor(event, image, read_guarded, &guarded);
+    };
+    require(!copy_movement_guard(movement_guard) && guarded.reads == 0,
+            "the movement guard was read without a scheduled movement call");
+    require(trace.movement_call(movement_call) && copy_movement_guard(movement_guard) && guarded.reads == 5
+                && trace.begin(call), "guarded movement actor did not bind its native physics receiver");
+    const auto guarded_stamp = trace.publisher(primary);
+    require(guarded_stamp && trace.observe(*guarded_stamp, token, active, player_copy, stores, world),
+            "guarded movement owner did not admit its matching support");
+    const auto guarded_support = finish(after);
+    require(guarded_support && guarded_support->movement_actor_verified,
+            "completed support lost the same-invocation movement actor");
+    auto wrong_guard = movement_guard;
+    ++wrong_guard.guard;
+    require(trace.movement_call(movement_call) && !copy_movement_guard(wrong_guard) && guarded.reads == 5,
+            "an unrelated guard caused native reads");
+    ++guarded.values[2];
+    require(trace.movement_call(movement_call) && !copy_movement_guard(movement_guard) && guarded.reads == 9,
+            "the wrong actor lock allowed the movement component read");
+    --guarded.values[2];
+    auto wrong_physics = call;
+    ++wrong_physics.physics;
+    require(trace.movement_call(movement_call) && copy_movement_guard(movement_guard)
+                && !trace.begin(wrong_physics), "a different physics update inherited a guarded actor");
+
     const auto first_stamp = start_with_support();
     const auto traced = finish(after);
     require(traced && traced->update_invocation == first_stamp.update && traced->publication_sequence == 1

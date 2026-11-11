@@ -143,6 +143,9 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
     switch (snapshot.rip - image) {
     case support_movement_call:
         return NativeWaterMovementCall{support_movement_call, snapshot.rsp, snapshot.gpr[6]};
+    case support_movement_guard_return:
+        return NativeWaterMovementGuardReturn{support_movement_guard_return, snapshot.rsp, snapshot.gpr[13],
+                                              snapshot.gpr[6], snapshot.gpr[0], snapshot.gpr[5]};
     case support_physics_update_call:
     case support_physics_return_capture: {
         // The native movement caller's return slot is one word below its RSP.
