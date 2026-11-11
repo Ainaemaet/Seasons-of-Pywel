@@ -1767,6 +1767,50 @@ struct WaterSourceFixture {
         native_active.report_loss();
         require(!native_active.finish(predicate_result, *bound), "lost native predicate result reported active");
 
+        NativeWaterBodyDeactivationTrace deactivation;
+        constexpr std::uint64_t removal_stack = 0x93c000;
+        constexpr std::uint64_t batch_entry = 0x930008;
+        const NativeWaterBodyDeactivationEntry removal{
+            0x453e873, removal_stack, world_address + 0x18, batch_entry, handle
+        };
+        const NativeWaterBodyDeactivationStore clear_active{
+            0x453e8d5, removal_stack, removal.receiver, batch_entry, active.body.address, 2
+        };
+        require(deactivation.begin(removal), "native deactivation did not admit the packed handle");
+        const auto clearing = deactivation.before_store(clear_active);
+        require(clearing && clearing->invalidates(*observed_active) && clearing->invalidates(*observed_direct),
+                "the native active-bit clear did not invalidate the matching body observations");
+        require(!deactivation.before_store(clear_active), "the same deactivation result was reused");
+
+        auto another_observation = *observed_active;
+        another_observation.handle ^= 0x01000000;
+        require(!clearing->invalidates(another_observation), "old deactivation invalidated a recycled handle");
+        another_observation = *observed_active;
+        another_observation.body += 0xc0;
+        require(!clearing->invalidates(another_observation), "old deactivation invalidated a different row");
+        another_observation = *observed_active;
+        another_observation.token.world += 0x100;
+        require(!clearing->invalidates(another_observation), "old deactivation invalidated a different world");
+
+        const auto reject_clear = [&](auto change, const char* failure) {
+            require(deactivation.begin(removal), "native deactivation setup refused");
+            auto bad = clear_active;
+            change(bad);
+            require(!deactivation.before_store(bad) && !deactivation.before_store(clear_active), failure);
+        };
+        reject_clear([](auto& s) { s.rva = 0x453e8dc; }, "after-store event paired with a pre-store observation");
+        reject_clear([](auto& s) { s.stack -= 0x20; }, "nested removal stack reused the earlier batch entry");
+        reject_clear([](auto& s) { s.receiver += 0x20; }, "another removal receiver reused the earlier handle");
+        reject_clear([](auto& s) { s.batch_entry += 4; }, "another batch entry reused the earlier handle");
+        reject_clear([](auto& s) { ++s.row_index; }, "wrong row index accepted for the batch handle");
+        reject_clear([](auto& s) { s.body = UINT64_MAX - 0x20; }, "overflowing removal body was accepted");
+        require(deactivation.begin(removal) && !deactivation.begin(removal)
+                    && !deactivation.before_store(clear_active),
+                "overlapping removal entries did not invalidate the trace");
+        require(deactivation.begin(removal), "removal trace did not recover after overlap");
+        deactivation.report_loss();
+        require(!deactivation.before_store(clear_active), "a lost event was published as deactivation");
+
         auto direct_dispatch = dispatch;
         direct_dispatch.body_token_argument = direct.token;
         require(!match_native_water_shape_mass_dispatch(*direct_bound, direct_copy, direct_dispatch, copied_world),

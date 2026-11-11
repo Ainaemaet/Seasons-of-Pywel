@@ -26,6 +26,8 @@ constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
 constexpr std::uint32_t world_active_after_prologue = 0x3ccff9c;
 constexpr std::uint32_t world_active_positive = 0x3cd0020;
+constexpr std::uint32_t world_deactivation_handle_read = 0x453e873;
+constexpr std::uint32_t world_deactivation_active_store = 0x453e8d5;
 constexpr auto world_body_index_mask = std::uint32_t{0xffffff};
 constexpr auto world_bodies_per_page = std::uint32_t{42};
 constexpr auto world_body_stride = std::uint64_t{0xc0};
@@ -566,6 +568,39 @@ std::optional<ObservedNativeWaterActiveBody> NativeWaterActiveBodyTrace::finish(
         return std::nullopt;
     }
     return ObservedNativeWaterActiveBody{*current, result.page + offset, result.handle};
+}
+
+bool ObservedNativeWaterBodyDeactivation::invalidates(const ObservedNativeWaterActiveBody& active) const noexcept
+{
+    return active.token.world == world && active.body == body && active.handle == handle;
+}
+
+bool NativeWaterBodyDeactivationTrace::begin(NativeWaterBodyDeactivationEntry entry) noexcept
+{
+    if (pending_) {
+        report_loss();
+        return false;
+    }
+    if (entry.rva != world_deactivation_handle_read || entry.stack == 0 || entry.receiver <= 0x18
+        || entry.batch_entry == 0 || entry.batch_entry % sizeof(std::uint32_t) != 0
+        || (entry.handle & world_body_index_mask) == world_body_index_mask) {
+        return false;
+    }
+    pending_ = entry;
+    return true;
+}
+
+std::optional<ObservedNativeWaterBodyDeactivation> NativeWaterBodyDeactivationTrace::before_store(
+    NativeWaterBodyDeactivationStore store) noexcept
+{
+    const auto entry = std::exchange(pending_, std::nullopt);
+    if (!entry || store.rva != world_deactivation_active_store || store.stack != entry->stack
+        || store.receiver != entry->receiver || store.batch_entry != entry->batch_entry
+        || store.body == 0 || store.body > max_address - 0x8c
+        || store.row_index != (entry->handle & world_body_index_mask) % world_bodies_per_page) {
+        return std::nullopt;
+    }
+    return ObservedNativeWaterBodyDeactivation{store.receiver - 0x18, store.body, entry->handle};
 }
 
 std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_dispatch(

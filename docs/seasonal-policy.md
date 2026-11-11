@@ -367,9 +367,21 @@ at 0x453e870, derives the row from the low 24-bit index, and clears
 active bit 0 at 0x453e8d5. At 0x453e873, R10D still holds the full
 handle. At the clear, RBX holds the row, R12 the world interface,
 and RDI still identifies the same batch entry. There are no calls
-between these two observations. This identifies deactivation on the
-checked route. It does not establish when the allocation is removed
-or whether every deactivation reaches this path.
+between these two observations. The replay requires the same stack,
+receiver and batch entry, then checks the remaining row index in R10D.
+Its pre-store event invalidates an earlier observation with the same
+world, row and full handle. The caller must supply those events in
+order. The event describes deactivation on this route. Allocation
+removal and other deactivation writers require separate evidence.
+
+The pinned image also clears the low state bits at 0x45332d3 before
+writing the packed handle and allocation flags. At 0x4542ef5 a
+different route clears the state, marks the packed index invalid,
+and clears the allocation flags before copying the replacement
+row. At 0x4534dc4 a state update clears the same low bits and then
+sets them from a register. The removal-loop event alone cannot
+maintain a body cache across these routes. Use a fresh membership
+observation inside a verified native ownership interval.
 
 ### World token membership
 

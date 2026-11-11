@@ -209,6 +209,47 @@ private:
     std::optional<Pending> pending_;
 };
 
+struct NativeWaterBodyDeactivationEntry {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t batch_entry;
+    std::uint32_t handle;
+};
+
+struct NativeWaterBodyDeactivationStore {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t batch_entry;
+    std::uint64_t body;
+    std::uint32_t row_index;
+};
+
+struct ObservedNativeWaterBodyDeactivation {
+    std::uint64_t world;
+    std::uint64_t body;
+    std::uint32_t handle;
+
+    bool invalidates(const ObservedNativeWaterActiveBody& active) const noexcept;
+};
+
+// One trace per observing thread. Feed the complete batch loop in native
+// order and report lost events. Consume the result before the native store.
+class NativeWaterBodyDeactivationTrace {
+public:
+    NativeWaterBodyDeactivationTrace() = default;
+    NativeWaterBodyDeactivationTrace(const NativeWaterBodyDeactivationTrace&) = delete;
+    NativeWaterBodyDeactivationTrace& operator=(const NativeWaterBodyDeactivationTrace&) = delete;
+
+    bool begin(NativeWaterBodyDeactivationEntry entry) noexcept;
+    std::optional<ObservedNativeWaterBodyDeactivation> before_store(NativeWaterBodyDeactivationStore store) noexcept;
+    void report_loss() noexcept { pending_.reset(); }
+
+private:
+    std::optional<NativeWaterBodyDeactivationEntry> pending_;
+};
+
 struct NativeWaterShapeMassDispatchCopy {
     std::uint32_t active_return_rva;
     std::uint32_t body_return_rva;
