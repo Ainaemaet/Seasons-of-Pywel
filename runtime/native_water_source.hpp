@@ -757,8 +757,16 @@ struct NativeWaterSupportPresenceReturn {
     std::uint8_t al;
 };
 
+struct ObservedNativeWaterPresenceRow {
+    std::uint64_t body;
+    std::uint32_t handle;
+};
+
 struct ObservedNativeWaterSupportPresence {
-    ObservedPlayerWaterSupport support;
+    std::optional<ObservedPlayerWaterSupport> support;
+    std::uint64_t receiver;
+    std::uint64_t key;
+    std::optional<ObservedNativeWaterPresenceRow> row;
     bool present;
 };
 
@@ -770,8 +778,8 @@ struct WaterSupportPublicationStamp {
 };
 
 // One instance per observing thread. Native boundaries and snapshots are
-// supplied by the caller. Reads are bounded to a matching publisher subkey
-// and the exact stack return slots of the confirmed consumer route.
+// supplied by the caller. Raw evidence carries observed values through
+// the scheduler call without dereferencing a completed record or body.
 class NativeWaterSupportTrace {
 public:
     NativeWaterSupportTrace() = default;
@@ -803,13 +811,17 @@ public:
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
         const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
         const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept;
+    // The game may corroborate the last observed primary key after the
+    // physics return, even when no protected completion copies are available.
+    void complete_without_copies(NativeWaterPhysicsBoundary boundary) noexcept;
     // The primary load must be followed by the actual dispatch. The
     // alternate load or any intervening invalidation drops the expectation.
     bool capture_primary_key_load(NativeWaterPrimaryKeyLoad load) noexcept;
     // One-shot corroboration on the native consumer's primary-key branch.
     // This does not revalidate body membership or the selected player.
     bool confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept;
-    bool capture_presence_entry(NativeWaterSupportPresenceEntry entry, NativeRangeReader read, void* context) noexcept;
+    bool capture_presence_entry(NativeWaterSupportPresenceEntry entry, std::uint64_t image,
+                                NativeRangeReader read, void* context) noexcept;
     bool capture_presence_row(NativeWaterSupportPresenceRow row) noexcept;
     // Presence is the game's result in the consumer call. Active membership
     // must be observed separately before treating the body as active.
@@ -831,15 +843,25 @@ private:
     std::optional<NativeWaterPhysicsBoundary> entry_;
     struct PendingPrimaryKey {
         NativeWaterPrimaryKeyRead expected;
-        ObservedPlayerWaterSupport support;
+        std::optional<ObservedPlayerWaterSupport> support;
         bool loaded_primary = false;
     };
     struct PendingSupportPresence {
-        ObservedPlayerWaterSupport support;
+        std::optional<ObservedPlayerWaterSupport> support;
         std::uint64_t consumer_stack;
-        bool entered = false;
-        bool matched_row = false;
+        std::uint64_t key;
+        std::uint64_t image = 0;
+        std::uint64_t receiver = 0;
+        std::optional<ObservedNativeWaterPresenceRow> row;
     };
+    struct ReturnedSupport {
+        std::optional<NativeWaterMovementCall> movement;
+        std::optional<ObservedPlayerWaterSupport> sample;
+    };
+    std::optional<ReturnedSupport> finish_physics_update(NativeWaterPhysicsBoundary boundary) noexcept;
+    void expect_primary_key(const NativeWaterMovementCall& movement, std::uint64_t physics,
+                            std::uint64_t record, std::uint64_t key,
+                            std::optional<ObservedPlayerWaterSupport> support) noexcept;
     std::optional<PendingPrimaryKey> expected_key_read_;
     std::optional<PendingSupportPresence> pending_presence_;
     WaterSupportPublicationStamp stamp_{};
@@ -855,6 +877,11 @@ private:
     };
     std::optional<PendingContact> contact_;
     std::optional<ContactKey> published_contact_;
+    struct StoredContact {
+        std::uint64_t record;
+        std::uint64_t key;
+    };
+    std::optional<StoredContact> stored_contact_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;
 };

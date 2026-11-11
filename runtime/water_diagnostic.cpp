@@ -76,8 +76,8 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         return;
     }
 
-    if (call_->presence && call_->presence->present && copies.current) {
-        const auto& sample = call_->presence->support;
+    if (call_->presence && call_->presence->present && call_->presence->support && copies.current) {
+        const auto& sample = *call_->presence->support;
         const auto& hit = sample.support.hit;
         if (sample.movement_actor_verified && hit.token == *copies.current) {
             const auto& selected = call_->selected;
@@ -134,7 +134,7 @@ void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnostic
     }
     if (!copies.completion || !copies.current) {
         ++counts_.missing_completion;
-        support_.end_scheduler_call();
+        support_.complete_without_copies(event);
         publication_.reset();
         return;
     }
@@ -207,15 +207,15 @@ void WaterDiagnostic::on(NativeWaterPrimaryKeyLoad event, const WaterDiagnosticC
 
 void WaterDiagnostic::on(NativeWaterPrimaryKeyRead event, const WaterDiagnosticCopies&) noexcept
 {
-    if (call_) {
-        support_.confirm_primary_key(event);
+    if (call_ && support_.confirm_primary_key(event) && event.rva == support_primary_key_dispatch) {
+        ++counts_.primary_key_dispatches;
     }
 }
 
 void WaterDiagnostic::on(NativeWaterSupportPresenceEntry event, const WaterDiagnosticCopies&) noexcept
 {
     if (call_) {
-        support_.capture_presence_entry(event, read_, context_);
+        support_.capture_presence_entry(event, image_, read_, context_);
     }
 }
 
@@ -232,7 +232,9 @@ void WaterDiagnostic::on(NativeWaterSupportPresenceReturn event, const WaterDiag
         const auto present = support_.capture_presence_return(event, copies.current, read_, context_);
         if (present) {
             call_->presence = present;
-            counts_.matching_presence += present->present;
+            counts_.native_present_rows += present->present;
+            counts_.native_absent_results += !present->present;
+            counts_.matching_presence += present->present && present->support.has_value();
         }
     }
 }

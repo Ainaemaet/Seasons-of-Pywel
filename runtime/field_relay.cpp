@@ -250,6 +250,7 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
     constexpr std::array<std::uint8_t, 7> consumer_record{0x49, 0x8b, 0x80, 0xc0, 0x02, 0, 0};
     constexpr std::array<std::uint8_t, 6> consumer_branch{0x49, 0x83, 0xfe, 0xff, 0x75, 7};
     constexpr std::array<std::uint8_t, 8> consumer_args{0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x28};
+    constexpr std::array<std::uint8_t, 8> consumer_call{0x48, 0x8b, 0xcf, 0xe8, 0xdb, 0x9e, 0xff, 0xff};
     constexpr std::array<std::uint8_t, 12> movement_guard_call{
         0x48, 0x8d, 0x8d, 0xb0, 0, 0, 0, 0xe8, 0x13, 0xdf, 0xa7, 0xff
     };
@@ -307,6 +308,7 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
         || !match_original(0xb02754, consumer_record, read, context)
         || !match_original(0xb02762, consumer_branch, read, context)
         || !match_original(0xb0276f, consumer_args, read, context)
+        || !match_original(0xb0878d, consumer_call, read, context)
         || !match_original(0x96645f, movement_frame, read, context)
         || !match_original(0x9664c1, movement_guard_call, read, context)
         || !match_original(0x999460, scheduler_actor, read, context)
@@ -345,6 +347,8 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
     constexpr std::array<std::uint8_t, 8> proxy_tail{0x4c, 0x8d, 0x9c, 0x24, 0x40, 0x01, 0, 0};
     constexpr std::array<std::uint8_t, 3> virtual_call{0xff, 0x50, 0x70};
     constexpr std::array<std::uint8_t, 5> wrapper_call{0xe8, 0x16, 0x9f, 0x74, 0x03};
+    constexpr std::array<std::uint8_t, 5> default_tail{0xe9, 0x18, 0x02, 0x00, 0x00};
+    constexpr std::array<std::uint8_t, 8> alternate_presence_call{0xff, 0x50, 0x70, 0xe9, 0x02, 0x02, 0x00, 0x00};
     constexpr std::array<std::uint8_t, 7> row_present_branch{0xf6, 0x44, 0x0a, 0x54, 0x03, 0x74, 0x0f};
     constexpr std::array<std::uint8_t, 4> row_handle_branch{0x75, 0x08, 0xb0, 0x01};
     if (!relays || !match_original(0x3ccfef0, predicate_stack, read, context)
@@ -357,6 +361,8 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
         || !match_original(0x5c2a25, wrapper_call, read, context)
         || !match_original(0x3d0c95a, virtual_call, read, context)
         || !match_original(0x3509872, virtual_call, read, context)
+        || !match_original(0x3509875, default_tail, read, context)
+        || !match_original(0x3509888, alternate_presence_call, read, context)
         || !match_original(0x3509a52, virtual_call, read, context)) {
         return std::nullopt;
     }

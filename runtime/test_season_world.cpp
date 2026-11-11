@@ -688,7 +688,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         presence_stack.reads = 0;
     };
     const auto enter_presence = [&](NativeWaterSupportPresenceEntry entry) {
-        return trace.capture_presence_entry(entry, read_presence, &presence_stack);
+        return trace.capture_presence_entry(entry, image, read_presence, &presence_stack);
     };
     const auto finish_presence = [&] {
         return trace.capture_presence_return(presence_result, current, read_presence, &presence_stack);
@@ -700,9 +700,10 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
             "an unrelated predicate disturbed the pending lookup");
     require(trace.capture_presence_row(presence_row), "the presence predicate did not confirm the support row");
     const auto present = finish_presence();
-    require(present && present->present && present->support.support.hit.token == token
-                && present->support.support.hit.body == expected.body && present->support.support.hit.handle == expected.handle
-                && present->support.actor == player.actor.address && present->support.support.key == key_read.key
+    require(present && present->present && present->support && present->support->support.hit.token == token
+                && present->receiver == presence_entry.receiver && present->key == key_read.key
+                && present->row && present->row->body == expected.body && present->row->handle == expected.handle
+                && present->support->actor == player.actor.address && present->support->support.key == key_read.key
                 && presence_stack.reads == 5 && !finish_presence(), "positive presence was not tied to the completed support");
     start_presence();
     require(enter_presence(presence_entry) && !finish_presence() && presence_stack.reads == 4,
@@ -774,6 +775,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     struct DiagnosticMemory {
         std::array<CopiedNativeBytes, 20> ranges;
         unsigned hit_reads = 0;
+        unsigned record_reads = 0;
         bool release_hit = false;
     };
     std::array<std::array<std::uint8_t, 8>, 17> diagnostic_words{};
@@ -806,6 +808,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     const auto diagnostic_read = [](void* context, std::uint64_t at,
                                     std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& memory = *static_cast<DiagnosticMemory*>(context);
+        if (at >= support_address && at < support_address + 0x1d4) {
+            ++memory.record_reads;
+        }
         if (at == result_entries + selected_offset + 0x40) {
             ++memory.hit_reads;
             if (memory.release_hit) {
@@ -888,6 +893,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                 && joined.selected_worker_hits == 1 && joined.selected_hits_published == 1
                 && diagnostic_memory.hit_reads == 1
                 && joined.publications == 1 && joined.completed_support == 1 && joined.matching_presence == 1
+                && joined.primary_key_dispatches == 1 && joined.native_present_rows == 1
                 && joined.active_rows == 1 && joined.selected_actors == 1 && joined.same_call_selection == 1
                 && joined.same_call_active_row == 1 && joined.same_call_overlap == 1 && !joined.lost,
             "the diagnostic did not correlate the complete guarded native observation sequence");
@@ -946,6 +952,72 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit(scheduled_return);
     require(diagnostic.counts().selected_hits_published == matched_hits,
             "a result that disagreed with the stored key confirmed the publication");
+
+    put(diagnostic_hit_keys, 0, surface.body_key);
+    put(diagnostic_words[6], 0, image + 0x350988b);
+    const auto before_raw = diagnostic.counts();
+    const auto emit_raw = [&](const WaterUpdateEvent& event) { diagnostic.observe(event, {}); };
+    const auto raw_update = [&] {
+        emit_worker();
+        emit_raw(diagnostic_hit);
+        diagnostic_memory.release_hit = true;
+        emit_raw(diagnostic_publisher);
+        emit_raw(diagnostic_key);
+        emit_raw(diagnostic_tail);
+    };
+    raw_update();
+    const auto record_reads = diagnostic_memory.record_reads;
+    emit_raw(after);
+    emit_raw(primary_load);
+    emit_raw(dispatch_read);
+    emit_raw(presence_entry);
+    emit_raw(presence_row);
+    emit_raw(presence_result);
+    emit_raw(scheduled_return);
+    const auto raw_result = diagnostic.counts();
+    require(raw_result.primary_key_dispatches == before_raw.primary_key_dispatches + 1
+                && raw_result.native_present_rows == before_raw.native_present_rows + 1
+                && raw_result.completed_support == before_raw.completed_support
+                && raw_result.matching_presence == before_raw.matching_presence
+                && diagnostic_memory.record_reads == record_reads,
+            "the native primary and alternate presence observations required copies or reread the record");
+
+    const auto reject_raw = [&](auto extra, NativeWaterPhysicsBoundary boundary,
+                                NativeWaterPrimaryKeyLoad load, const char* message) {
+        raw_update();
+        extra();
+        emit_raw(boundary);
+        emit_raw(load);
+        emit_raw(dispatch_read);
+        emit_raw(presence_entry);
+        emit_raw(presence_row);
+        emit_raw(presence_result);
+        emit_raw(scheduled_return);
+        require(diagnostic.counts().primary_key_dispatches == raw_result.primary_key_dispatches
+                    && diagnostic.counts().native_present_rows == raw_result.native_present_rows, message);
+    };
+    reject_raw([] {}, after, alternate_load, "the alternate key confirmed the observed primary contact");
+    reject_raw([] {}, after, crossed_load, "a replaced record confirmed the observed primary contact");
+    auto wrong_physics_return = after;
+    ++wrong_physics_return.physics;
+    reject_raw([] {}, wrong_physics_return, primary_load, "a crossed physics return kept the observed contact");
+    auto later_publisher = diagnostic_publisher;
+    later_publisher.caller_return_rva = 0x3977d55;
+    reject_raw([&] { emit_raw(later_publisher); }, after, primary_load,
+               "a later native publisher reused an earlier observed contact");
+
+    raw_update();
+    emit_raw(after);
+    emit_raw(primary_load);
+    emit_raw(dispatch_read);
+    emit_raw(presence_entry);
+    auto inconsistent_row = presence_row;
+    inconsistent_row.receiver += 0x100;
+    emit_raw(inconsistent_row);
+    emit_raw(presence_result);
+    emit_raw(scheduled_return);
+    require(diagnostic.counts().native_present_rows == raw_result.native_present_rows,
+            "the wrong receiver confirmed the observed presence row");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

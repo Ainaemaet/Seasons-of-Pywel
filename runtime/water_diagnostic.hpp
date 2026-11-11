@@ -49,6 +49,9 @@ struct WaterDiagnosticCounts {
     std::uint64_t publications = 0;
     std::uint64_t missing_completion = 0;
     std::uint64_t completed_support = 0;
+    std::uint64_t primary_key_dispatches = 0;
+    std::uint64_t native_present_rows = 0;
+    std::uint64_t native_absent_results = 0;
     std::uint64_t matching_presence = 0;
     std::uint64_t selected_actors = 0;
     std::uint64_t selected_in_scheduler = 0;

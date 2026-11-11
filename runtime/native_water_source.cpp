@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <utility>
@@ -86,6 +87,7 @@ constexpr std::uint64_t support_consumer_frame_bytes = support_consumer_local_by
 constexpr std::uint64_t presence_proxy_frame = 0x40 + 0x50 + 0x160;
 constexpr std::uint64_t presence_concrete_frame = presence_proxy_frame + 0x30;
 constexpr std::uint32_t presence_default_return = 0x3509875;
+constexpr std::uint32_t presence_alternate_return = 0x350988b;
 constexpr std::uint32_t presence_guarded_return = 0x3509a55;
 constexpr std::uint32_t presence_proxy_caller_return = 0x3d0c95d;
 constexpr std::uint32_t presence_wrapper_caller_return = 0x5c2a2a;
@@ -662,16 +664,15 @@ bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
 
 namespace {
 
-bool matches_stack_return(std::uint64_t image, std::uint64_t at, std::uint32_t first, std::uint32_t second,
+bool matches_stack_return(std::uint64_t image, std::uint64_t at, std::initializer_list<std::uint32_t> expected,
                           NativeRangeReader read, void* context) noexcept
 {
     std::array<std::uint8_t, sizeof(std::uint64_t)> saved{};
-    if (!read || image > max_address - std::max(first, second) || at > max_address - (saved.size() - 1)
-        || read(context, at, saved) != saved.size()) {
+    if (!image || !read || at > max_address - (saved.size() - 1) || read(context, at, saved) != saved.size()) {
         return false;
     }
     const auto address = value_at<std::uint64_t>(saved, 0);
-    return address == image + first || (second != 0 && address == image + second);
+    return address > image && std::ranges::find(expected, address - image) != expected.end();
 }
 
 bool matches_active_predicate_entry(const NativeWaterActivePredicateEntry& entry,
@@ -714,7 +715,7 @@ bool NativeWaterActiveBodyTrace::begin_shape(NativeWaterActivePredicateEntry ent
     if (entry.rva != active_shape_predicate_entry || !matches_active_predicate_entry(entry, token)
         || entry.stack > max_address - 0x30
         || !matches_stack_return(token.token.attachment.image_base, entry.stack + 0x28,
-                                 shape_active_return, 0, read, context)) {
+                                 {shape_active_return}, read, context)) {
         return false;
     }
     if (pending_) {
@@ -1277,7 +1278,7 @@ bool NativeWaterSupportTrace::capture_movement_actor(NativeWaterMovementGuardRet
         || !event.movement || event.movement > max_address - 0x6f || event.actor_slot != event.movement + 0x68
         || event.stack > max_address - guard_offset - (word - 1) || event.guard != event.stack + guard_offset
         || !matches_stack_return(image, event.stack + support_physics_frame_bytes - word,
-                                 support_movement_return, 0, read, context)) {
+                                 {support_movement_return}, read, context)) {
         report_loss();
         return false;
     }
@@ -1357,9 +1358,9 @@ bool NativeWaterSupportTrace::contact_call(NativeWaterContactCall call, std::uin
     if (!entry_ || lost_ || call.rva != support_contact_call || call.physics != entry_->physics
         || !call.stack || entry_->stack <= contact_call_distance || call.stack != entry_->stack - contact_call_distance
         || call.stack > max_address - contact_packet_offset || call.packet != call.stack + contact_packet_offset
-        || !matches_stack_return(image, call.stack + support_step_frame, support_step_return, 0, read, context)
-        || !matches_stack_return(image, entry_->stack - physics_update_frame - 16, support_substep_return, 0, read, context)
-        || !matches_stack_return(image, entry_->stack - 8, support_physics_update_return, 0, read, context)) {
+        || !matches_stack_return(image, call.stack + support_step_frame, {support_step_return}, read, context)
+        || !matches_stack_return(image, entry_->stack - physics_update_frame - 16, {support_substep_return}, read, context)
+        || !matches_stack_return(image, entry_->stack - 8, {support_physics_update_return}, read, context)) {
         return false;
     }
     contact_ = PendingContact{call, std::nullopt};
@@ -1377,10 +1378,10 @@ bool NativeWaterSupportTrace::capture_selected_hit(NativeWaterSelectedHit event,
     // Every visit to this site in the same worker replaces the prior winner.
     contact_->hit.reset();
     if (!read || event.packet != contact_->call.packet
-        || !matches_stack_return(image, event.stack + hit_worker_frame, 0x1311831, 0, read, context)
+        || !matches_stack_return(image, event.stack + hit_worker_frame, {0x1311831}, read, context)
         || !matches_stack_return(image, event.stack + hit_worker_frame + controller_script_frame + 8,
-                                 0x398809d, 0, read, context)
-        || !matches_stack_return(image, contact_->call.stack - 8, 0x397f0e0, 0, read, context)) {
+                                 {0x398809d}, read, context)
+        || !matches_stack_return(image, contact_->call.stack - 8, {0x397f0e0}, read, context)) {
         return false;
     }
     constexpr std::uint64_t result_stride = 0x58;
@@ -1414,6 +1415,7 @@ std::optional<WaterSupportPublicationStamp> NativeWaterSupportTrace::publisher(
     pending_presence_.reset();
     const auto contact = std::exchange(contact_, std::nullopt);
     published_contact_.reset();
+    stored_contact_.reset();
     if (!entry_ || lost_) {
         return std::nullopt;
     }
@@ -1493,9 +1495,12 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
         return std::nullopt;
     }
     const auto value = value_at<std::uint32_t>(subkey, 0);
+    const bool selected_hit_matched = hit && hit->key == key->value && hit->subkey == value;
+    if (selected_hit_matched) {
+        stored_contact_ = StoredContact{tail.record, key->value};
+    }
     return NativeWaterSupportStores{
-        *key, {tail.boundary, tail.packet, tail.record, value},
-        hit && hit->key == key->value && hit->subkey == value
+        *key, {tail.boundary, tail.packet, tail.record, value}, selected_hit_matched
     };
 }
 
@@ -1536,10 +1541,18 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
     return true;
 }
 
-std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
-    NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-    const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
-    const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept
+void NativeWaterSupportTrace::expect_primary_key(
+    const NativeWaterMovementCall& movement, std::uint64_t physics, std::uint64_t record,
+    std::uint64_t key, std::optional<ObservedPlayerWaterSupport> support) noexcept
+{
+    expected_key_read_ = PendingPrimaryKey{{
+        support_primary_key_read, support_consumer_return, movement.stack - support_consumer_frame_bytes,
+        movement.movement_owner, physics, record, key
+    }, support};
+}
+
+std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace::finish_physics_update(
+    NativeWaterPhysicsBoundary boundary) noexcept
 {
     if (!entry_) {
         return std::nullopt;
@@ -1555,21 +1568,40 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     pending_key_.reset();
     contact_.reset();
     published_contact_.reset();
-    movement_actor_.reset();
-    const auto movement = std::exchange(movement_, std::nullopt);
-    auto sample = std::exchange(sample_, std::nullopt);
+    const auto stored = std::exchange(stored_contact_, std::nullopt);
+    const auto movement_actor = std::exchange(movement_actor_, std::nullopt);
+    ReturnedSupport returned{std::exchange(movement_, std::nullopt), std::exchange(sample_, std::nullopt)};
+    if (lost_) {
+        return std::nullopt;
+    }
+    if (returned.movement && movement_actor && stored && movement_actor->physics == boundary.physics) {
+        expect_primary_key(*returned.movement, boundary.physics, stored->record, stored->key, std::nullopt);
+    }
+    return returned;
+}
+
+void NativeWaterSupportTrace::complete_without_copies(NativeWaterPhysicsBoundary boundary) noexcept
+{
+    finish_physics_update(boundary);
+}
+
+std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
+    NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
+    const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
+    const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto returned = finish_physics_update(boundary);
     const NativeWaterSupportCompletionCopy completion{
         stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support, player
     };
-    if (lost_ || !sample || !matches_completed_native_player_water_support(*sample, completion, current, active, world)) {
+    if (!returned || !returned->sample
+        || !matches_completed_native_player_water_support(*returned->sample, completion, current, active, world)) {
         return std::nullopt;
     }
-    if (movement && movement->movement_owner == sample->movement_owner) {
-        const auto& published = sample->support;
-        expected_key_read_ = PendingPrimaryKey{{
-            support_primary_key_read, support_consumer_return, movement->stack - support_consumer_frame_bytes,
-            movement->movement_owner, published.physics, published.record, published.key
-        }, *sample};
+    const auto& sample = *returned->sample;
+    if (returned->movement && returned->movement->movement_owner == sample.movement_owner) {
+        const auto& published = sample.support;
+        expect_primary_key(*returned->movement, published.physics, published.record, published.key, sample);
     }
     return sample;
 }
@@ -1605,51 +1637,70 @@ bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read
         return false;
     }
     if (dispatch && read.stack > presence_concrete_frame) {
-        pending_presence_ = PendingSupportPresence{pending->support, read.stack};
+        pending_presence_ = PendingSupportPresence{pending->support, read.stack, read.key, 0, 0, std::nullopt};
     }
     return true;
 }
 
 bool NativeWaterSupportTrace::capture_presence_entry(
-    NativeWaterSupportPresenceEntry entry, NativeRangeReader read, void* context) noexcept
+    NativeWaterSupportPresenceEntry entry, std::uint64_t image, NativeRangeReader read, void* context) noexcept
 {
     if (!pending_presence_ || entry.stack != pending_presence_->consumer_stack - presence_concrete_frame) {
         return false;
     }
     auto& pending = *pending_presence_;
-    const auto& support = pending.support.support;
-    const auto& token = support.hit.token;
-    const auto image = token.token.attachment.image_base;
-    if (pending.entered || entry.rva != support_presence_entry || token.world > max_address - 0x20
-        || entry.receiver != token.world + 0x20 || entry.key != support.key
-        || !matches_stack_return(image, entry.stack + 0x28, presence_default_return, presence_guarded_return, read, context)
-        || !matches_stack_return(image, entry.stack + 0x188, presence_proxy_caller_return, 0, read, context)
-        || !matches_stack_return(image, entry.stack + 0x1d8, presence_wrapper_caller_return, 0, read, context)
-        || !matches_stack_return(image, entry.stack + 0x218, presence_consumer_return, 0, read, context)) {
+    if (pending.support) {
+        const auto& token = pending.support->support.hit.token;
+        if (token.token.attachment.image_base != image || token.world > max_address - 0x20
+            || entry.receiver != token.world + 0x20) {
+            pending_presence_.reset();
+            return false;
+        }
+    }
+    if (pending.receiver || entry.rva != support_presence_entry || !image || entry.receiver <= 0x20
+        || entry.key != pending.key) {
         pending_presence_.reset();
         return false;
     }
-    pending.entered = true;
+
+    if (!matches_stack_return(image, entry.stack + 0x28,
+                              {presence_default_return, presence_alternate_return, presence_guarded_return}, read, context)
+        || !matches_stack_return(image, entry.stack + 0x188, {presence_proxy_caller_return}, read, context)
+        || !matches_stack_return(image, entry.stack + 0x1d8, {presence_wrapper_caller_return}, read, context)
+        || !matches_stack_return(image, entry.stack + 0x218, {presence_consumer_return}, read, context)) {
+        pending_presence_.reset();
+        return false;
+    }
+    pending.image = image;
+    pending.receiver = entry.receiver;
     return true;
 }
 
 bool NativeWaterSupportTrace::capture_presence_row(NativeWaterSupportPresenceRow row) noexcept
 {
-    if (!pending_presence_ || !pending_presence_->entered
+    if (!pending_presence_ || !pending_presence_->receiver
         || row.stack != pending_presence_->consumer_stack - presence_concrete_frame) {
         return false;
     }
     auto& pending = *pending_presence_;
-    const auto& hit = pending.support.support.hit;
-    const auto index = hit.handle & world_body_index_mask;
+    const auto index = row.handle & world_body_index_mask;
     const auto offset = (index % world_bodies_per_page) * world_body_stride;
-    if (pending.matched_row || row.rva != support_presence_row || row.receiver != hit.token.world + 0x20
-        || row.handle != hit.handle || row.row_offset != offset
-        || row.page == 0 || row.page > max_address - offset || row.page + offset != hit.body) {
+    if (pending.row || row.rva != support_presence_row || row.receiver != pending.receiver
+        || index == world_body_index_mask || row.row_offset != offset
+        || ((pending.key & direct_token_bit) && static_cast<std::uint32_t>(pending.key) != row.handle)
+        || row.page == 0 || row.page > max_address - offset - 0x54) {
         pending_presence_.reset();
         return false;
     }
-    pending.matched_row = true;
+    const auto body = row.page + offset;
+    if (pending.support) {
+        const auto& hit = pending.support->support.hit;
+        if (row.handle != hit.handle || body != hit.body) {
+            pending_presence_.reset();
+            return false;
+        }
+    }
+    pending.row = ObservedNativeWaterPresenceRow{body, row.handle};
     return true;
 }
 
@@ -1661,13 +1712,16 @@ std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::captu
         return std::nullopt;
     }
     const auto pending = *std::exchange(pending_presence_, std::nullopt);
-    if (!pending.entered || result.rva != support_presence_return || result.al > 1
-        || (result.al == 1 && !pending.matched_row) || !current || *current != pending.support.support.hit.token
-        || !matches_stack_return(current->token.attachment.image_base, result.stack + 0x158,
-                                 presence_proxy_caller_return, 0, read, context)) {
+    const bool present = result.al == 1;
+    if (!pending.receiver || result.rva != support_presence_return || result.al > 1
+        || (present && !pending.row)
+        || (pending.support && (!current || *current != pending.support->support.hit.token))
+        || !matches_stack_return(pending.image, result.stack + 0x158, {presence_proxy_caller_return}, read, context)) {
         return std::nullopt;
     }
-    return ObservedNativeWaterSupportPresence{pending.support, result.al == 1};
+    return ObservedNativeWaterSupportPresence{
+        pending.support, pending.receiver, pending.key, present ? pending.row : std::nullopt, present
+    };
 }
 
 void NativeWaterSupportTrace::report_loss() noexcept
@@ -1682,6 +1736,7 @@ void NativeWaterSupportTrace::report_loss() noexcept
     pending_key_.reset();
     contact_.reset();
     published_contact_.reset();
+    stored_contact_.reset();
 }
 
 void NativeWaterSupportTrace::end_scheduler_call() noexcept
