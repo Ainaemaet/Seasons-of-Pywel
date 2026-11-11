@@ -80,7 +80,6 @@ constexpr std::uint32_t support_publication_return = 0x397f112;
 constexpr std::uint32_t support_key_store = 0x397f9c1;
 constexpr std::uint32_t support_subkey_store = 0x397f9d1;
 constexpr std::uint32_t support_after_subkey_store = 0x397f9d7;
-constexpr std::uint32_t support_scheduled_return = 0x99947b;
 constexpr std::uint32_t support_consumer_return = 0xb08795;
 constexpr std::uint32_t support_primary_key_read = 0xb02762;
 constexpr std::uint64_t support_consumer_frame_bytes = support_consumer_local_bytes + sizeof(std::uint64_t);
@@ -1600,6 +1599,12 @@ void NativeWaterSupportTrace::report_loss() noexcept
     sample_.reset();
     support_publisher_.reset();
     pending_key_.reset();
+}
+
+void NativeWaterSupportTrace::end_scheduler_call() noexcept
+{
+    report_loss();
+    entry_.reset();
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

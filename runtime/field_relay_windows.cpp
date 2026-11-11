@@ -141,6 +141,12 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
         return {};
     }
     switch (snapshot.rip - image) {
+    case support_scheduled_call:
+    case support_scheduled_return: {
+        const auto rva = static_cast<std::uint32_t>(snapshot.rip - image);
+        return NativeWaterSchedulerBoundary{rva, snapshot.rsp, snapshot.gpr[12], snapshot.gpr[1],
+                                            rva == support_scheduled_call ? snapshot.gpr[2] : 0};
+    }
     case support_movement_call:
         return NativeWaterMovementCall{support_movement_call, snapshot.rsp, snapshot.gpr[6]};
     case support_movement_guard_return:

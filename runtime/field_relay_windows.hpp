@@ -2,10 +2,9 @@
 
 #include "field_gateway_windows.hpp"
 #include "field_relay.hpp"
-#include "native_water_source.hpp"
+#include "water_diagnostic.hpp"
 #include "season_world.hpp"
 
-#include <variant>
 
 namespace pywel {
 
@@ -106,14 +105,6 @@ std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_wi
     NativeRangeReader read, void* context) noexcept;
 
 // The consumer handles each event synchronously on the observing thread.
-using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall, NativeWaterMovementGuardReturn,
-                                     NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
-                                     NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
-                                     NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
-                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
-                                     NativeWaterSupportPresenceReturn,
-                                     NativeWaterActivePredicateEntry, NativeWaterActivePredicateResult,
-                                     NativeWaterActiveShapeReturn>;
 using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
 
 // Keep the binding and reader/sink context alive until relay paths drain.

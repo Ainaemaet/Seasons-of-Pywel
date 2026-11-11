@@ -11,7 +11,7 @@ namespace pywel {
 
 inline constexpr std::size_t field_relay_count = 12;
 inline constexpr std::size_t selected_actor_relay_count = 2;
-inline constexpr std::size_t water_update_relay_count = 10;
+inline constexpr std::size_t water_update_relay_count = 12;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
 

@@ -1,0 +1,249 @@
+#include "water_diagnostic.hpp"
+
+#include <limits>
+#include <utility>
+
+namespace pywel {
+
+void WaterDiagnostic::observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept
+{
+    std::visit([&](const auto& capture) { on(capture, copies); }, event);
+}
+
+void WaterDiagnostic::selected(ObservedNativeSelectedActor actor) noexcept
+{
+    ++counts_.selected_actors;
+    if (!call_) {
+        return;
+    }
+    ++counts_.selected_in_scheduler;
+    const auto prior = call_->selected;
+    if (actor.actor != call_->actor || !actor.selected_user
+        || (prior && actor.selected_user != prior->selected_user)) {
+        call_->selection_changed = true;
+        call_->selected.reset();
+        return;
+    }
+    if (!call_->selection_changed) {
+        call_->selected = actor;
+    }
+}
+
+void WaterDiagnostic::reset_call() noexcept
+{
+    call_.reset();
+    publication_.reset();
+    support_.end_scheduler_call();
+    active_.report_loss();
+}
+
+void WaterDiagnostic::report_loss() noexcept
+{
+    if (call_) {
+        ++counts_.lost;
+    }
+    reset_call();
+}
+
+void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnosticCopies& copies) noexcept
+{
+    if (event.rva == support_scheduled_call) {
+        if (call_) {
+            report_loss();
+            return;
+        }
+        reset_call();
+        std::array<std::uint8_t, sizeof(std::uint64_t)> actor_slot{};
+        if (!read_ || !event.stack || !event.scheduler || !event.movement_owner || !event.actor_slot
+            || event.actor_slot > std::numeric_limits<std::uint64_t>::max() - (actor_slot.size() - 1)
+            || read_(context_, event.actor_slot, actor_slot) != actor_slot.size()) {
+            return;
+        }
+        const auto actor = native_bytes::value_at<std::uint64_t>(actor_slot, 0);
+        if (actor) {
+            call_ = SchedulerCall{event, actor, {}, {}, {}};
+            ++counts_.scheduled;
+        }
+        return;
+    }
+    if (!call_) {
+        return;
+    }
+    const auto& started = call_->begin;
+    if (event.rva != support_scheduled_return || event.stack != started.stack
+        || event.scheduler != started.scheduler || event.actor_slot != started.actor_slot) {
+        report_loss();
+        return;
+    }
+
+    if (call_->presence && call_->presence->present && copies.current) {
+        const auto& sample = call_->presence->support;
+        const auto& hit = sample.support.hit;
+        if (sample.movement_actor_verified && hit.token == *copies.current) {
+            const auto& selected = call_->selected;
+            const auto& active = call_->active;
+            const bool same_selection = selected && selected->actor == sample.actor
+                && selected->selected_user == sample.selected_user;
+            const bool same_active_row = active && active->token == hit.token
+                && active->body == hit.body && active->handle == hit.handle;
+            counts_.same_call_selection += same_selection;
+            counts_.same_call_active_row += same_active_row;
+            counts_.same_call_overlap += same_selection && same_active_row;
+        }
+    }
+    reset_call();
+}
+
+void WaterDiagnostic::on(std::monostate, const WaterDiagnosticCopies&) noexcept
+{
+    report_loss();
+}
+
+void WaterDiagnostic::on(NativeWaterMovementCall event, const WaterDiagnosticCopies&) noexcept
+{
+    if (!call_) {
+        return;
+    }
+    call_->presence.reset();
+    constexpr std::uint64_t movement_stack_frame = 0x40;
+    if (event.movement_owner != call_->begin.movement_owner || call_->begin.stack <= movement_stack_frame
+        || event.stack != call_->begin.stack - movement_stack_frame || !support_.movement_call(event)) {
+        report_loss();
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterMovementGuardReturn event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_ && support_.capture_movement_actor(event, image_, read_, context_)) {
+        ++counts_.guarded_actors;
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnosticCopies& copies) noexcept
+{
+    if (!call_) {
+        return;
+    }
+    if (event.rva == support_physics_update_call) {
+        support_.begin(event);
+        return;
+    }
+    if (event.rva != support_physics_return_capture && event.rva != support_physics_update_return) {
+        report_loss();
+        return;
+    }
+    if (!copies.completion || !copies.current) {
+        ++counts_.missing_completion;
+        support_.end_scheduler_call();
+        publication_.reset();
+        return;
+    }
+    const auto& copy = *copies.completion;
+    if (support_.complete(event, copy.physics, copy.record, copy.player, copies.current, copy.active, copy.world)) {
+        ++counts_.completed_support;
+    }
+    publication_.reset();
+}
+
+void WaterDiagnostic::on(NativeWaterPublisherEntry event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        publication_ = support_.publisher(event);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSupportStoreResult event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_ && publication_) {
+        support_.capture_key(event);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSupportStoreTail event, const WaterDiagnosticCopies& copies) noexcept
+{
+    if (!call_ || !publication_) {
+        return;
+    }
+    const auto stamp = *std::exchange(publication_, std::nullopt);
+    const auto pair = support_.capture_subkey(event, read_, context_);
+    if (!pair) {
+        return;
+    }
+    ++counts_.native_store_pairs;
+    if (!copies.publication || !copies.current) {
+        ++counts_.missing_publication;
+        return;
+    }
+    const auto& copy = *copies.publication;
+    const auto& started = call_->begin;
+    if (copy.player.scheduler_receiver == started.scheduler && copy.player.scheduled_actor.address == started.actor_slot
+        && copy.player.movement_owner_receiver == started.movement_owner && copy.player.player.actor.address == call_->actor
+        && support_.observe(stamp, *copies.current, copy.active, copy.player, *pair, copy.world)) {
+        ++counts_.publications;
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterPrimaryKeyLoad event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        support_.capture_primary_key_load(event);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterPrimaryKeyRead event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        support_.confirm_primary_key(event);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSupportPresenceEntry event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        support_.capture_presence_entry(event, read_, context_);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSupportPresenceRow event, const WaterDiagnosticCopies&) noexcept
+{
+    if (call_) {
+        support_.capture_presence_row(event);
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterSupportPresenceReturn event, const WaterDiagnosticCopies& copies) noexcept
+{
+    if (call_) {
+        const auto present = support_.capture_presence_return(event, copies.current, read_, context_);
+        if (present) {
+            call_->presence = present;
+            counts_.matching_presence += present->present;
+        }
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterActivePredicateEntry event, const WaterDiagnosticCopies& copies) noexcept
+{
+    if (copies.current) {
+        active_.begin_shape(event, *copies.current, read_, context_);
+    } else {
+        active_.report_loss();
+    }
+}
+
+void WaterDiagnostic::on(NativeWaterActivePredicateResult event, const WaterDiagnosticCopies&) noexcept
+{
+    active_.capture_shape_row(event);
+}
+
+void WaterDiagnostic::on(NativeWaterActiveShapeReturn event, const WaterDiagnosticCopies& copies) noexcept
+{
+    const auto row = active_.finish_shape(event, copies.current);
+    counts_.active_rows += row.has_value();
+    if (call_) {
+        counts_.active_positive_in_scheduler += event.rva == active_shape_return_positive && event.al == 1;
+        call_->active = row;
+    }
+}
+
+}  // namespace pywel

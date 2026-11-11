@@ -619,6 +619,8 @@ bool matches_completed_native_player_water_support(
     const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
     const NativePhysicsWorldCopy& world) noexcept;
 
+inline constexpr std::uint32_t support_scheduled_call = 0x999476;
+inline constexpr std::uint32_t support_scheduled_return = 0x99947b;
 inline constexpr std::uint32_t support_movement_call = 0xb08784;
 inline constexpr std::uint32_t support_movement_return = 0xb08789;
 inline constexpr std::uint32_t support_movement_guard_return = 0x9664cd;
@@ -667,6 +669,14 @@ struct NativeWaterSupportStoreTail {
 struct NativeWaterSupportStores {
     NativeWaterSupportStoreResult key;
     NativeWaterSupportStoreResult subkey;
+};
+
+struct NativeWaterSchedulerBoundary {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t scheduler;
+    std::uint64_t actor_slot;
+    std::uint64_t movement_owner;
 };
 
 struct NativeWaterMovementCall {
@@ -782,6 +792,8 @@ public:
         NativeWaterSupportPresenceReturn result, const std::optional<BoundNativeWaterToken>& current,
         NativeRangeReader read, void* context) noexcept;
     void report_loss() noexcept;
+    // The caller observed the end of the enclosing native scheduler call.
+    void end_scheduler_call() noexcept;
 
 private:
     struct MovementActor {

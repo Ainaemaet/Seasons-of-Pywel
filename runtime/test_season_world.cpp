@@ -1,3 +1,4 @@
+#include "water_diagnostic.hpp"
 #include "calendar_profile.hpp"
 #include "climate_grid.hpp"
 #include "native_water_source.hpp"
@@ -750,6 +751,116 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(enter_presence(presence_entry), "the game presence entry was refused");
     trace.report_loss();
     require(!finish_presence() && presence_stack.reads == 4, "a lost route inherited presence");
+
+    struct DiagnosticMemory {
+        std::array<CopiedNativeBytes, 12> ranges;
+    };
+    std::array<std::array<std::uint8_t, 8>, 11> diagnostic_words{};
+    const auto active_stack = call.stack - 0x480;
+    const std::array<std::uint64_t, 11> diagnostic_addresses{
+        actor_slot, guarded.slots[0], guarded.slots[1], guarded.slots[2], guarded.slots[3],
+        read_subkey.at, presence_stack.slots[0], presence_stack.slots[1], presence_stack.slots[2],
+        presence_stack.slots[3], active_stack + 0x28
+    };
+    const std::array<std::uint64_t, 11> diagnostic_values{
+        player.actor.address, guarded.values[0], guarded.values[1], guarded.values[2], guarded.values[3],
+        subkey, presence_stack.returns[0], presence_stack.returns[1], presence_stack.returns[2],
+        presence_stack.returns[3], image + 0x3cbcd71
+    };
+    DiagnosticMemory diagnostic_memory{};
+    for (std::size_t i = 0; i < diagnostic_words.size(); ++i) {
+        put(diagnostic_words[i], 0, diagnostic_values[i]);
+        diagnostic_memory.ranges[i] = {diagnostic_addresses[i], diagnostic_words[i]};
+    }
+    diagnostic_memory.ranges.back() = guarded.actor;
+    const auto diagnostic_read = [](void* context, std::uint64_t at,
+                                    std::span<std::uint8_t> out) noexcept -> std::size_t {
+        const auto& memory = *static_cast<DiagnosticMemory*>(context);
+        for (const auto& range : memory.ranges) {
+            if (range.address == at && range.bytes.size() >= out.size()) {
+                std::ranges::copy(range.bytes.first(out.size()), out.begin());
+                return out.size();
+            }
+        }
+        return 0;
+    };
+    WaterDiagnostic diagnostic(image, diagnostic_read, &diagnostic_memory);
+    const WaterDiagnosticPublication diagnostic_publication{player_copy, active, world};
+    const WaterDiagnosticCompletion diagnostic_completion{
+        {physics_address, completed_physics}, {support_address, completed_support}, completion.player, active, world
+    };
+    const WaterDiagnosticCopies diagnostic_copies{token, &diagnostic_publication, &diagnostic_completion};
+    const NativeWaterSchedulerBoundary scheduled{
+        support_scheduled_call, movement_call.stack + 0x40, scheduler_address, actor_slot, owner_address
+    };
+    const NativeWaterSchedulerBoundary scheduled_return{
+        support_scheduled_return, scheduled.stack, scheduler_address, actor_slot, 0
+    };
+    const NativeWaterActivePredicateEntry diagnostic_active_entry{
+        active_shape_predicate_entry, active_stack, active.receiver, token.token.token
+    };
+    const NativeWaterActivePredicateResult diagnostic_active_row{
+        active_shape_predicate_row, active_stack, active.receiver, presence_row.page, presence_row.row_offset,
+        (expected.handle & 0xffffff) / 42, expected.handle
+    };
+    const NativeWaterActiveShapeReturn diagnostic_active_return{
+        active_shape_return_positive, active_stack + 0x30, active.receiver, 1
+    };
+    const ObservedNativeSelectedActor diagnostic_actor{player.actor.address, player.selected_user.address};
+    const auto emit = [&](const WaterUpdateEvent& event) { diagnostic.observe(event, diagnostic_copies); };
+    const auto emit_active = [&] {
+        emit(diagnostic_active_entry);
+        emit(diagnostic_active_row);
+        emit(diagnostic_active_return);
+    };
+    const auto emit_support = [&] {
+        emit(scheduled);
+        emit(movement_call);
+        emit(movement_guard);
+        emit(call);
+        emit(primary);
+        emit(stores.key);
+        emit(tail);
+        emit(after);
+        emit(primary_load);
+        emit(dispatch_read);
+        emit(presence_entry);
+        emit(presence_row);
+        emit(presence_result);
+    };
+    emit_support();
+    diagnostic.selected(diagnostic_actor);
+    emit_active();
+    emit(scheduled_return);
+    const auto joined = diagnostic.counts();
+    require(joined.scheduled == 1 && joined.guarded_actors == 1 && joined.native_store_pairs == 1
+                && joined.publications == 1 && joined.completed_support == 1 && joined.matching_presence == 1
+                && joined.active_rows == 1 && joined.selected_actors == 1 && joined.same_call_selection == 1
+                && joined.same_call_active_row == 1 && joined.same_call_overlap == 1 && !joined.lost,
+            "the diagnostic did not correlate the complete guarded native observation sequence");
+    diagnostic.selected(diagnostic_actor);
+    emit_active();
+    emit_support();
+    emit(scheduled_return);
+    require(diagnostic.counts().same_call_overlap == 1 && diagnostic.counts().matching_presence == 2,
+            "selection or active observations outside the call leaked into a later overlap");
+    emit_support();
+    diagnostic.selected(diagnostic_actor);
+    emit_active();
+    diagnostic.observe(scheduled_return, {});
+    require(diagnostic.counts().same_call_overlap == 1, "retirement before scheduler return preserved overlap");
+    emit(scheduled);
+    emit(movement_call);
+    emit(movement_guard);
+    emit(call);
+    emit(primary);
+    emit(stores.key);
+    diagnostic.observe(tail, {});
+    diagnostic.observe(after, {});
+    emit(scheduled_return);
+    require(diagnostic.counts().missing_publication == 1 && diagnostic.counts().missing_completion == 1
+                && diagnostic.counts().same_call_overlap == 1,
+            "missing copied state was indistinguishable from native rejection");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

@@ -1,5 +1,6 @@
 #include "field_context_windows.hpp"
 #include "field_relay_windows.hpp"
+#include "water_diagnostic_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -492,6 +493,8 @@ void verify_water_update_gateway()
         {support_primary_key_fallback, base - 0x2000, 1024},
         {support_primary_key_dispatch, base - 0x1000, 1024},
         {support_movement_guard_return, base - 0xa000, 1024},
+        {support_scheduled_call, base - 0xc000, 1024},
+        {support_scheduled_return, base - 0xb000, 1024},
     }};
     struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
     static constexpr std::array code{
@@ -517,6 +520,11 @@ void verify_water_update_gateway()
                              0x48, 0x81, 0xec, 0x80, 1, 0, 0}},
         Code{0x9664c1, 12, {0x48, 0x8d, 0x8d, 0xb0, 0, 0, 0, 0xe8, 0x13, 0xdf, 0xa7, 0xff}},
         Code{0x9664cd, 8, {0x90, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x48, 0x68}},
+        Code{0x999460, 7, {0x48, 0x8b, 0x03, 0x48, 0x8b, 0x48, 0x68}},
+        Code{0x99946f, 7, {0x48, 0x8b, 0x89, 0xa0, 0x01, 0, 0}},
+        Code{0x999476, 5, {0xe8, 0x15, 0xf2, 0x16, 0}},
+        Code{0x99947b, 7, {0x48, 0x83, 0xc3, 0x08, 0x48, 0x3b, 0xdf}},
+        Code{0xb0869a, 5, {0x57, 0x48, 0x83, 0xec, 0x30}},
     };
     struct Capture {
         WaterUpdateEvent last{};
@@ -573,6 +581,14 @@ void verify_water_update_gateway()
         snapshot.rsp = at;
         target.observe(&snapshot, target.context);
     };
+    snapshot.gpr[12] = 0x430000;
+    snapshot.gpr[1] = 0x430020;
+    snapshot.gpr[2] = owner;
+    observe(support_scheduled_call, stack + 0x1e0);
+    const auto* scheduled = std::get_if<NativeWaterSchedulerBoundary>(&capture.last);
+    require(scheduled && scheduled->scheduler == 0x430000 && scheduled->actor_slot == 0x430020
+                && scheduled->stack == stack + 0x1e0 && scheduled->movement_owner == owner,
+            "scheduler gateway lost the native actor slot or owner");
     snapshot.gpr[6] = owner;
     observe(support_movement_call, stack + 0x1a0);
     const auto* movement = std::get_if<NativeWaterMovementCall>(&capture.last);
@@ -660,9 +676,16 @@ void verify_water_update_gateway()
     capture.short_read = true;
     observe(support_publisher_capture, publisher_stack);
     require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
+    snapshot.gpr[12] = 0x430000;
+    snapshot.gpr[1] = 0x430020;
+    observe(support_scheduled_return, stack + 0x1e0);
+    scheduled = std::get_if<NativeWaterSchedulerBoundary>(&capture.last);
+    require(scheduled && scheduled->rva == support_scheduled_return && scheduled->scheduler == 0x430000
+                && scheduled->actor_slot == 0x430020 && scheduled->movement_owner == 0,
+            "scheduler return did not preserve the original call identity");
     std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
     foreign.join();
-    require(capture.deliveries == 13 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
+    require(capture.deliveries == 15 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
 }
 
 void verify_water_presence_gateway()
@@ -806,6 +829,98 @@ void verify_water_presence_gateway()
 
 }
 
+void verify_water_diagnostic_bindings()
+{
+    using namespace pywel;
+    constexpr std::uint64_t image = 0x140000000, stack = 0xa20000, actor = 0x420000;
+    constexpr std::uint64_t slot = 0x430000, user = 0x440000, owner = 0x450000;
+    struct Fixture {
+        std::array<std::uint8_t, 0x31> guards{};
+        std::array<std::uint8_t, 0xa8> actor_bytes{};
+        unsigned reads = 0;
+        unsigned copies = 0;
+    } fixture;
+    const auto put = [](auto& bytes, std::size_t at, std::uint64_t value) {
+        std::memcpy(bytes.data() + at, &value, sizeof(value));
+    };
+    put(fixture.guards, 0, image + 0x5900468);
+    put(fixture.guards, 8, actor);
+    fixture.guards[0x10] = 1;
+    put(fixture.guards, 0x20, image + 0x5900448);
+    put(fixture.guards, 0x28, actor);
+    fixture.guards[0x30] = 1;
+    put(fixture.actor_bytes, 0, image + 0x5914848);
+    fixture.actor_bytes[0x94] = 1;
+    put(fixture.actor_bytes, 0xa0, user);
+    const auto read = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& data = *static_cast<Fixture*>(context);
+        ++data.reads;
+        if (at == slot && out.size() == sizeof(std::uint64_t)) {
+            constexpr auto actor_pointer = actor;
+            std::memcpy(out.data(), &actor_pointer, out.size());
+        } else if (at == stack + 0xf8 && out.size() == data.guards.size()) {
+            std::ranges::copy(data.guards, out.begin());
+        } else if (at == actor && out.size() == data.actor_bytes.size()) {
+            std::ranges::copy(data.actor_bytes, out.begin());
+        } else {
+            return 0;
+        }
+        return out.size();
+    };
+    const auto copies = [](void* context, const WaterUpdateEvent&) noexcept {
+        ++static_cast<Fixture*>(context)->copies;
+        return WaterDiagnosticCopies{};
+    };
+    WindowsWaterDiagnosticBindings bindings(image, GetCurrentThreadId(), read, copies, &fixture);
+    std::array<WindowsFieldRelayPlacement, water_diagnostic_relay_count> invalid{};
+    invalid[0] = {selected_player_guard_call, image - 0x1000, 1024};
+    invalid[1] = {selected_player_guard_return, image - 0x800, 1024};
+    invalid[2] = {support_movement_call, image - 0xe00, 1024};
+    require(!bindings.plan(invalid, read, &fixture) && fixture.reads == 0,
+            "a cross-group overlap reached the native-code reader");
+
+    const auto updates = bindings.update_target();
+    const auto selection = bindings.selection_target();
+    GatewaySnapshot event{};
+    event.rip = image + support_scheduled_call;
+    event.rsp = stack;
+    event.gpr[12] = 0x460000;
+    event.gpr[1] = slot;
+    event.gpr[2] = owner;
+    updates.observe(&event, updates.context);
+
+    GatewaySnapshot selected{};
+    selected.rip = image + selected_player_guard_call;
+    selected.rsp = stack;
+    selected.gpr[0] = user;
+    selected.gpr[2] = actor;
+    selected.gpr[3] = stack + 0xf8;
+    selection.observe(&selected, selection.context);
+    selected.rip = image + selected_player_guard_return;
+    selected.gpr[0] = stack + 0xf8;
+    selection.observe(&selected, selection.context);
+
+    GatewaySnapshot active{};
+    active.rip = image + active_shape_return_positive;
+    active.rsp = stack - 0x100;
+    active.gpr[0] = 1;
+    updates.observe(&active, updates.context);
+    event.rip = image + support_scheduled_return;
+    updates.observe(&event, updates.context);
+    const auto own_counts = bindings.counts();
+    require(own_counts && own_counts->scheduled == 1 && own_counts->selected_actors == 1
+                && own_counts->selected_in_scheduler == 1 && own_counts->active_positive_in_scheduler == 1
+                && own_counts->same_call_overlap == 0 && fixture.reads == 3 && fixture.copies == 3,
+            "shared bindings failed to report raw observations separately from qualified overlap");
+    bool foreign_counts = true;
+    std::jthread foreign([&] {
+        updates.observe(&active, updates.context);
+        foreign_counts = bindings.counts().has_value();
+    });
+    foreign.join();
+    require(!foreign_counts && fixture.copies == 3, "a foreign thread read or updated the diagnostic");
+}
+
 void verify_bound_gateway()
 {
     constexpr std::uint64_t base = 0x140000000;
@@ -878,6 +993,7 @@ try {
     verify_selected_actor_gateway();
     verify_water_update_gateway();
     verify_water_presence_gateway();
+    verify_water_diagnostic_bindings();
     verify_exception_delivery();
     verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';

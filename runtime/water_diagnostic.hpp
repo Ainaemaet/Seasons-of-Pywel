@@ -1,0 +1,111 @@
+#pragma once
+
+#include "native_water_source.hpp"
+
+#include <variant>
+
+namespace pywel {
+
+using WaterUpdateEvent = std::variant<std::monostate, NativeWaterSchedulerBoundary,
+                                     NativeWaterMovementCall, NativeWaterMovementGuardReturn,
+                                     NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
+                                     NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
+                                     NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
+                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
+                                     NativeWaterSupportPresenceReturn,
+                                     NativeWaterActivePredicateEntry, NativeWaterActivePredicateResult,
+                                     NativeWaterActiveShapeReturn>;
+
+// The provider owns these copies for the duration of the callback. A missing
+// copy is counted separately from a native rejection.
+struct WaterDiagnosticPublication {
+    const NativePlayerWaterSupportCopy& player;
+    const NativeWaterMembershipCopy& active;
+    const NativePhysicsWorldCopy& world;
+};
+
+struct WaterDiagnosticCompletion {
+    CopiedNativeBytes physics;
+    CopiedNativeBytes record;
+    const NativeSelectedPlayerCopy& player;
+    const NativeWaterMembershipCopy& active;
+    const NativePhysicsWorldCopy& world;
+};
+
+struct WaterDiagnosticCopies {
+    std::optional<BoundNativeWaterToken> current;
+    const WaterDiagnosticPublication* publication = nullptr;
+    const WaterDiagnosticCompletion* completion = nullptr;
+};
+
+struct WaterDiagnosticCounts {
+    std::uint64_t scheduled = 0;
+    std::uint64_t guarded_actors = 0;
+    std::uint64_t native_store_pairs = 0;
+    std::uint64_t missing_publication = 0;
+    std::uint64_t publications = 0;
+    std::uint64_t missing_completion = 0;
+    std::uint64_t completed_support = 0;
+    std::uint64_t matching_presence = 0;
+    std::uint64_t selected_actors = 0;
+    std::uint64_t selected_in_scheduler = 0;
+    std::uint64_t active_positive_in_scheduler = 0;
+    std::uint64_t active_rows = 0;
+    std::uint64_t same_call_selection = 0;
+    std::uint64_t same_call_active_row = 0;
+    std::uint64_t same_call_overlap = 0;
+    std::uint64_t lost = 0;
+};
+
+// One serialized observing thread. The result counts matching observations
+// during one native scheduler call. It provides no permission to write water
+// state or retain pointers past the callbacks that own them.
+class WaterDiagnostic {
+public:
+    WaterDiagnostic(std::uint64_t image, NativeRangeReader read, void* context) noexcept
+        : image_(image), read_(read), context_(context) {}
+
+    void observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept;
+    void selected(ObservedNativeSelectedActor actor) noexcept;
+    void report_loss() noexcept;
+    WaterDiagnosticCounts counts() const noexcept { return counts_; }
+
+private:
+    struct SchedulerCall {
+        NativeWaterSchedulerBoundary begin;
+        std::uint64_t actor;
+        std::optional<ObservedNativeSelectedActor> selected;
+        std::optional<ObservedNativeWaterActiveBody> active;
+        std::optional<ObservedNativeWaterSupportPresence> presence;
+        bool selection_changed = false;
+    };
+    void reset_call() noexcept;
+
+    void on(std::monostate, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSchedulerBoundary, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterMovementCall, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterMovementGuardReturn, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterPhysicsBoundary, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterPublisherEntry, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSupportStoreResult, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSupportStoreTail, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterPrimaryKeyLoad, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterPrimaryKeyRead, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSupportPresenceEntry, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSupportPresenceRow, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterSupportPresenceReturn, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterActivePredicateEntry, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterActivePredicateResult, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterActiveShapeReturn, const WaterDiagnosticCopies&) noexcept;
+
+    const std::uint64_t image_;
+    const NativeRangeReader read_;
+    void* const context_;
+    NativeWaterSupportTrace support_;
+    NativeWaterActiveBodyTrace active_;
+    std::optional<SchedulerCall> call_;
+    std::optional<WaterSupportPublicationStamp> publication_;
+    WaterDiagnosticCounts counts_{};
+};
+
+}  // namespace pywel
