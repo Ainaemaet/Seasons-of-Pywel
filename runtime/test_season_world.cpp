@@ -176,6 +176,65 @@ void verify_native_actor_physics_mode_write()
     require(match_native_actor_physics_mode_write(copy) == 1, "valid selection from reset mode was refused");
 }
 
+void verify_native_actor_swimability_cache()
+{
+    constexpr std::uint64_t image = 0x140000000;
+    constexpr std::uint64_t condition_address = 0x600000;
+    constexpr std::uint64_t actor_address = 0x610000;
+    constexpr std::uint64_t component_address = 0x620000;
+    constexpr std::uint64_t root_address = 0x630000;
+    constexpr std::uint64_t status_address = 0x640000;
+    std::array<std::uint8_t, 8> condition{};
+    std::array<std::uint8_t, 0x70> actor{};
+    std::array<std::uint8_t, 0x48> component{};
+    std::array<std::uint8_t, 0xe0> root{};
+    std::array<std::uint8_t, 0x162> status{};
+    put(condition, 0, image + 0x5c7c5d8);
+    put(actor, 0, image + 0x5915278);
+    put(actor, 0x68, component_address);
+    put(component, 0x40, root_address);
+    put(root, 0xd8, status_address);
+    status[0x160] = 1;
+    NativeActorSwimabilityCacheCopy copy{
+        image, 0x5bb1b0, 0x24ca80d, actor_address, status_address, 0, 2, 2,
+        {condition_address, condition}, {actor_address, actor}, {component_address, component},
+        {root_address, root}, {status_address, status}
+    };
+    require(match_native_actor_swimability_cache(copy) == 2, "unavailable native condition was not preserved");
+    status[0x161] = 1;
+    copy.actor_result = 1;
+    copy.condition_result = 1;
+    require(match_native_actor_swimability_cache(copy) == 1, "affirmative native condition was refused");
+    status[0x15a] = 1;
+    copy.actor_result = 0;
+    copy.condition_result = 0;
+    require(match_native_actor_swimability_cache(copy) == 0, "negative native condition was lost");
+
+    auto wrong = copy;
+    wrong.actor_result = 1;
+    require(!match_native_actor_swimability_cache(wrong), "conflicting virtual result was admitted");
+    wrong = copy;
+    wrong.condition_result = 2;
+    require(!match_native_actor_swimability_cache(wrong), "conflicting condition result was admitted");
+    wrong = copy;
+    wrong.query_gate_al = 1;
+    require(!match_native_actor_swimability_cache(wrong), "spatial query was admitted as a cached read");
+    wrong = copy;
+    wrong.actor_virtual_receiver += 1;
+    require(!match_native_actor_swimability_cache(wrong), "another actor was admitted");
+    wrong = copy;
+    wrong.query_gate_receiver += 1;
+    require(!match_native_actor_swimability_cache(wrong), "another status owner was admitted");
+    wrong = copy;
+    wrong.status_owner.bytes = wrong.status_owner.bytes.first(0x161);
+    require(!match_native_actor_swimability_cache(wrong), "short status copy was admitted");
+    put(condition, 0, image + 0x5c7c5a0);
+    require(!match_native_actor_swimability_cache(copy), "head-in-water condition was admitted");
+    put(condition, 0, image + 0x5c7c5d8);
+    status[0x160] = 0;
+    require(!match_native_actor_swimability_cache(copy), "stale status was admitted without recomputing");
+}
+
 void verify_native_navigation_tile()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -3183,6 +3242,7 @@ try {
     verify(*grid);
     verify_native_water_correction_gate();
     verify_native_actor_physics_mode_write();
+    verify_native_actor_swimability_cache();
     verify_native_navigation_tile();
     verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);

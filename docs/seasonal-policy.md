@@ -589,6 +589,23 @@ The replay establishes a raw mode change on a typed actor. Selected
 player identity, a connection to the water-body hit, and the meaning
 of each mode in swimming or footing remain open.
 
+The exact native AI chart factory maps 0x289 to
+`AICondition_CheckSwimable` and 0x28a to `AICondition_CheckHeadInWater`.
+The swimability condition's typed virtual at 0x24ca7a0 calls the
+actor slot +0x2d0. All three identified client actor types use
+0x5bb180. The actor method obtains its status owner through actor
++0x68, component +0x40 and actor root +0xd8. Its native gate at
+0x5bb1b0 chooses between a spatial query and a copy of status +0x108.
+
+The cached branch checks record +0x58 and rebuilds its local copy
+when stale. With a fresh copy it returns 2 when record +0x59 is
+zero and returns the inverse of record +0x52 otherwise. The typed
+condition preserves 2 and normalizes the remaining results to a
+boolean. The offline replay covers the already-fresh path. These
+are a named AI water condition's results. Its caller and cache
+fields do not establish the controlled player's locomotion mode
+or the ground-contact transition on refreeze.
+
 ### Native water observation lifetime
 
 The marked-point caller writes zero to query descriptor +0x28 before

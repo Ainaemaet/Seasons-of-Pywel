@@ -49,6 +49,10 @@ constexpr std::uint32_t actor_physics_mode_setter_return = 0x975603;
 constexpr std::uint32_t physics_mode_store = 0x397cdbf;
 constexpr std::uint64_t actor_physics_vtable = 0x608bd18;
 constexpr std::size_t physics_mode_offset = 0x2ee;
+constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
+constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
+constexpr std::uint64_t swimability_condition_vtable = 0x5c7c5d8;
+constexpr std::size_t actor_water_status = 0x108;
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
@@ -725,6 +729,43 @@ std::optional<std::uint8_t> match_native_actor_physics_mode_write(
         return std::nullopt;
     }
     return mode;
+}
+
+std::optional<std::uint8_t> match_native_actor_swimability_cache(
+    const NativeActorSwimabilityCacheCopy& copy) noexcept
+{
+    if (copy.image_base == 0 || copy.image_base > max_address - swimability_condition_vtable
+        || copy.query_gate_return_rva != swimability_query_gate_return || copy.query_gate_al != 0
+        || copy.actor_virtual_return_rva != swimability_actor_virtual_return
+        || !present(copy.condition, 8) || !present(copy.actor, 0x70)
+        || !present(copy.actor_component, 0x48) || !present(copy.actor_root, 0xe0)
+        || !present(copy.status_owner, actor_water_status + 0x5a)) {
+        return std::nullopt;
+    }
+
+    if (value_at<std::uint64_t>(copy.condition.bytes, 0) != copy.image_base + swimability_condition_vtable
+        || !has_client_actor_vtable(copy.actor, copy.image_base)
+        || copy.actor_virtual_receiver != copy.actor.address
+        || value_at<std::uint64_t>(copy.actor.bytes, 0x68) != copy.actor_component.address
+        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) != copy.actor_root.address
+        || value_at<std::uint64_t>(copy.actor_root.bytes, 0xd8) != copy.status_owner.address
+        || copy.query_gate_receiver != copy.status_owner.address) {
+        return std::nullopt;
+    }
+
+    const auto status = copy.status_owner.bytes.subspan(actor_water_status);
+    if (status[0x58] == 0) {
+        return std::nullopt; // The native path rebuilds the local copy.
+    }
+
+    std::uint8_t expected = 2;
+    if (status[0x59] != 0) {
+        expected = static_cast<std::uint8_t>(status[0x52] == 0);
+    }
+    if (copy.actor_result != expected || copy.condition_result != expected) {
+        return std::nullopt;
+    }
+    return expected;
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

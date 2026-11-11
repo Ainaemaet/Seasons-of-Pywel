@@ -347,6 +347,28 @@ struct NativeActorPhysicsModeWriteCopy {
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(
     const NativeActorPhysicsModeWriteCopy& copy) noexcept;
 
+struct NativeActorSwimabilityCacheCopy {
+    std::uint64_t image_base;
+    std::uint32_t query_gate_return_rva;
+    std::uint32_t actor_virtual_return_rva;
+    std::uint64_t actor_virtual_receiver;
+    std::uint64_t query_gate_receiver;
+    std::uint8_t query_gate_al;
+    std::uint8_t actor_result;
+    std::uint8_t condition_result;
+    CopiedNativeBytes condition;
+    CopiedNativeBytes actor;
+    CopiedNativeBytes actor_component;
+    CopiedNativeBytes actor_root;
+    CopiedNativeBytes status_owner;
+};
+
+// Match the already-fresh cache branch of AICondition_CheckSwimable.
+// Results 0, 1, and 2 are native condition values. A collector must supply
+// copies from one protected invocation and observe the exact virtual return.
+std::optional<std::uint8_t> match_native_actor_swimability_cache(
+    const NativeActorSwimabilityCacheCopy& copy) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;
