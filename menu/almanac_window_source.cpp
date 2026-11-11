@@ -58,6 +58,28 @@ public:
 
 }  // namespace
 
+bool AlmanacWindowAttachRequest::begin() noexcept
+{
+    return window_ && thread_ && message_ >= 0xc000 && message_ <= 0xffff && ticket_
+        && !pending_.exchange(true);
+}
+
+void AlmanacWindowAttachRequest::cancel() noexcept
+{
+    pending_.store(false);
+}
+
+bool AlmanacWindowAttachRequest::consume(const AlmanacWindowMessage& message, DWORD thread, bool removed) noexcept
+{
+    return removed && thread == thread_ && message.window == window_ && message.message == message_
+        && message.word == ticket_ && message.long_word == 0 && pending_.exchange(false);
+}
+
+AlmanacWindowMessage AlmanacWindowAttachRequest::message() const noexcept
+{
+    return {window_, message_, static_cast<WPARAM>(ticket_), 0};
+}
+
 struct AlmanacWindowSource::State {
     HWND window = nullptr;
     DWORD process = 0;

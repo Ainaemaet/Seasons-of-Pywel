@@ -8,4 +8,11 @@ namespace pywel::menu {
 // bytecode is embedded in the same module that owns the detours.
 AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept;
 
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+// Only the two observations that require a real game or window are supplied
+// by the CPU fixture. The host still runs its normal ownership and forwarding.
+void set_almanac_host_replay_probes(DWORD (*window_thread)(HWND) noexcept,
+                                    std::uint32_t (*caller_rva)() noexcept) noexcept;
+#endif
+
 }  // namespace pywel::menu

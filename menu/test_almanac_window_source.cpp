@@ -306,6 +306,33 @@ void check_failed_retirement_and_destroy()
             "window destruction lost the original callback or retained the removed sink");
 }
 
+void check_window_thread_handoff()
+{
+    const auto window = reinterpret_cast<HWND>(0x1234);
+    const auto other_window = reinterpret_cast<HWND>(0x1235);
+    constexpr DWORD thread = 20;
+    constexpr UINT message_id = 0xc1a4;
+    AlmanacWindowAttachRequest old{window, thread, message_id, 41};
+    AlmanacWindowAttachRequest next{window, thread, message_id, 42};
+    AlmanacWindowAttachRequest invalid{window, thread, WM_NULL, 43};
+    const auto old_message = old.message();
+    const auto next_message = next.message();
+    require(!invalid.begin() && old.begin() && !old.begin(), "invalid or duplicate request was queued");
+    require(!old.consume(old_message, thread, false)
+            && !old.consume(old_message, thread + 1, true)
+            && !old.consume({other_window, message_id, old_message.word, 0}, thread, true)
+            && !old.consume({window, message_id + 1, old_message.word, 0}, thread, true)
+            && !old.consume({window, message_id, old_message.word, 1}, thread, true),
+            "a peek, another thread, or an altered message consumed the request");
+    old.cancel();
+    require(!old.consume(old_message, thread, true) && next.begin()
+            && !next.consume(old_message, thread, true) && next.consume(next_message, thread, true)
+            && !next.consume(next_message, thread, true),
+            "a canceled, stale or duplicate message was admitted");
+    require(next.begin() && next.consume(next_message, thread, true),
+            "the live window could not retry a handoff after a busy callback");
+}
+
 }  // namespace
 
 int main()
@@ -315,8 +342,9 @@ try {
     check_idle_focus_and_opener();
     check_admission();
     check_foreign_thread_retirement();
+    check_window_thread_handoff();
     check_failed_retirement_and_destroy();
-    std::cout << "Verified owned-window admission, copied messages and callback retirement with CPU doubles\n";
+    std::cout << "Verified owned-window admission, queued attachment, copied messages and callback retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

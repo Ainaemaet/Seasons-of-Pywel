@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -23,6 +24,27 @@ struct AlmanacWindowThread {
     DWORD thread;
     DWORD window_process;
     DWORD window_thread;
+};
+
+// One posted request per window lifetime. A stale message cannot consume a
+// new request, even when Windows reuses the same HWND and thread ID.
+class AlmanacWindowAttachRequest {
+public:
+    AlmanacWindowAttachRequest(HWND window, DWORD thread, UINT message, std::uint64_t ticket) noexcept
+        : window_(window), thread_(thread), message_(message), ticket_(ticket) {}
+
+    bool begin() noexcept;
+    void cancel() noexcept;
+    bool consume(const AlmanacWindowMessage& message, DWORD thread, bool removed) noexcept;
+    AlmanacWindowMessage message() const noexcept;
+    DWORD thread() const noexcept { return thread_; }
+
+private:
+    const HWND window_;
+    const DWORD thread_;
+    const UINT message_;
+    const std::uint64_t ticket_;
+    std::atomic<bool> pending_{false};
 };
 
 // The sink owns its input state. message and drained run on the window thread

@@ -9,6 +9,7 @@
 #include <intrin.h>
 #include <memory>
 #include <new>
+#include <utility>
 
 namespace pywel::menu {
 namespace {
@@ -28,15 +29,29 @@ struct Host {
     HMODULE module;
     std::uintptr_t image;
     AlmanacGeometryBytecode shaders;
+    UINT attach_message;
+    std::uint64_t next_ticket = 1;  // creation lock
+    // Only the published owner changes these, while holding its lifetime lock.
+    HHOOK input_hook = nullptr;
+    DWORD input_hook_thread = 0;
     std::atomic<std::shared_ptr<Owner>> active{};
     std::atomic_flag creating{};
 };
 // A published hook can outlive a DLL detach callback. Native teardown
 // retires an active renderer; process exit reclaims the host allocation.
 Host* host = nullptr;
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+DWORD (*replay_window_thread)(HWND) noexcept = nullptr;
+std::uint32_t (*replay_caller_rva)() noexcept = nullptr;
+#endif
 
 std::uint32_t call_return(const void* address) noexcept
 {
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+    if (replay_caller_rva) {
+        return replay_caller_rva();
+    }
+#endif
     const auto value = reinterpret_cast<std::uintptr_t>(address);
     if (!host || value < host->image || value - host->image > UINT32_MAX) {
         return 0;
@@ -61,11 +76,16 @@ T read_member(std::uint64_t object, std::size_t offset) noexcept
     return value_at<T>(bytes, 0);
 }
 
-bool qualified_window(HWND window) noexcept
+DWORD qualified_window_thread(HWND window) noexcept
 {
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+    if (replay_window_thread) {
+        return replay_window_thread(window);
+    }
+#endif
     DWORD process = 0;
-    return window && GetWindowThreadProcessId(window, &process)
-        && process == GetCurrentProcessId() && GetAncestor(window, GA_ROOT) == window;
+    const auto thread = window ? GetWindowThreadProcessId(window, &process) : 0;
+    return thread && process == GetCurrentProcessId() && GetAncestor(window, GA_ROOT) == window ? thread : 0;
 }
 
 struct FrameCopy {
@@ -89,8 +109,9 @@ struct FrameCopy {
 };
 
 struct Owner {
-    Owner(std::uint64_t address, HWND hwnd, IDXGIFactory2* factory_receiver)
+    Owner(std::uint64_t address, HWND hwnd, DWORD window_thread, IDXGIFactory2* factory_receiver)
         : wrapper(address), window(hwnd), factory(factory_receiver),
+          attach_request(window, window_thread, host->attach_message, host->next_ticket++),
           menu(std::make_shared<NativeAlmanac>(reinterpret_cast<std::uint64_t>(hwnd))),
           frames(*menu, window, read_current, nullptr), resize_source(*menu), resize_bridge(resize_source)
     {}
@@ -98,6 +119,7 @@ struct Owner {
     const std::uint64_t wrapper;
     const HWND window;
     IDXGIFactory2* const factory;
+    AlmanacWindowAttachRequest attach_request;
     std::shared_ptr<NativeAlmanac> menu;
     AlmanacFrameSource frames;
     AlmanacResizeSource resize_source;
@@ -110,6 +132,7 @@ struct Owner {
     std::uint64_t sequence = 0;
     bool retired = false;
     std::unique_ptr<AlmanacWindowSource> input;
+    ULONGLONG retry_input_after = 0;
 };
 
 enum class WrapperCall { create, present, resize };
@@ -125,6 +148,11 @@ struct ScopedCall {
 };
 thread_local ScopedCall* ScopedCall::current = nullptr;
 
+struct UnownedCall {
+    ScopedCall* previous = std::exchange(ScopedCall::current, nullptr);
+    ~UnownedCall() { ScopedCall::current = previous; }
+};
+
 std::shared_ptr<Owner> current_owner(void* wrapper) noexcept
 {
     if (almanac_native_hook_state() != AlmanacNativeHookState::installed) {
@@ -132,6 +160,17 @@ std::shared_ptr<Owner> current_owner(void* wrapper) noexcept
     }
     auto owner = host->active.load();
     return owner && owner->wrapper == reinterpret_cast<std::uint64_t>(wrapper) ? owner : nullptr;
+}
+
+
+bool remove_input_hook() noexcept
+{
+    if (host->input_hook && !UnhookWindowsHookEx(host->input_hook)) {
+        return false;
+    }
+    host->input_hook = nullptr;
+    host->input_hook_thread = 0;
+    return true;
 }
 
 bool retire(Owner& owner) noexcept
@@ -147,6 +186,8 @@ bool retire(Owner& owner) noexcept
         Sleep(1);
     }
     owner.retired = true;
+    owner.attach_request.cancel();
+    remove_input_hook();
     owner.input.reset();
     auto published = host->active.load();
     if (published.get() == &owner) {
@@ -157,10 +198,8 @@ bool retire(Owner& owner) noexcept
 
 void attach_input(Owner& owner) noexcept
 {
-    DWORD process = 0;
-    if (owner.input || owner.retired
-        || GetWindowThreadProcessId(owner.window, &process) != GetCurrentThreadId()
-        || process != GetCurrentProcessId()) {
+    if (owner.retired || (owner.input && owner.input->attached())
+        || qualified_window_thread(owner.window) != GetCurrentThreadId()) {
         return;
     }
     try {
@@ -169,7 +208,72 @@ void attach_input(Owner& owner) noexcept
             native_almanac_window_focus_api());
         owner.input = AlmanacWindowSource::attach(owner.window, std::move(sink), native_almanac_window_api());
     } catch (...) {
-        // A later callback on the HWND thread can retry.
+        // A later callback on the same HWND thread can retry.
+    }
+}
+
+LRESULT CALLBACK deliver_input(int code, WPARAM word, LPARAM data) noexcept
+{
+    if (code == HC_ACTION && word == PM_REMOVE && data) {
+        const auto& message = *reinterpret_cast<const MSG*>(data);
+        if (message.message == host->attach_message) {
+            const AlmanacWindowMessage copied{message.hwnd, message.message, message.wParam, message.lParam};
+            if (auto owner = host->active.load(); owner
+                && owner->attach_request.consume(copied, GetCurrentThreadId(), true)) {
+                // The window thread must remain available while the renderer
+                // is resizing. If it is busy, Present can post a new request.
+                const std::unique_lock lock{owner->lifetime, std::try_to_lock};
+                if (lock.owns_lock() && !owner->retired && owner->menu->input().renderer_ready()) {
+                    attach_input(*owner);
+                    if (owner->input && owner->input->attached()) {
+                        remove_input_hook();
+                    }
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, word, data);
+}
+
+void request_input(Owner& owner) noexcept
+{
+    if (owner.retired || (owner.input && owner.input->attached())) {
+        return;
+    }
+    const auto now = GetTickCount64();
+    if (now < owner.retry_input_after) {
+        return;
+    }
+    owner.retry_input_after = now + 250;
+    const auto thread = qualified_window_thread(owner.window);
+    if (!thread || thread != owner.attach_request.thread()) {
+        return;
+    }
+    if (thread == GetCurrentThreadId()) {
+        owner.attach_request.cancel();
+        attach_input(owner);
+        if (owner.input && owner.input->attached()) {
+            remove_input_hook();
+        }
+        return;
+    }
+    if (host->input_hook && host->input_hook_thread != thread && !remove_input_hook()) {
+        return;
+    }
+    if (!host->input_hook) {
+        // A null module confines this hook to threads in the current process.
+        host->input_hook = SetWindowsHookExW(WH_GETMESSAGE, deliver_input, nullptr, thread);
+        if (!host->input_hook) {
+            return;
+        }
+        host->input_hook_thread = thread;
+    }
+    if (owner.attach_request.begin()) {
+        const auto message = owner.attach_request.message();
+        if (!PostMessageW(message.window, message.message, message.word, message.long_word)) {
+            owner.attach_request.cancel();
+            remove_input_hook();
+        }
     }
 }
 
@@ -201,8 +305,12 @@ bool admit_chain(void* context, const NativeAlmanacFrameCreation& creation) noex
 bool WINAPI native_create(void* wrapper)
 {
     const auto original = almanac_native_originals().create;
-    if (almanac_native_hook_state() != AlmanacNativeHookState::installed) {
+    const auto forward = [&] {
+        const UnownedCall unowned;
         return original(wrapper);
+    };
+    if (almanac_native_hook_state() != AlmanacNativeHookState::installed) {
+        return forward();
     }
     if (auto owner = current_owner(wrapper)) {
         const std::lock_guard lock{owner->lifetime};
@@ -211,35 +319,38 @@ bool WINAPI native_create(void* wrapper)
         }
     }
     if (host->creating.test_and_set()) {
-        return original(wrapper);
+        return forward();
     }
     struct ClearCreation {
         ~ClearCreation() { host->creating.clear(); }
     } clear;
     if (host->active.load()) {
-        return original(wrapper);
+        return forward();
     }
     const auto address = reinterpret_cast<std::uint64_t>(wrapper);
     const auto window = read_member<HWND>(address, 0x08);
     const auto graphics = read_member<std::uint64_t>(address, 0x40);
     const auto factory = read_member<IDXGIFactory2*>(graphics, 0x950);
-    if (!qualified_window(window) || !install_almanac_dxgi_hook(AlmanacDxgiMethod::create_for_hwnd, factory, sdk_callbacks)) {
-        return original(wrapper);
+    const auto window_thread = qualified_window_thread(window);
+    if (!window_thread || !host->next_ticket
+        || !install_almanac_dxgi_hook(AlmanacDxgiMethod::create_for_hwnd, factory, sdk_callbacks)) {
+        return forward();
     }
     std::shared_ptr<Owner> owner;
     try {
-        owner = std::make_shared<Owner>(address, window, factory);
+        owner = std::make_shared<Owner>(address, window, window_thread, factory);
     } catch (...) {
-        return original(wrapper);
+        return forward();
     }
     const ScopedCall scope{*owner, WrapperCall::create};
     const auto result = owner->frames.create_owned(wrapper, owner->generation.load(), original, host->module,
                                                    host->shaders, admit_chain, owner.get());
     if (result.bound) {
-        if (result.renderer_ready) {
-            attach_input(*owner);
-        }
+        const std::lock_guard lock{owner->lifetime};
         host->active.store(owner);
+        if (result.renderer_ready) {
+            request_input(*owner);
+        }
     }
     return result.native_result;
 }
@@ -249,6 +360,7 @@ void WINAPI native_present(void* wrapper, const void* fence)
     const auto original = almanac_native_originals().present;
     auto owner = current_owner(wrapper);
     if (!owner) {
+        const UnownedCall unowned;
         return original(wrapper, fence);
     }
     {
@@ -257,7 +369,7 @@ void WINAPI native_present(void* wrapper, const void* fence)
     }
     const std::unique_lock lock{owner->lifetime, std::try_to_lock};
     if (lock.owns_lock() && !owner->retired && owner->menu->input().renderer_ready()) {
-        attach_input(*owner);
+        request_input(*owner);
         owner->menu->maintain();
     }
 }
@@ -284,18 +396,22 @@ std::optional<AlmanacResizeCompletion> refresh_resize(void* context) noexcept
 bool WINAPI native_resize(void* wrapper, std::uint8_t operation)
 {
     const auto original = almanac_native_originals().resize;
+    const auto forward = [&] {
+        const UnownedCall unowned;
+        return original(wrapper, operation);
+    };
     auto owner = current_owner(wrapper);
     // Other modes skip ResizeBuffers and only reacquire the existing buffers.
     if (!owner || operation != 1) {
-        return original(wrapper, operation);
+        return forward();
     }
     const std::unique_lock lock{owner->lifetime};
     if (owner->retired) {
-        return original(wrapper, operation);
+        return forward();
     }
     const auto generation = owner->generation.load();
     if (generation == UINT64_MAX || (ScopedCall::current && ScopedCall::current->kind == WrapperCall::resize)) {
-        return retire(*owner) && original(wrapper, operation);
+        return retire(*owner) && forward();
     }
     ResizeAttempt attempt{*owner, {}, generation + 1};
     const auto current = owner->binding.view(owner->wrapper, generation);
@@ -310,7 +426,7 @@ bool WINAPI native_resize(void* wrapper, std::uint8_t operation)
     if (!result.renderer_resumed && !retire(*owner)) {
         return result.original_called && result.original_result;
     }
-    return result.original_called ? result.original_result : original(wrapper, operation);
+    return result.original_called ? result.original_result : forward();
 }
 
 void WINAPI native_teardown(void* wrapper)
@@ -322,6 +438,7 @@ void WINAPI native_teardown(void* wrapper)
             return;
         }
     }
+    const UnownedCall unowned;
     original(wrapper);
 }
 
@@ -410,7 +527,11 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
     if (!base || code.root_signature.empty() || code.vertex_shader.empty() || code.pixel_shader.empty()) {
         return AlmanacNativeHookState::refused;
     }
-    host = new (std::nothrow) Host{plugin, base, code};
+    const auto attach_message = RegisterWindowMessageW(L"PywelClimate.Almanac.AttachWindowSource.1");
+    if (!attach_message) {
+        return AlmanacNativeHookState::refused;
+    }
+    host = new (std::nothrow) Host{plugin, base, code, attach_message};
     if (!host) {
         return AlmanacNativeHookState::refused;
     }
@@ -421,5 +542,14 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
     }
     return state;
 }
+
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+void set_almanac_host_replay_probes(DWORD (*window_thread)(HWND) noexcept,
+                                    std::uint32_t (*caller_rva)() noexcept) noexcept
+{
+    replay_window_thread = window_thread;
+    replay_caller_rva = caller_rva;
+}
+#endif
 
 }  // namespace pywel::menu

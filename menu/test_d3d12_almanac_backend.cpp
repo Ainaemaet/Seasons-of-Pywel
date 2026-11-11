@@ -7,6 +7,9 @@
 
 #include "almanac_font_atlas.hpp"
 #include "almanac_frame_source_windows.hpp"
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+#include "almanac_host_windows.hpp"
+#endif
 #include "d3d12_almanac_geometry.hpp"
 #include "native_almanac.hpp"
 #include "almanac_resize_source.hpp"
@@ -1896,7 +1899,178 @@ void check_native_frame_source(const AlmanacGeometryBytecode& bytecode)
     }
 }
 
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+struct OwnedHostReplay {
+    FrameSourceDouble graphics{FrameSourceDouble::Fault::none};
+    AlmanacNativeEntries wrappers;
+    AlmanacDxgiEntries sdk;
+    unsigned factory_hook = 0;
+    unsigned query_hook = 0;
+    unsigned present_hook = 0;
+    unsigned resize_hook = 0;
+    unsigned sdk_resizes = 0;
+    unsigned teardowns = 0;
+    std::promise<void> native_resize_entered;
+    std::latch allow_native_resize{1};
+    std::latch teardown_requested{1};
+};
+
+OwnedHostReplay* replay = nullptr;
+thread_local std::uint32_t caller_rva = 0;
+
+bool WINAPI replay_create(void* wrapper)
+{
+    auto& d = replay->graphics;
+    ++d.wrapper_calls;
+    d.valid &= wrapper == &d.wrapper && replay->factory_hook == 1 && replay->query_hook == 0;
+    IDXGISwapChain1* chain1 = nullptr;
+    caller_rva = 0x40f62ff;
+    const auto factory_result = replay->sdk.create_for_hwnd(d.factory(), d.queue_argument(),
+        reinterpret_cast<HWND>(d.events.window), &d.original_desc, &d.original_fullscreen,
+        reinterpret_cast<IDXGIOutput*>(&d), &chain1);
+    d.valid &= factory_result == S_FALSE && replay->query_hook == 1;
+    caller_rva = 0x40f6378;
+    const auto query_result = replay->sdk.query(reinterpret_cast<IUnknown*>(chain1),
+                                                IID_IDXGISwapChain4, &d.wrapper.chain4);
+    d.chain1_api.Release(chain1);
+    return query_result == S_OK;
+}
+
+void WINAPI replay_present(void* wrapper, const void* packet)
+{
+    auto& d = replay->graphics;
+    d.valid &= wrapper == &d.wrapper && packet == &d;
+    caller_rva = 0x40f6b0e;
+    d.valid &= replay->sdk.present(&d.chain.api, 2, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED;
+}
+
+bool WINAPI replay_resize(void* wrapper, std::uint8_t operation)
+{
+    auto& d = replay->graphics;
+    d.valid &= wrapper == &d.wrapper && operation == 1
+        && d.buffers[0].references == 1 && d.buffers[1].references == 1;
+    replay->native_resize_entered.set_value();
+    replay->allow_native_resize.wait();
+    caller_rva = 0x40f5bb3;
+    d.valid &= replay->sdk.resize_buffers(&d.chain.api, 2, 1920, 1080,
+                                         DXGI_FORMAT_R10G10B10A2_UNORM, 8) == DXGI_ERROR_INVALID_CALL;
+    return true;
+}
+
+void WINAPI replay_teardown(void* wrapper)
+{
+    auto& d = replay->graphics;
+    ++replay->teardowns;
+    d.valid &= wrapper == &d.wrapper && d.buffers[0].references == 1 && d.buffers[1].references == 1;
+    d.chain.api.lpVtbl->Release(&d.chain.api);
+    d.wrapper.chain4 = nullptr;
+}
+
+HRESULT STDMETHODCALLTYPE replay_resize_buffers(IDXGISwapChain4* chain, UINT count, UINT width,
+                                                UINT height, DXGI_FORMAT format, UINT flags)
+{
+    auto& d = replay->graphics;
+    ++replay->sdk_resizes;
+    d.valid &= chain == &d.chain.api && count == 2 && width == 1920 && height == 1080
+        && format == DXGI_FORMAT_R10G10B10A2_UNORM && flags == 8
+        && d.buffers[0].references == 1 && d.buffers[1].references == 1;
+    return DXGI_ERROR_INVALID_CALL;
+}
+
+void check_owned_host()
+{
+    OwnedHostReplay state;
+    replay = &state;
+    auto& d = state.graphics;
+    const auto copy_owner = [&](std::size_t offset, const auto& bytes) {
+        const auto address = reinterpret_cast<std::uint64_t>(bytes.data());
+        std::memcpy(d.wrapper.prefix.data() + offset - sizeof(d.wrapper.fixture), &address, sizeof(address));
+    };
+    copy_owner(0x38, d.events.queue_owner);
+    copy_owner(0x40, d.events.graphics_owner);
+    set_almanac_host_replay_probes(
+        [](HWND window) noexcept -> DWORD {
+            return window == reinterpret_cast<HWND>(ComposedEvents::window) ? GetCurrentThreadId() : 0;
+        }, []() noexcept { return caller_rva; });
+    require(start_native_almanac(GetModuleHandleW(nullptr)) == AlmanacNativeHookState::installed,
+            "owned host did not start with embedded shaders");
+    require(state.wrappers.create(&d.wrapper) && d.valid && d.created_buffers == 2
+            && d.wrapper_calls == 1 && d.factory_calls == 1 && d.query_calls == 1
+            && state.present_hook == 1 && state.resize_hook == 1,
+            "owned host did not attach the exact creation sequence before preparing buffers");
+    state.wrappers.present(&d.wrapper, &d);
+    require(d.valid && d.present_calls == 1 && d.index_calls == 0 && d.frame_executes == 0,
+            "owned closed-menu Present changed its result or touched the buffers");
+
+    auto entered = state.native_resize_entered.get_future();
+    auto resizing = std::async(std::launch::async, [&] { return state.wrappers.resize(&d.wrapper, 1); });
+    if (entered.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        state.allow_native_resize.count_down();
+        require(false, "owned resize did not reach the native wrapper");
+    }
+    auto retiring = std::async(std::launch::async, [&] {
+        state.teardown_requested.count_down();
+        state.wrappers.teardown(&d.wrapper);
+    });
+    state.teardown_requested.wait();
+    const bool teardown_waited = retiring.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
+    state.allow_native_resize.count_down();
+    const bool wrapper_result = resizing.get();
+    retiring.get();
+    require(teardown_waited && wrapper_result && state.sdk_resizes == 1 && state.teardowns == 1
+            && d.created_buffers == 2 && d.valid && d.all_released() && d.font.all_released()
+            && d.chain1_view.references == 1 && !d.wrapper.chain4,
+            "failed SDK resize did not keep its native result or serialize and retire the owner");
+    replay = nullptr;
+}
+#endif
+
 }  // namespace
+
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+namespace pywel::menu {
+
+AlmanacNativeHookState install_almanac_native_hooks(HMODULE, AlmanacNativeEntries callbacks) noexcept
+{
+    replay->wrappers = callbacks;
+    return AlmanacNativeHookState::installed;
+}
+
+AlmanacNativeHookState almanac_native_hook_state() noexcept { return AlmanacNativeHookState::installed; }
+AlmanacNativeEntries almanac_native_originals() noexcept
+{
+    return {replay_create, replay_present, replay_resize, replay_teardown};
+}
+
+bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver, AlmanacDxgiEntries callbacks) noexcept
+{
+    auto& d = replay->graphics;
+    replay->sdk = callbacks;
+    switch (method) {
+    case AlmanacDxgiMethod::create_for_hwnd:
+        ++replay->factory_hook;
+        return receiver == d.factory();
+    case AlmanacDxgiMethod::query:
+        ++replay->query_hook;
+        return receiver == &d.chain1_view.api;
+    case AlmanacDxgiMethod::present:
+        ++replay->present_hook;
+        return receiver == &d.chain.api;
+    case AlmanacDxgiMethod::resize_buffers:
+        ++replay->resize_hook;
+        return receiver == &d.chain.api;
+    }
+    return false;
+}
+
+AlmanacDxgiEntries almanac_dxgi_originals() noexcept
+{
+    return {FrameSourceDouble::factory_original, FrameSourceDouble::query_original,
+            FrameSourceDouble::present_original, replay_resize_buffers};
+}
+
+}  // namespace pywel::menu
+#endif
 
 int main()
 try {
@@ -1922,6 +2096,10 @@ try {
     check_resize_source(bytecode);
     check_native_resize_bridge(bytecode);
     check_native_frame_source(bytecode);
+#ifdef PYWEL_ALMANAC_HOST_REPLAY
+    check_owned_host();
+    std::cout << "Verified owned host creation, SDK resize failure, and concurrent teardown with CPU doubles\n";
+#endif
     std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission, retirement, and native SDK forwarding with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
