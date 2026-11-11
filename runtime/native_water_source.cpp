@@ -24,6 +24,11 @@ constexpr std::uint64_t drain_remove_bodies_target = 0x34f25b0;
 constexpr std::uint32_t factory_world_return = 0x3505a80;
 constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
+constexpr std::uint32_t world_active_after_prologue = 0x3ccff9c;
+constexpr std::uint32_t world_active_positive = 0x3cd0020;
+constexpr auto world_body_index_mask = std::uint32_t{0xffffff};
+constexpr auto world_bodies_per_page = std::uint32_t{42};
+constexpr auto world_body_stride = std::uint64_t{0xc0};
 constexpr std::uint32_t presence_resolver_return = 0x3ccff12;
 constexpr std::uint32_t active_resolver_return = 0x3ccffb2;
 constexpr std::uint32_t shape_active_return = 0x3cbcd71;
@@ -495,24 +500,21 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         return std::nullopt;
     }
 
-    constexpr auto invalid_index = std::uint32_t{0xffffff};
     constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
-    const auto index = handle & invalid_index;
+    const auto index = handle & world_body_index_mask;
     const auto last = value_at<std::uint32_t>(world.world.bytes, 0x124);
-    if (index == invalid_index || last == empty_world || index > last) {
+    if (index == world_body_index_mask || last == empty_world || index > last) {
         return copy.predicate_result ? std::nullopt : std::optional{NativeWaterMembership::absent};
     }
 
-    constexpr auto page_size = std::uint32_t{42};
-    constexpr auto body_stride = std::uint64_t{0xc0};
     const auto table = value_at<std::uint64_t>(world.world.bytes, 0x40);
-    const auto page_offset = static_cast<std::uint64_t>(index / page_size) * sizeof(std::uint64_t);
+    const auto page_offset = static_cast<std::uint64_t>(index / world_bodies_per_page) * sizeof(std::uint64_t);
     if (table == 0 || table > max_address - page_offset - 7
         || !present(copy.page_pointer, 8) || copy.page_pointer.address != table + page_offset) {
         return std::nullopt;
     }
     const auto page = value_at<std::uint64_t>(copy.page_pointer.bytes, 0);
-    const auto body_offset = (index % page_size) * body_stride;
+    const auto body_offset = (index % world_bodies_per_page) * world_body_stride;
     if (page == 0 || page > max_address - body_offset - 0x8c
         || !present(copy.body, active_check ? 0x8d : 0x55) || copy.body.address != page + body_offset) {
         return std::nullopt;
@@ -528,6 +530,42 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         return NativeWaterMembership::absent;
     }
     return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
+}
+
+bool NativeWaterActiveBodyTrace::begin(
+    NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept
+{
+    if (pending_) {
+        report_loss();
+        return false;
+    }
+    if (entry.rva != world_active_after_prologue || entry.stack == 0
+        || entry.token_argument == max_address || entry.token_argument != token.token.token
+        || token.world_generation == 0 || token.world == 0 || token.world > max_address - 0x20
+        || entry.receiver != token.world + 0x20) {
+        return false;
+    }
+    pending_ = Pending{entry, token};
+    return true;
+}
+
+std::optional<ObservedNativeWaterActiveBody> NativeWaterActiveBodyTrace::finish(
+    NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept
+{
+    auto pending = std::exchange(pending_, std::nullopt);
+    if (!pending || !current || *current != pending->token || result.rva != world_active_positive
+        || result.stack != pending->entry.stack || result.receiver != pending->entry.receiver) {
+        return std::nullopt;
+    }
+    const auto token_argument = pending->entry.token_argument;
+    const auto index = result.handle & world_body_index_mask;
+    const auto offset = (index % world_bodies_per_page) * world_body_stride;
+    if (((token_argument & direct_token_bit) && static_cast<std::uint32_t>(token_argument) != result.handle)
+        || index == world_body_index_mask || result.page_index != index / world_bodies_per_page
+        || result.row_offset != offset || result.page == 0 || result.page > max_address - offset - 0x8c) {
+        return std::nullopt;
+    }
+    return ObservedNativeWaterActiveBody{*current, result.page + offset, result.handle};
 }
 
 std::optional<ObservedWaterShapeMassDispatch> match_native_water_shape_mass_dispatch(

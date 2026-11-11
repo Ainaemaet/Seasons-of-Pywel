@@ -1712,6 +1712,61 @@ struct WaterSourceFixture {
         body[0x8c] = 1;
         require(match_native_water_membership(*direct_bound, direct_copy, copied_world) == NativeWaterMembership::active,
                 "direct token did not match active row");
+        NativeWaterActiveBodyTrace native_active;
+        constexpr std::uint64_t predicate_stack = 0x8ff000;
+        const NativeWaterActivePredicateEntry predicate_entry{
+            0x3ccff9c, predicate_stack, active.receiver, token.token
+        };
+        const NativeWaterActivePredicateResult predicate_result{
+            0x3cd0020, predicate_stack, active.receiver, page_address, 2 * 0xc0, 1, handle
+        };
+        require(native_active.begin(predicate_entry, *bound), "indirect active predicate refused");
+        const auto observed_active = native_active.finish(predicate_result, *bound);
+        require(observed_active && observed_active->token == *bound && observed_active->body == active.body.address
+                    && observed_active->handle == handle,
+                "active predicate registers did not match the expected indirect body");
+        require(!native_active.finish(predicate_result, *bound), "active predicate result was reused");
+
+        auto direct_entry = predicate_entry;
+        direct_entry.token_argument = direct.token;
+        require(native_active.begin(direct_entry, *direct_bound), "direct active predicate refused");
+        const auto observed_direct = native_active.finish(predicate_result, *direct_bound);
+        require(observed_direct && observed_direct->token == *direct_bound
+                    && observed_direct->body == direct_copy.body.address && observed_direct->handle == handle,
+                "active predicate registers did not match the expected direct body");
+
+        const auto reject_result = [&](auto change, const char* failure) {
+            require(native_active.begin(direct_entry, *direct_bound), "direct active predicate setup refused");
+            auto bad = predicate_result;
+            change(bad);
+            require(!native_active.finish(bad, *direct_bound)
+                        && !native_active.finish(predicate_result, *direct_bound), failure);
+        };
+        reject_result([](auto& r) { r.rva = 0x3cd0028; }, "inactive native branch reported active");
+        reject_result([](auto& r) { r.stack -= 0x40; }, "other native invocation reported active");
+        reject_result([](auto& r) { r.receiver += 0x20; }, "other receiver reported active");
+        reject_result([](auto& r) { r.handle ^= 0x01000000; }, "recycled direct handle reported active");
+        reject_result([](auto& r) { ++r.page_index; }, "wrong native page index reported active");
+        reject_result([](auto& r) { r.row_offset += 0xc0; }, "wrong native row offset reported active");
+        reject_result([](auto& r) { r.page = UINT64_MAX - 0xc0; }, "overflowing native page reported active");
+
+        auto foreign = predicate_entry;
+        foreign.token_argument++;
+        require(!native_active.begin(foreign, *bound), "another token entered the active predicate trace");
+        auto newer = *bound;
+        ++newer.token.attachment.generation;
+        require(native_active.begin(predicate_entry, *bound) && !native_active.finish(predicate_result, newer),
+                "retired and recreated attachment inherited an in-flight result");
+        require(native_active.begin(predicate_entry, *bound)
+                    && !native_active.finish(predicate_result, std::nullopt),
+                "withdrawn token inherited an in-flight result");
+        require(native_active.begin(predicate_entry, *bound) && !native_active.begin(predicate_entry, *bound)
+                    && !native_active.finish(predicate_result, *bound),
+                "reentrant predicate kept its earlier invocation");
+        require(native_active.begin(predicate_entry, *bound), "active trace did not recover after reentry");
+        native_active.report_loss();
+        require(!native_active.finish(predicate_result, *bound), "lost native predicate result reported active");
+
         auto direct_dispatch = dispatch;
         direct_dispatch.body_token_argument = direct.token;
         require(!match_native_water_shape_mass_dispatch(*direct_bound, direct_copy, direct_dispatch, copied_world),

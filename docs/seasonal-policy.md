@@ -361,6 +361,16 @@ lane-specific call, proxy target and exact indexed token copy.
 Completion, ambiguous duplicate requests and the shutdown and
 fallback routes require separate evidence.
 
+On the default world, the removal wrapper's +0x80 dispatch resolves
+to 0x453db40 on world +0x18. Its per-body loop loads the packed handle
+at 0x453e870, derives the row from the low 24-bit index, and clears
+active bit 0 at 0x453e8d5. At 0x453e873, R10D still holds the full
+handle. At the clear, RBX holds the row, R12 the world interface,
+and RDI still identifies the same batch entry. There are no calls
+between these two observations. This identifies deactivation on the
+checked route. It does not establish when the allocation is removed
+or whether every deactivation reaches this path.
+
 ### World token membership
 
 The qualified factory call at 0x3505a7d selects a world and calls its
@@ -384,6 +394,16 @@ an absent or recycled row from an allocated inactive or active row.
 That active bit describes the native predicate. It does not certify
 complete collision, fluid or visual publication, or establish why
 a token is absent.
+
+A separate copied-register replay follows the active predicate from
+0x3ccff9c to its success branch at 0x3cd0020. Both observations use
+the same original RSP and RBX receiver. At success, before AL changes,
+RAX is the page, RCX the row offset, R8D the page index, and R9D the
+packed handle. The replay checks the page and row arithmetic against
+that handle, and confirms the same bound token is current. The
+negative branch, nested entry, missing event or retired token clears
+the pending observation. The result describes membership at the
+native test and carries no later body lifetime.
 
 ### Active body mass-property dispatch
 

@@ -164,6 +164,51 @@ std::optional<NativeWaterMembership> match_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterActivePredicateEntry {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t token_argument;
+};
+
+struct NativeWaterActivePredicateResult {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t page;
+    std::uint64_t row_offset;
+    std::uint32_t page_index;
+    std::uint32_t handle;
+};
+
+struct ObservedNativeWaterActiveBody {
+    BoundNativeWaterToken token;
+    std::uint64_t body;
+    std::uint32_t handle;
+};
+
+// One trace per observing thread. The collector supplies every predicate
+// entry and either terminal branch, and reports missed events as loss.
+// The active result describes the native check at that point in time.
+class NativeWaterActiveBodyTrace {
+public:
+    NativeWaterActiveBodyTrace() = default;
+    NativeWaterActiveBodyTrace(const NativeWaterActiveBodyTrace&) = delete;
+    NativeWaterActiveBodyTrace& operator=(const NativeWaterActiveBodyTrace&) = delete;
+
+    bool begin(NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept;
+    std::optional<ObservedNativeWaterActiveBody> finish(
+        NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept;
+    void report_loss() noexcept { pending_.reset(); }
+
+private:
+    struct Pending {
+        NativeWaterActivePredicateEntry entry;
+        BoundNativeWaterToken token;
+    };
+    std::optional<Pending> pending_;
+};
+
 struct NativeWaterShapeMassDispatchCopy {
     std::uint32_t active_return_rva;
     std::uint32_t body_return_rva;
