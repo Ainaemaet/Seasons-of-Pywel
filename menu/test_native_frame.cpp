@@ -315,6 +315,73 @@ void check_frame_failures()
             && backend.releases == 3 && !backend.premature_release, "device loss released the same resources twice");
 }
 
+void check_resize_request_owner()
+{
+    FrameFixture fixture;
+    NativeAlmanacFrameOwner owner{FrameFixture::window};
+    std::array<std::uint8_t, 0x580> manager{};
+    std::array<std::uint8_t, 8> wrappers{};
+    constexpr std::uint64_t wrappers_address = 0x9000;
+    put(manager, 0x578, FrameFixture::graphics_owner_address);
+    put(fixture.graphics_owner, 0x338, wrappers_address);
+    put(wrappers, 0, FrameFixture::wrapper_address);
+    NativeAlmanacResizeRequest request{fixture.creation.frame, {0xa000, manager},
+        fixture.creation.graphics_owner, {wrappers_address, wrappers}, 0x3bd52f2,
+        FrameFixture::wrapper_address, 1};
+    require(!owner.matches_resize_request(request), "unbound resize request admitted");
+    require(owner.accept_creation(fixture.creation) && owner.matches_resize_request(request),
+            "exact mode-one owner path refused");
+
+    auto wrong = request;
+    wrong.call_rva++;
+    require(!owner.matches_resize_request(wrong), "another virtual call admitted as resize");
+    wrong = request;
+    wrong.operation = 0;
+    require(!owner.matches_resize_request(wrong), "initialization mode admitted as resize");
+    wrong = request;
+    wrong.receiver++;
+    require(!owner.matches_resize_request(wrong), "another wrapper receiver admitted");
+    wrong = request;
+    wrong.manager.bytes = wrong.manager.bytes.first(0x57f);
+    require(!owner.matches_resize_request(wrong), "truncated manager admitted");
+    wrong = request;
+    wrong.graphics_owner.bytes = wrong.graphics_owner.bytes.first(0x33f);
+    require(!owner.matches_resize_request(wrong), "truncated graphics owner admitted");
+    wrong = request;
+    wrong.wrappers.bytes = wrong.wrappers.bytes.first(7);
+    require(!owner.matches_resize_request(wrong), "truncated wrapper array admitted");
+    wrong = request;
+    wrong.graphics_owner.address++;
+    require(!owner.matches_resize_request(wrong), "replacement graphics owner admitted");
+    put(manager, 0x578, FrameFixture::graphics_owner_address + 1);
+    require(!owner.matches_resize_request(request), "changed manager owner link admitted");
+    put(manager, 0x578, FrameFixture::graphics_owner_address);
+    put(fixture.graphics_owner, 0x338, wrappers_address + 1);
+    require(!owner.matches_resize_request(request), "changed wrapper array link admitted");
+    put(fixture.graphics_owner, 0x338, wrappers_address);
+    put(wrappers, 0, FrameFixture::wrapper_address + 1);
+    require(!owner.matches_resize_request(request), "another first wrapper admitted");
+    put(wrappers, 0, FrameFixture::wrapper_address);
+    put(fixture.wrapper, 0x40, FrameFixture::graphics_owner_address + 1);
+    require(!owner.matches_resize_request(request) && !owner.matches_present(fixture.present),
+            "a recycled wrapper retained the previous graphics owner");
+    put(fixture.wrapper, 0x40, FrameFixture::graphics_owner_address);
+    wrong = request;
+    wrong.frame.chain.generation++;
+    require(!owner.matches_resize_request(wrong), "another owner generation admitted");
+    wrong = request;
+    wrong.frame.queue_owner.address++;
+    require(!owner.matches_resize_request(wrong), "another queue owner admitted");
+    require(owner.matches_resize_request(request) && owner.matches_present(fixture.present),
+            "qualifying a request changed frame readiness");
+    NativeAlmanacResizeBegin begin{fixture.creation.frame, 0x40f5ad0, 1, 1};
+    require(owner.begin_resize(begin) && !owner.matches_resize_request(request),
+            "a request entered the already resizing generation");
+    put(fixture.wrapper, 0x40, FrameFixture::graphics_owner_address + 1);
+    require(owner.accept_teardown(fixture.teardown) && !owner.matches_resize_request(request),
+            "retired resize request admitted");
+}
+
 void check_resize_generation()
 {
     using Result = AlmanacFrameResult;
@@ -383,6 +450,7 @@ try {
     check_frame_owner();
     check_frame_resources();
     check_frame_failures();
+    check_resize_request_owner();
     check_resize_generation();
     std::cout << "Verified direct Almanac creation, Present ownership, fences, swap-chain resize and retirement\n";
     return 0;

@@ -182,6 +182,14 @@ That branch releases the original buffers, calls ResizeBuffers at
 returns its own success flag, so the replay requires the actual DXGI
 HRESULT at 0x40f5bb3, the matching wrapper return and a new generation.
 It refuses to resume if the old resources were still live at the call.
+The copied request matcher also identifies the preceding mode-one dispatch
+at 0x3bd52f2: manager +0x578 selects the creation-bound graphics owner,
+whose +0x338 array selects the same first swap-chain wrapper. It rejects
+initialization mode, replaced owners and stale generations. This proves
+receiver identity only. The earlier drain helper waits on CPU tasks and
+a pending counter, then calls an unresolved owner virtual method. It is
+not yet evidence that drawing is excluded or that our GPU fence retired.
+No callback has been attached at this dispatch.
 The base wrapper dispatch at 0x3bac830 calls Present and increments its
 CPU frame counter. The direct Present tail signals through the typed
 queue and updates the back-buffer index. Those observations identify

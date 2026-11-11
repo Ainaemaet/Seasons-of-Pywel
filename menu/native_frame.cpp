@@ -7,6 +7,7 @@ constexpr std::uint32_t create_for_window = 0x40f62fc;
 constexpr std::uint32_t chain4_query_return = 0x40f6378;
 constexpr std::uint32_t present_call = 0x40f6b0b;
 constexpr std::uint32_t teardown_entry = 0x40f6780;
+constexpr std::uint32_t resize_request_call = 0x3bd52f2;
 constexpr std::uint32_t resize_entry = 0x40f5ad0;
 constexpr std::uint32_t resize_dxgi_call = 0x40f5bb0;
 constexpr std::uint32_t resize_dxgi_return = 0x40f5bb3;
@@ -20,6 +21,8 @@ constexpr std::size_t wrapper_graphics_owner = 0x40;
 constexpr std::size_t wrapper_chain = 0xa8;
 constexpr std::size_t owner_queue = 0x3e8;
 constexpr std::size_t owner_factory = 0x950;
+constexpr std::size_t manager_graphics_owner = 0x578;
+constexpr std::size_t owner_wrappers = 0x338;
 
 using native_bytes::present;
 using native_bytes::value_at;
@@ -63,7 +66,8 @@ bool NativeAlmanacFrameOwner::accept_creation(const NativeAlmanacFrameCreation& 
         return false;
     }
 
-    active_ = Binding{wrapper.address, creation.returned_chain4, frame.queue_owner.address, creation.queue_argument};
+    active_ = Binding{wrapper.address, creation.returned_chain4, frame.queue_owner.address,
+                      creation.graphics_owner.address, creation.queue_argument};
     last_generation_ = frame.chain.generation;
     return true;
 }
@@ -81,7 +85,26 @@ bool NativeAlmanacFrameOwner::matches_present(const NativeAlmanacPresent& call) 
 {
     return !resizing_ && call.call_rva == present_call && (call.flags & dxgi_present_test) == 0
         && matches_chain(call.frame.chain) && call.receiver == active_->chain
+        && value_at<std::uint64_t>(call.frame.chain.wrapper.bytes, wrapper_graphics_owner) == active_->graphics_owner
         && call.frame.queue_owner.address == active_->queue_owner && matches_queue(call.frame, active_->queue);
+}
+
+bool NativeAlmanacFrameOwner::matches_resize_request(const NativeAlmanacResizeRequest& request) const noexcept
+{
+    const auto& frame = request.frame;
+    if (resizing_ || request.call_rva != resize_request_call || request.operation != 1
+        || !matches_chain(frame.chain) || request.receiver != active_->wrapper
+        || value_at<std::uint64_t>(frame.chain.wrapper.bytes, wrapper_graphics_owner) != active_->graphics_owner
+        || frame.queue_owner.address != active_->queue_owner || !matches_queue(frame, active_->queue)
+        || !present(request.manager, manager_graphics_owner + sizeof(std::uint64_t))
+        || !present(request.graphics_owner, owner_wrappers + sizeof(std::uint64_t))
+        || !present(request.wrappers, sizeof(std::uint64_t))
+        || request.graphics_owner.address != active_->graphics_owner) {
+        return false;
+    }
+    return value_at<std::uint64_t>(request.manager.bytes, manager_graphics_owner) == active_->graphics_owner
+        && value_at<std::uint64_t>(request.graphics_owner.bytes, owner_wrappers) == request.wrappers.address
+        && value_at<std::uint64_t>(request.wrappers.bytes, 0) == active_->wrapper;
 }
 
 bool NativeAlmanacFrameOwner::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
@@ -125,6 +148,7 @@ bool NativeAlmanacFrameOwner::accept_resize(const NativeAlmanacResizeEnd& resize
     if (resize.dxgi_result < 0 || frame.chain.generation <= last_generation_
         || !present(wrapper, wrapper_chain + sizeof(active_->chain)) || wrapper.address != active_->wrapper
         || value_at<std::uint64_t>(wrapper.bytes, wrapper_window) != game_window_
+        || value_at<std::uint64_t>(wrapper.bytes, wrapper_graphics_owner) != active_->graphics_owner
         || value_at<std::uint64_t>(wrapper.bytes, wrapper_chain) != active_->chain
         || frame.queue_owner.address != active_->queue_owner || !matches_queue(frame, active_->queue)) {
         return false;

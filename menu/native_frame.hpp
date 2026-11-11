@@ -48,6 +48,18 @@ struct NativeAlmanacTeardown {
     std::uint32_t entry_rva;
 };
 
+// Copied owner path at the specific mode-one virtual dispatch. This identifies
+// the pending receiver only; it does not prove worker exclusion or GPU retirement.
+struct NativeAlmanacResizeRequest {
+    NativeAlmanacFrameCopy frame;
+    CopiedNativeBytes manager;
+    CopiedNativeBytes graphics_owner;
+    CopiedNativeBytes wrappers;
+    std::uint32_t call_rva;
+    std::uint64_t receiver;
+    std::uint8_t operation;
+};
+
 struct NativeAlmanacResizeBegin {
     NativeAlmanacFrameCopy frame;
     std::uint32_t entry_rva;
@@ -79,6 +91,7 @@ public:
     explicit NativeAlmanacFrameOwner(std::uint64_t game_window) noexcept;
     bool accept_creation(const NativeAlmanacFrameCreation& creation) noexcept;
     bool matches_present(const NativeAlmanacPresent& present) const noexcept;
+    bool matches_resize_request(const NativeAlmanacResizeRequest& request) const noexcept;
     bool begin_resize(const NativeAlmanacResizeBegin& resize) noexcept;
     bool observe_resize_call(const NativeAlmanacResizeDispatch& resize, bool old_resources_released) noexcept;
     bool accept_resize(const NativeAlmanacResizeEnd& resize) noexcept;
@@ -89,6 +102,7 @@ private:
         std::uint64_t wrapper;
         std::uint64_t chain;
         std::uint64_t queue_owner;
+        std::uint64_t graphics_owner;
         std::uint64_t queue;
     };
 
