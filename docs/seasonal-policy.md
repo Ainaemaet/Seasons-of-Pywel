@@ -647,8 +647,14 @@ before 0xb08790 calls the follow-on consumer. In its eligible
 support path, R8 contains physics and RAX the support record. The
 native read at 0xb0275b puts the primary key into R14. At 0xb02762
 the key is still primary, before the all-ones test and the alternate
-key load at 0xb02768. This gives a copied-register observation for
-one branch. It does not supply the subkey or active body membership.
+key load at 0xb02768. The replay records the movement call first,
+then requires the same physics and support record after completion.
+The two callees' stack frames place the physics call at movement
+RSP minus 0x1a0 and the key read at movement RSP minus 0x80. A
+consumer observation must match both the movement owner and the
+caller's return. It can confirm the primary key once. A subsequent
+movement call, publisher or reported loss discards the expectation.
+This observation supplies no fresh subkey or body membership.
 The consumer releases its initial actor guard at 0xb026e1 before the
 key read. The later entity lookup does not protect that earlier read.
 

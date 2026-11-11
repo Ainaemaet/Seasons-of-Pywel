@@ -381,7 +381,13 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         return trace.complete(boundary, {physics_address, completed_physics}, {support_address, completed_support},
                               completion.player, current, active, world);
     };
+    constexpr NativeWaterMovementCall movement_call{0xb08784, call.stack + 0x1a0, owner_address};
+    const NativeWaterPrimaryKeyRead key_read{
+        0xb02762, 0xb08795, movement_call.stack - 0x80, owner_address, physics_address,
+        support_address, surface.body_key
+    };
     const auto start_with_support = [&] {
+        require(trace.movement_call(movement_call), "trace refused the verified movement caller");
         require(trace.begin(call), "physics trace did not admit the verified update call");
         const auto stamp = trace.publisher(primary);
         require(stamp && stamp->sequence == 1 && trace.observe(*stamp, token, active, player_copy, world),
@@ -394,6 +400,38 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(traced && traced->update_invocation == first_stamp.update && traced->publication_sequence == 1
             && traced->support.key == surface.body_key, "completed trace did not return the copied support values");
     require(!finish(after), "the same update was completed twice");
+    require(trace.confirm_primary_key(key_read), "the native consumer did not confirm the completed primary key");
+    require(!trace.confirm_primary_key(key_read), "the same primary key read was confirmed twice");
+
+    const auto reject_key = [&](auto alter, const char* failure) {
+        start_with_support();
+        require(finish(after).has_value(), "the update did not produce a primary-key expectation");
+        auto changed = key_read;
+        alter(changed);
+        require(!trace.confirm_primary_key(changed) && !trace.confirm_primary_key(key_read), failure);
+    };
+    reject_key([](auto& read) { read.rva = 0xb0276f; }, "the alternate-key route confirmed the primary key");
+    reject_key([](auto& read) { ++read.caller_return_rva; }, "another caller confirmed the primary key");
+    reject_key([](auto& read) { read.stack -= 0x10; }, "another consumer frame confirmed the primary key");
+    reject_key([](auto& read) { ++read.movement_owner; }, "another movement owner confirmed the primary key");
+    reject_key([](auto& read) { ++read.physics; }, "another physics receiver confirmed the primary key");
+    reject_key([](auto& read) { ++read.record; }, "another support record confirmed the primary key");
+    reject_key([](auto& read) { read.key = UINT64_MAX; }, "a cleared key confirmed the primary key");
+
+    start_with_support();
+    require(finish(after).has_value(), "the update before the next movement call did not complete");
+    require(trace.movement_call(movement_call) && !trace.confirm_primary_key(key_read),
+            "a new movement invocation without physics reused an earlier support key");
+
+    start_with_support();
+    require(finish(after).has_value(), "the update before the unpaired publisher did not complete");
+    require(!trace.publisher(primary) && !trace.confirm_primary_key(key_read),
+            "an intervening publisher left an old primary-key expectation active");
+
+    start_with_support();
+    require(finish(after).has_value(), "the update before reported loss did not complete");
+    trace.report_loss();
+    require(!trace.confirm_primary_key(key_read), "a lost observation left an old primary-key expectation active");
 
     start_with_support();
     completed_actor[0x94] = 0;

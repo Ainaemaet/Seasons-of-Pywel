@@ -407,6 +407,7 @@ struct ObservedPlayerWaterSupport {
     std::uint64_t actor;
     std::uint64_t session;
     std::uint64_t selected_user;
+    std::uint64_t movement_owner;
     std::uint64_t update_invocation;
     std::uint64_t publication_sequence;
 };
@@ -450,6 +451,22 @@ struct NativeWaterPublisherEntry {
     std::uint64_t packet;
 };
 
+struct NativeWaterMovementCall {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t movement_owner;
+};
+
+struct NativeWaterPrimaryKeyRead {
+    std::uint32_t rva;
+    std::uint32_t caller_return_rva;
+    std::uint64_t stack;
+    std::uint64_t movement_owner;
+    std::uint64_t physics;
+    std::uint64_t record;
+    std::uint64_t key;
+};
+
 struct WaterSupportPublicationStamp {
     std::uint64_t update;
     std::uint64_t sequence;
@@ -465,6 +482,9 @@ public:
     NativeWaterSupportTrace(const NativeWaterSupportTrace&) = delete;
     NativeWaterSupportTrace& operator=(const NativeWaterSupportTrace&) = delete;
 
+    // Supply every movement call on this route before its nested physics
+    // call. A missed movement call or publisher must be reported as loss.
+    bool movement_call(NativeWaterMovementCall call) noexcept;
     bool begin(NativeWaterPhysicsBoundary entry) noexcept;
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
     bool observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
@@ -472,12 +492,17 @@ public:
                  const NativePhysicsWorldCopy& world) noexcept;
     std::optional<ObservedPlayerWaterSupport> complete(
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-        const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
-        const NativePhysicsWorldCopy& world) noexcept;
+        const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
+        const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept;
+    // One-shot corroboration on the native consumer's primary-key branch.
+    // This does not revalidate body membership or the selected player.
+    bool confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept;
     void report_loss() noexcept;
 
 private:
+    std::optional<NativeWaterMovementCall> movement_;
     std::optional<NativeWaterPhysicsBoundary> entry_;
+    std::optional<NativeWaterPrimaryKeyRead> expected_key_read_;
     WaterSupportPublicationStamp stamp_{};
     std::uint64_t packet_ = 0;
     bool lost_ = false;
