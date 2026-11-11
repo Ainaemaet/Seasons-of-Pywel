@@ -435,6 +435,52 @@ bool matches_completed_native_player_water_support(
     const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterPhysicsBoundary {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t physics;
+};
+
+struct NativeWaterPublisherEntry {
+    NativeWaterPhysicsBoundary entry;
+    std::uint32_t caller_return_rva;
+    std::uint64_t packet;
+};
+
+struct WaterSupportPublicationStamp {
+    std::uint64_t update;
+    std::uint64_t sequence;
+
+    bool operator==(const WaterSupportPublicationStamp&) const = default;
+};
+
+// One instance per observing thread. Native boundaries and snapshots are
+// supplied by the caller. This stores values and never reads native memory.
+class NativeWaterSupportTrace {
+public:
+    NativeWaterSupportTrace() = default;
+    NativeWaterSupportTrace(const NativeWaterSupportTrace&) = delete;
+    NativeWaterSupportTrace& operator=(const NativeWaterSupportTrace&) = delete;
+
+    bool begin(NativeWaterPhysicsBoundary entry) noexcept;
+    std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
+    bool observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
+                 const NativeWaterMembershipCopy& active, NativePlayerWaterSupportCopy copy,
+                 const NativePhysicsWorldCopy& world) noexcept;
+    std::optional<ObservedPlayerWaterSupport> complete(
+        NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
+        const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+        const NativePhysicsWorldCopy& world) noexcept;
+    void report_loss() noexcept;
+
+private:
+    std::optional<NativeWaterPhysicsBoundary> entry_;
+    WaterSupportPublicationStamp stamp_{};
+    std::uint64_t packet_ = 0;
+    bool lost_ = false;
+    std::optional<ObservedPlayerWaterSupport> sample_;
+};
+
 struct NativeActorPhysicsModeWriteCopy {
     std::uint64_t image_base;
     std::uint32_t update_return_rva;

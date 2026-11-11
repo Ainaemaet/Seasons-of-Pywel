@@ -348,6 +348,71 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(!matches_completed_native_player_water_support(*observed, completion, current, later_active, world),
             "a recycled final body handle was accepted");
 
+    NativeWaterSupportTrace trace;
+    constexpr NativeWaterPhysicsBoundary call{0x9667bb, 0xa10000, physics_address};
+    constexpr NativeWaterPhysicsBoundary after{0x9667c0, call.stack, physics_address};
+    constexpr NativeWaterPublisherEntry primary{{0x397f710, call.stack - 0x100, physics_address},
+                                               0x397f112, contact_address};
+    const auto finish = [&](NativeWaterPhysicsBoundary boundary) {
+        return trace.complete(boundary, {physics_address, completed_physics}, {support_address, completed_support},
+                              current, active, world);
+    };
+    const auto start_with_support = [&] {
+        require(trace.begin(call), "physics trace did not admit the verified update call");
+        const auto stamp = trace.publisher(primary);
+        require(stamp && stamp->sequence == 1 && trace.observe(*stamp, token, active, player_copy, world),
+                "physics trace failed to collect its first support publication");
+        return *stamp;
+    };
+
+    const auto first_stamp = start_with_support();
+    const auto traced = finish(after);
+    require(traced && traced->update_invocation == first_stamp.update && traced->publication_sequence == 1
+            && traced->support.key == surface.body_key, "completed trace did not return the copied support values");
+    require(!finish(after), "the same update was completed twice");
+
+    const auto stale_stamp = start_with_support();
+    auto reset = primary;
+    reset.caller_return_rva = 0x3977d55;
+    require(!trace.publisher(reset), "a reset was admitted as a selected support sample");
+    require(!trace.observe(stale_stamp, token, active, player_copy, world) && !finish(after),
+            "the late reset failed to discard the earlier support");
+
+    start_with_support();
+    trace.publisher(reset);
+    const auto new_stamp = trace.publisher(primary);
+    require(new_stamp && new_stamp->sequence == 3 && trace.observe(*new_stamp, token, active, player_copy, world)
+            && finish(after), "a later qualified publication did not supersede a reset");
+
+    start_with_support();
+    trace.report_loss();
+    require(!finish(after), "a trace with a lost event was published");
+
+    start_with_support();
+    auto unknown = primary;
+    ++unknown.caller_return_rva;
+    require(!trace.publisher(unknown) && !finish(after), "an unknown nested publisher was ignored");
+
+    start_with_support();
+    auto wrong_return = after;
+    wrong_return.stack -= 0x100;
+    require(!finish(wrong_return) && !finish(after), "a nested return did not invalidate the trace");
+
+    start_with_support();
+    require(!trace.begin(call) && !finish(after), "a re-entrant outer update was accepted");
+
+    start_with_support();
+    current.reset();
+    require(!finish(after), "retired support survived through trace completion");
+    current = token;
+
+    require(trace.begin(call), "trace did not recover after the completed retired update");
+    const auto packet_stamp = trace.publisher(primary);
+    auto wrong_packet = player_copy;
+    ++wrong_packet.support.publication_packet;
+    require(packet_stamp && !trace.observe(*packet_stamp, token, active, wrong_packet, world) && !finish(after),
+            "support from a different packet was accepted");
+
     put(movement, 0x68, player.actor.address + 1);
     require(!match_player(player_copy), "movement owned by a different actor was accepted");
     put(movement, 0x68, player.actor.address);

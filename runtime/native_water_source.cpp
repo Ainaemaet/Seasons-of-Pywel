@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <utility>
 
 namespace pywel {
 namespace {
@@ -67,6 +68,11 @@ constexpr std::uint32_t support_movement_return = 0xb08789;
 constexpr std::uint32_t support_physics_update_return = 0x9667c0;
 constexpr std::uint32_t support_substep_return = 0x3983475;
 constexpr std::uint32_t support_step_return = 0x397b01c;
+constexpr std::uint32_t support_physics_update_call = 0x9667bb;
+constexpr std::uint32_t support_publisher_entry = 0x397f710;
+constexpr std::array<std::uint32_t, 6> support_publisher_callers{
+    0x1313e4e, 0x3977d55, 0x397e809, support_publication_return, 0x3981d17, 0x398322b
+};
 constexpr std::size_t physics_mode_offset = 0x2ee;
 constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
 constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
@@ -908,6 +914,95 @@ bool matches_completed_native_player_water_support(
         && value_at<std::uint32_t>(support, 0x1d0) == published.subkey
         && active.body.address == hit.body && value_at<std::uint32_t>(active.body.bytes, 0x50) == hit.handle
         && hit.top_shape != 0 && value_at<std::uint64_t>(active.body.bytes, 0x78) == hit.top_shape;
+}
+
+bool NativeWaterSupportTrace::begin(NativeWaterPhysicsBoundary entry) noexcept
+{
+    if (entry_) {
+        report_loss();
+        return false;
+    }
+    if (entry.rva != support_physics_update_call || entry.stack == 0 || entry.physics == 0
+        || stamp_.update == max_address) {
+        return false;
+    }
+    entry_ = entry;
+    ++stamp_.update;
+    stamp_.sequence = 0;
+    lost_ = false;
+    return true;
+}
+
+std::optional<WaterSupportPublicationStamp> NativeWaterSupportTrace::publisher(
+    NativeWaterPublisherEntry event) noexcept
+{
+    if (!entry_ || lost_) {
+        return std::nullopt;
+    }
+    if (event.entry.rva != support_publisher_entry || event.entry.physics != entry_->physics
+        || event.entry.stack == 0 || event.entry.stack >= entry_->stack || event.packet == 0
+        || std::ranges::find(support_publisher_callers, event.caller_return_rva) == support_publisher_callers.end()
+        || stamp_.sequence == max_address) {
+        report_loss();
+        return std::nullopt;
+    }
+
+    ++stamp_.sequence;
+    sample_.reset();
+    packet_ = 0;
+    if (event.caller_return_rva != support_publication_return) {
+        return std::nullopt;
+    }
+    packet_ = event.packet;
+    return stamp_;
+}
+
+bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
+                                     const NativeWaterMembershipCopy& active, NativePlayerWaterSupportCopy copy,
+                                     const NativePhysicsWorldCopy& world) noexcept
+{
+    if (!entry_ || lost_ || stamp != stamp_ || packet_ == 0
+        || copy.support.publication_packet != packet_ || copy.physics_receiver != entry_->physics) {
+        return false;
+    }
+    packet_ = 0;
+    copy.update_invocation = stamp_.update;
+    copy.publication_sequence = stamp_.sequence;
+    sample_ = match_native_player_water_support(token, active, copy, world);
+    return sample_.has_value();
+}
+
+std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
+    NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
+    const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    if (!entry_) {
+        return std::nullopt;
+    }
+    if (boundary.rva != support_physics_update_return || boundary.stack != entry_->stack
+        || boundary.physics != entry_->physics) {
+        report_loss();
+        return std::nullopt;
+    }
+
+    entry_.reset();
+    packet_ = 0;
+    auto sample = std::exchange(sample_, std::nullopt);
+    const NativeWaterSupportCompletionCopy completion{
+        stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support
+    };
+    if (lost_ || !sample || !matches_completed_native_player_water_support(*sample, completion, current, active, world)) {
+        return std::nullopt;
+    }
+    return sample;
+}
+
+void NativeWaterSupportTrace::report_loss() noexcept
+{
+    lost_ = true;
+    sample_.reset();
+    packet_ = 0;
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

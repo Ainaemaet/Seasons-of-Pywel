@@ -622,6 +622,18 @@ lifetime invalidates completion. The replay checks protected copies
 supplied by its caller. The actor guards already released before the
 physics call, so this return alone does not authorize a native read.
 
+The offline trace accepts an outer call at 0x9667bb and its return at
+0x9667c0 with the same original stack and physics receiver. Inside
+that interval, the publisher at 0x397f710 receives physics in RCX,
+the packet in RDX, and its caller return at the top of the native stack.
+The six verified direct callers all advance the publication sequence.
+A later publisher clears the previous sample even if the bytes happen
+to stay equal. Only the selected substep caller can supply a new
+qualified sample. Unknown sites, mismatched receivers, lost events
+and nested outer updates invalidate the trace. The trace stores copied
+identities and results. A live adapter still needs safe copies of
+selection, the completed support record and the current body lifetime.
+
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370
 establishes its movement link through actor +0x68, component +0x40,
