@@ -49,6 +49,8 @@ constexpr std::array<Site, water_update_relay_count> water_update_sites{{
     {support_physics_update_call, 5, {0xe8, 0x60, 0xc7, 0x01, 0x03}, ReplayKind::call, 0x3982f20},
     {support_physics_return_capture, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
     {support_publisher_capture, 7, {0x80, 0xb9, 0xee, 0x02, 0x00, 0x00, 0x00}},
+    {support_after_key_store, 7, {0x48, 0x8b, 0x8b, 0xc0, 0x02, 0, 0}},
+    {support_subkey_tail_capture, 6, {0x89, 0x83, 0x24, 0x05, 0, 0}},
 }};
 
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
@@ -210,10 +212,25 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
     auto relays = plan_relays(water_update_sites, image_base, placements, read, context);
     constexpr std::array<std::uint8_t, 8> stack_address{0x4c, 0x8d, 0x9c, 0x24, 0x80, 1, 0, 0};
     constexpr std::array<std::uint8_t, 9> publisher_prologue{0x40, 0x53, 0x55, 0x41, 0x54, 0x48, 0x83, 0xec, 0x40};
+    constexpr std::uint32_t key_store = support_after_key_store - 3;
+    constexpr std::array<std::uint8_t, 3> key_write{0x48, 0x89, 0x01};
+    constexpr std::uint32_t subkey_load = support_after_key_store + 7;
+    constexpr std::array<std::uint8_t, 17> subkey_path{
+        0x8b, 0x87, 0x80, 0, 0, 0,       // mov eax, [rdi+0x80]
+        0x89, 0x81, 0xd0, 0x01, 0, 0,   // mov [rcx+0x1d0], eax
+        0xe9, 0x86, 0, 0, 0,            // jmp to the shared tail
+    };
+    constexpr std::uint32_t shared_tail = 0x397fa62;
+    static_assert(subkey_load + subkey_path.size() + 0x86 == shared_tail);
+    constexpr std::array<std::uint8_t, 8> tail_registers{0x8b, 0x47, 0x54, 0x48, 0x8b, 0x74, 0x24, 0x60};
+    static_assert(shared_tail + tail_registers.size() == support_subkey_tail_capture);
     static_assert(support_physics_update_return + stack_address.size() == support_physics_return_capture);
     static_assert(support_publisher_entry + publisher_prologue.size() == support_publisher_capture);
     if (!relays || !match_original(support_physics_update_return, stack_address, read, context)
-        || !match_original(support_publisher_entry, publisher_prologue, read, context)) {
+        || !match_original(support_publisher_entry, publisher_prologue, read, context)
+        || !match_original(key_store, key_write, read, context)
+        || !match_original(subkey_load, subkey_path, read, context)
+        || !match_original(shared_tail, tail_registers, read, context)) {
         return std::nullopt;
     }
     return relays;

@@ -79,7 +79,6 @@ constexpr std::uint32_t support_classification_return = 0x1311bf8;
 constexpr std::uint32_t support_publication_return = 0x397f112;
 constexpr std::uint32_t support_key_store = 0x397f9c1;
 constexpr std::uint32_t support_subkey_store = 0x397f9d1;
-constexpr std::uint32_t support_after_key_store = 0x397f9c4;
 constexpr std::uint32_t support_after_subkey_store = 0x397f9d7;
 constexpr std::uint32_t support_scheduled_return = 0x99947b;
 constexpr std::uint32_t support_consumer_return = 0xb08795;
@@ -1221,11 +1220,69 @@ std::optional<WaterSupportPublicationStamp> NativeWaterSupportTrace::publisher(
     ++stamp_.sequence;
     sample_.reset();
     support_publisher_.reset();
+    pending_key_.reset();
     if (event.caller_return_rva != support_publication_return) {
         return std::nullopt;
     }
     support_publisher_ = event;
     return stamp_;
+}
+
+namespace {
+
+bool matches_support_publisher_frame(const NativeWaterPublisherEntry& publisher,
+                                     const NativeWaterPhysicsBoundary& boundary,
+                                     std::uint64_t packet) noexcept
+{
+    return publisher.entry.stack > support_publisher_frame_bytes
+        && boundary.stack == publisher.entry.stack - support_publisher_frame_bytes
+        && boundary.physics == publisher.entry.physics && packet == publisher.packet;
+}
+
+}  // namespace
+
+bool NativeWaterSupportTrace::capture_key(NativeWaterSupportStoreResult key) noexcept
+{
+    if (!support_publisher_) {
+        return false;
+    }
+    if (pending_key_ || key.boundary.rva != support_after_key_store
+        || !matches_support_publisher_frame(*support_publisher_, key.boundary, key.packet)
+        || key.record_register <= 0x1c0 || key.record_register > max_address - 0x13
+        || key.value == max_address) {
+        report_loss();
+        return false;
+    }
+    pending_key_ = key;
+    return true;
+}
+
+std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
+    NativeWaterSupportStoreTail tail, NativeRangeReader read, void* context) noexcept
+{
+    const auto key = std::exchange(pending_key_, std::nullopt);
+    if (!support_publisher_) {
+        return std::nullopt;
+    }
+    if (!key) {
+        support_publisher_.reset();
+        return std::nullopt;
+    }
+    if (tail.boundary.rva != support_subkey_tail_capture
+        || !matches_support_publisher_frame(*support_publisher_, tail.boundary, tail.packet)
+        || tail.record != key->record_register - 0x1c0 || !read) {
+        report_loss();
+        return std::nullopt;
+    }
+
+    std::array<std::uint8_t, sizeof(std::uint32_t)> subkey{};
+    if (read(context, tail.record + 0x1d0, subkey) != subkey.size()) {
+        report_loss();
+        return std::nullopt;
+    }
+    return NativeWaterSupportStores{
+        *key, {tail.boundary, tail.packet, tail.record, value_at<std::uint32_t>(subkey, 0)}
+    };
 }
 
 bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
@@ -1237,14 +1294,13 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
         return false;
     }
     const auto publisher = *std::exchange(support_publisher_, std::nullopt);
-    const auto matches_frame = [&](const NativeWaterSupportStoreResult& store) {
-        return store.boundary.stack == publisher.entry.stack - support_publisher_frame_bytes
-            && store.boundary.physics == publisher.entry.physics && store.packet == publisher.packet;
-    };
-    if (publisher.entry.stack <= support_publisher_frame_bytes
-        || copy.support.publication_packet != publisher.packet || copy.physics_receiver != entry_->physics
-        || stores.key.boundary.rva != support_after_key_store || !matches_frame(stores.key)
-        || stores.subkey.boundary.rva != support_after_subkey_store || !matches_frame(stores.subkey)) {
+    pending_key_.reset();
+    if (copy.support.publication_packet != publisher.packet || copy.physics_receiver != entry_->physics
+        || stores.key.boundary.rva != support_after_key_store
+        || !matches_support_publisher_frame(publisher, stores.key.boundary, stores.key.packet)
+        || (stores.subkey.boundary.rva != support_after_subkey_store
+            && stores.subkey.boundary.rva != support_subkey_tail_capture)
+        || !matches_support_publisher_frame(publisher, stores.subkey.boundary, stores.subkey.packet)) {
         return false;
     }
 
@@ -1280,6 +1336,7 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
 
     entry_.reset();
     support_publisher_.reset();
+    pending_key_.reset();
     const auto movement = std::exchange(movement_, std::nullopt);
     auto sample = std::exchange(sample_, std::nullopt);
     const NativeWaterSupportCompletionCopy completion{
@@ -1313,6 +1370,7 @@ void NativeWaterSupportTrace::report_loss() noexcept
     expected_key_read_.reset();
     sample_.reset();
     support_publisher_.reset();
+    pending_key_.reset();
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(

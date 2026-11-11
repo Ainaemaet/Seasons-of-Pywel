@@ -481,12 +481,14 @@ void verify_water_update_gateway()
     constexpr auto publisher_stack = stack - 0x280;
     constexpr auto packet = publisher_stack + 0x68;
     constexpr std::array<WindowsFieldRelayPlacement, water_update_relay_count> placements{{
-        {support_movement_call, base - 0x4000, 1024},
-        {support_physics_update_call, base - 0x3000, 1024},
-        {support_physics_return_capture, base - 0x2000, 1024},
-        {support_publisher_capture, base - 0x1000, 1024},
+        {support_movement_call, base - 0x6000, 1024},
+        {support_physics_update_call, base - 0x5000, 1024},
+        {support_physics_return_capture, base - 0x4000, 1024},
+        {support_publisher_capture, base - 0x3000, 1024},
+        {support_after_key_store, base - 0x2000, 1024},
+        {support_subkey_tail_capture, base - 0x1000, 1024},
     }};
-    struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 9> bytes; };
+    struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
     static constexpr std::array code{
         Code{0xb08784, 5, {0xe8, 0xc7, 0xdc, 0xe5, 0xff}},
         Code{0x9667bb, 5, {0xe8, 0x60, 0xc7, 0x01, 0x03}},
@@ -494,6 +496,11 @@ void verify_water_update_gateway()
         Code{0x9667c8, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
         Code{0x397f710, 9, {0x40, 0x53, 0x55, 0x41, 0x54, 0x48, 0x83, 0xec, 0x40}},
         Code{0x397f719, 7, {0x80, 0xb9, 0xee, 0x02, 0, 0, 0}},
+        Code{0x397f9c1, 3, {0x48, 0x89, 0x01}},
+        Code{0x397f9c4, 7, {0x48, 0x8b, 0x8b, 0xc0, 0x02, 0, 0}},
+        Code{0x397f9cb, 17, {0x8b, 0x87, 0x80, 0, 0, 0, 0x89, 0x81, 0xd0, 1, 0, 0, 0xe9, 0x86, 0, 0, 0}},
+        Code{0x397fa62, 8, {0x8b, 0x47, 0x54, 0x48, 0x8b, 0x74, 0x24, 0x60}},
+        Code{0x397fa6a, 6, {0x89, 0x83, 0x24, 0x05, 0, 0}},
     };
     struct Capture {
         WaterUpdateEvent last{};
@@ -532,8 +539,10 @@ void verify_water_update_gateway()
     WindowsWaterUpdateGatewayBinding binding(base, GetCurrentThreadId(), read, deliver, &capture);
     const auto plan = plan_windows_water_update_relays(placements, binding, read, &capture);
     require(plan && capture.stack_reads == 0 && (*plan)[2].code.resume[8] == 0xc3
-                && (*plan)[3].code.resume[7] == 0xc3, "could not plan the exact four support capture sites");
-    for (const auto rva : {support_physics_update_return, support_publisher_entry}) {
+                && (*plan)[3].code.resume[7] == 0xc3 && (*plan)[4].code.resume[7] == 0xc3
+                && (*plan)[5].code.resume[6] == 0xc3, "could not plan the six support capture sites");
+    for (const auto rva : {support_physics_update_return, support_publisher_entry,
+                           0x397f9c1u, 0x397f9cbu, 0x397fa62u}) {
         capture.altered_rva = rva;
         require(!plan_windows_water_update_relays(placements, binding, read, &capture),
                 "a changed native stack anchor admitted the update plan");
@@ -566,6 +575,25 @@ void verify_water_update_gateway()
                 && publisher->packet == packet && publisher->caller_return_rva == 0x397f112,
             "publisher capture lost the incoming registers or native return slot");
 
+    constexpr std::uint64_t record = 0x550000, key_value = 0x320001;
+    snapshot.gpr[0] = key_value;
+    snapshot.gpr[1] = physics;
+    snapshot.gpr[2] = record + 0x1c0;
+    snapshot.gpr[6] = packet;
+    observe(support_after_key_store, publisher_stack);
+    const auto* key = std::get_if<NativeWaterSupportStoreResult>(&capture.last);
+    require(key && key->boundary.rva == support_after_key_store && key->boundary.stack == publisher_stack
+                && key->boundary.physics == physics && key->packet == packet
+                && key->record_register == record + 0x1c0 && key->value == key_value,
+            "positive key capture did not preserve RBX, RDI, RCX and RAX");
+    snapshot.gpr[0] = 0;
+    snapshot.gpr[2] = record;
+    observe(support_subkey_tail_capture, publisher_stack);
+    const auto* tail = std::get_if<NativeWaterSupportStoreTail>(&capture.last);
+    require(tail && tail->boundary.rva == support_subkey_tail_capture && tail->boundary.stack == publisher_stack
+                && tail->boundary.physics == physics && tail->packet == packet && tail->record == record,
+            "shared-tail capture lost the record or incorrectly treated EAX as the stored subkey");
+
     snapshot.gpr[2] = 0;
     snapshot.gpr[5] = physics;
     observe(support_physics_return_capture, stack);
@@ -581,7 +609,7 @@ void verify_water_update_gateway()
     require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
     std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
     foreign.join();
-    require(capture.deliveries == 6 && capture.stack_reads == 5, "a foreign thread reached the support capture sink");
+    require(capture.deliveries == 8 && capture.stack_reads == 5, "a foreign thread reached the support capture sink");
 }
 
 void verify_bound_gateway()

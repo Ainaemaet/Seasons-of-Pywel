@@ -504,6 +504,60 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     reject_store([](auto& result) { ++result.key.value; }, "stored key disagreed with the selected hit");
     reject_store([](auto& result) { ++result.subkey.value; }, "stored subkey disagreed with the selected hit");
 
+    struct TailRead {
+        std::uint64_t at;
+        std::uint32_t value;
+        unsigned calls = 0;
+        bool short_read = false;
+    } read_subkey{support_address + 0x1d0, subkey};
+    const auto read_tail = [](void* context, std::uint64_t address,
+                              std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& copy = *static_cast<TailRead*>(context);
+        ++copy.calls;
+        if (copy.short_read || address != copy.at || out.size() != sizeof(copy.value)) {
+            return 0;
+        }
+        std::memcpy(out.data(), &copy.value, out.size());
+        return out.size();
+    };
+    const NativeWaterSupportStoreTail tail{
+        {support_subkey_tail_capture, primary.entry.stack - 0x58, physics_address}, contact_address, support_address
+    };
+    const auto start_publisher = [&] {
+        require(trace.movement_call(movement_call) && trace.begin(call),
+                "trace could not start the native publisher capture");
+        const auto stamp = trace.publisher(primary);
+        require(stamp.has_value(), "trace could not enter the positive publisher");
+        return *stamp;
+    };
+    start_publisher();
+    require(!trace.capture_subkey(tail, read_tail, &read_subkey) && read_subkey.calls == 0
+                && !trace.capture_key(stores.key) && !finish(after),
+            "the shared tail without a positive store kept its publisher active");
+    const auto tail_stamp = start_publisher();
+    require(trace.capture_key(stores.key), "trace did not latch the actual primary store");
+    const auto paired = trace.capture_subkey(tail, read_tail, &read_subkey);
+    require(paired && paired->subkey.value == subkey && read_subkey.calls == 1
+                && trace.observe(tail_stamp, token, active, player_copy, *paired, world)
+                && !trace.capture_subkey(tail, read_tail, &read_subkey) && finish(after),
+            "the paired store capture did not yield the completed support");
+
+    start_publisher();
+    auto crossed_tail = tail;
+    ++crossed_tail.record;
+    require(trace.capture_key(stores.key) && !trace.capture_subkey(crossed_tail, read_tail, &read_subkey)
+                && read_subkey.calls == 1 && !finish(after), "a crossed record was read or completed");
+    start_publisher();
+    auto reset_publication = primary;
+    reset_publication.caller_return_rva = 0x3977d55;
+    require(trace.capture_key(stores.key) && !trace.publisher(reset_publication)
+                && !trace.capture_subkey(tail, read_tail, &read_subkey)
+                && read_subkey.calls == 1 && !finish(after), "a reset publisher reused an older key");
+    start_publisher();
+    read_subkey.short_read = true;
+    require(trace.capture_key(stores.key) && !trace.capture_subkey(tail, read_tail, &read_subkey)
+                && read_subkey.calls == 2 && !finish(after), "a short subkey read completed support");
+
     const auto first_stamp = start_with_support();
     const auto traced = finish(after);
     require(traced && traced->update_invocation == first_stamp.update && traced->publication_sequence == 1

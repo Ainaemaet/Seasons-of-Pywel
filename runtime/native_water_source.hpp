@@ -605,6 +605,8 @@ inline constexpr std::uint32_t support_physics_update_return = 0x9667c0;
 inline constexpr std::uint32_t support_physics_return_capture = 0x9667c8;
 inline constexpr std::uint32_t support_publisher_entry = 0x397f710;
 inline constexpr std::uint32_t support_publisher_capture = 0x397f719;
+inline constexpr std::uint32_t support_after_key_store = 0x397f9c4;
+inline constexpr std::uint32_t support_subkey_tail_capture = 0x397fa6a;
 inline constexpr std::uint64_t support_physics_frame_bytes = 0x1a0;
 inline constexpr std::uint64_t support_publisher_frame_bytes = 0x58;
 
@@ -622,10 +624,17 @@ struct NativeWaterPublisherEntry {
 
 struct NativeWaterSupportStoreResult {
     NativeWaterPhysicsBoundary boundary;
-    // RDI, RCX and RAX immediately after the native store.
+    // RDI, RCX and the stored value. The subkey tail reads the value from
+    // the record because the intervening instructions overwrite EAX.
     std::uint64_t packet;
     std::uint64_t record_register;
     std::uint64_t value;
+};
+
+struct NativeWaterSupportStoreTail {
+    NativeWaterPhysicsBoundary boundary;
+    std::uint64_t packet;
+    std::uint64_t record;
 };
 
 // Both results are captured in order inside the pending publisher invocation.
@@ -658,7 +667,8 @@ struct WaterSupportPublicationStamp {
 };
 
 // One instance per observing thread. Native boundaries and snapshots are
-// supplied by the caller. This stores values and never reads native memory.
+// supplied by the caller. Only the paired store tail can request a native
+// read, bounded to the subkey of its matching publisher record.
 class NativeWaterSupportTrace {
 public:
     NativeWaterSupportTrace() = default;
@@ -670,6 +680,9 @@ public:
     bool movement_call(NativeWaterMovementCall call) noexcept;
     bool begin(NativeWaterPhysicsBoundary entry) noexcept;
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
+    bool capture_key(NativeWaterSupportStoreResult key) noexcept;
+    std::optional<NativeWaterSupportStores> capture_subkey(
+        NativeWaterSupportStoreTail tail, NativeRangeReader read, void* context) noexcept;
     bool observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
                  const NativeWaterMembershipCopy& active, NativePlayerWaterSupportCopy copy,
                  const NativeWaterSupportStores& stores, const NativePhysicsWorldCopy& world) noexcept;
@@ -688,6 +701,7 @@ private:
     std::optional<NativeWaterPrimaryKeyRead> expected_key_read_;
     WaterSupportPublicationStamp stamp_{};
     std::optional<NativeWaterPublisherEntry> support_publisher_;
+    std::optional<NativeWaterSupportStoreResult> pending_key_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;
 };

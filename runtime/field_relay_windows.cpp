@@ -165,6 +165,15 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
             *caller, snapshot.gpr[3]
         };
     }
+    case support_after_key_store:
+        return NativeWaterSupportStoreResult{
+            {support_after_key_store, snapshot.rsp, snapshot.gpr[1]},
+            snapshot.gpr[6], snapshot.gpr[2], snapshot.gpr[0]
+        };
+    case support_subkey_tail_capture:
+        return NativeWaterSupportStoreTail{
+            {support_subkey_tail_capture, snapshot.rsp, snapshot.gpr[1]}, snapshot.gpr[6], snapshot.gpr[2]
+        };
     default:
         return {};
     }
