@@ -1,0 +1,200 @@
+#define CINTERFACE
+#include "almanac_frame_source_windows.hpp"
+
+#include <d3d12.h>
+
+#include "d3d12_almanac_com.hpp"
+
+namespace pywel::menu {
+namespace {
+
+constexpr std::uint32_t factory_call = 0x40f62fc;
+constexpr std::uint32_t factory_return = 0x40f62ff;
+constexpr std::uint32_t query_return = 0x40f6378;
+constexpr std::uint32_t present_call = 0x40f6b0b;
+constexpr std::uint32_t present_return = 0x40f6b0e;
+
+constexpr std::size_t window_offset = 0x08;
+constexpr std::size_t queue_owner_offset = 0x38;
+constexpr std::size_t graphics_owner_offset = 0x40;
+constexpr std::size_t chain_offset = 0xa8;
+constexpr std::size_t queue_offset = 0x3e8;
+constexpr std::size_t factory_offset = 0x950;
+
+using native_bytes::value_at;
+
+struct FrameSnapshot {
+    std::array<std::uint8_t, chain_offset + sizeof(std::uint64_t)> wrapper{};
+    std::array<std::uint8_t, queue_offset + sizeof(std::uint64_t)> queue_owner{};
+    NativeAlmanacFrameCopy frame{};
+
+    bool copy(NativeRangeReader read, void* context, void* source, std::uint64_t generation, HWND window) noexcept
+    {
+        const auto address = reinterpret_cast<std::uint64_t>(source);
+        if (!read || !source || !generation || !window || read(context, address, wrapper) != wrapper.size()
+            || value_at<HWND>(wrapper, window_offset) != window) {
+            return false;
+        }
+        const auto owner = value_at<std::uint64_t>(wrapper, queue_owner_offset);
+        if (!owner || read(context, owner, queue_owner) != queue_owner.size()) {
+            return false;
+        }
+        frame = {{generation, {address, wrapper}}, {owner, queue_owner}};
+        return true;
+    }
+};
+
+}  // namespace
+
+struct AlmanacFrameSource::Creation {
+    AlmanacFrameSource& source;
+    void* wrapper;
+    IDXGIFactory2* factory = nullptr;
+    IUnknown* queue = nullptr;
+    IDXGISwapChain1* chain1 = nullptr;
+    d3d12::ComOwner<IDXGISwapChain4> chain4{};
+    HRESULT create_result = E_FAIL;
+    HRESULT query_result = E_FAIL;
+    bool saw_factory = false;
+    bool saw_query = false;
+    bool invalid = false;
+};
+
+thread_local AlmanacFrameSource::Creation* AlmanacFrameSource::active_creation_ = nullptr;
+
+AlmanacNativeCreationOutcome AlmanacFrameSource::create_owned(void* wrapper, std::uint64_t generation,
+    AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode) noexcept
+{
+    if (!original) {
+        return {};
+    }
+    Creation capture{*this, wrapper};
+    auto* const outer = active_creation_;
+    if (outer && outer->wrapper == wrapper) {
+        outer->invalid = true;
+    }
+    active_creation_ = &capture;
+    const bool native_result = original(wrapper);
+    active_creation_ = outer;
+
+    AlmanacNativeCreationOutcome outcome{native_result};
+    if (!native_result || outer || capture.invalid || !capture.chain4 || !capture.queue) {
+        return outcome;
+    }
+
+    FrameSnapshot snapshot;
+    std::array<std::uint8_t, factory_offset + sizeof(std::uint64_t)> graphics_owner{};
+    if (!snapshot.copy(read_, context_, wrapper, generation, window_)
+        || value_at<IDXGISwapChain4*>(snapshot.wrapper, chain_offset) != capture.chain4.get()
+        || value_at<IUnknown*>(snapshot.queue_owner, queue_offset) != capture.queue) {
+        return outcome;
+    }
+    const auto owner = value_at<std::uint64_t>(snapshot.wrapper, graphics_owner_offset);
+    if (!owner || read_(context_, owner, graphics_owner) != graphics_owner.size()
+        || value_at<IDXGIFactory2*>(graphics_owner, factory_offset) != capture.factory) {
+        return outcome;
+    }
+
+    const auto queue = d3d12::acquire_com<ID3D12CommandQueue>([&](void** output) {
+        return capture.queue->lpVtbl->QueryInterface(capture.queue, IID_ID3D12CommandQueue, output);
+    });
+    const auto& chain = capture.chain4;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    HWND hwnd = nullptr;
+    if (!queue || static_cast<void*>(queue.get()) != static_cast<void*>(capture.queue)
+        || FAILED(chain->lpVtbl->GetHwnd(chain.get(), &hwnd)) || hwnd != window_
+        || FAILED(chain->lpVtbl->GetDesc1(chain.get(), &desc))
+        || desc.BufferCount == 0 || desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
+        return outcome;
+    }
+    D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    queue->lpVtbl->GetDesc(queue.get(), &queue_desc);
+    if (queue_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        return outcome;
+    }
+    const auto queue_device = d3d12::device_of(queue.get());
+    const auto chain_device = d3d12::device_of(chain.get());
+    if (!queue_device || !chain_device) {
+        return outcome;
+    }
+    const auto queue_identity = d3d12::identity_of(queue_device.get());
+    const auto chain_identity = d3d12::identity_of(chain_device.get());
+    const auto chain1 = reinterpret_cast<std::uint64_t>(capture.chain1);
+    outcome.bound = menu_.accept_creation({snapshot.frame, {owner, graphics_owner},
+        factory_call, capture.create_result, reinterpret_cast<std::uint64_t>(capture.factory),
+        reinterpret_cast<std::uint64_t>(hwnd), reinterpret_cast<std::uint64_t>(queue.get()), chain1,
+        query_return, capture.query_result, chain1, reinterpret_cast<std::uint64_t>(chain.get()),
+        static_cast<std::uint32_t>(queue_desc.Type), reinterpret_cast<std::uint64_t>(queue_identity.get()),
+        reinterpret_cast<std::uint64_t>(chain_identity.get())}, desc.BufferCount);
+    outcome.renderer_ready = outcome.bound && menu_.prepare(module, bytecode);
+    return outcome;
+}
+
+HRESULT AlmanacFrameSource::create_for_hwnd(std::uint32_t return_rva, IDXGIFactory2* factory, IUnknown* queue,
+    HWND window, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+    IDXGIOutput* restrict_output, IDXGISwapChain1** output, AlmanacNativeCreateForHwnd original) noexcept
+{
+    if (!original) {
+        return E_POINTER;
+    }
+    auto* const capture = active_creation_;
+    const auto result = original(factory, queue, window, desc, fullscreen, restrict_output, output);
+    if (return_rva != factory_return || !capture || &capture->source != this) {
+        return result;
+    }
+    if (capture->saw_factory || !factory || !queue || window != window_ || !window_) {
+        capture->invalid = true;
+    } else if (SUCCEEDED(result) && output && *output) {
+        capture->factory = factory;
+        capture->queue = queue;
+        capture->chain1 = *output;
+        capture->create_result = result;
+    }
+    capture->saw_factory = true;
+    return result;
+}
+
+HRESULT AlmanacFrameSource::query_chain(std::uint32_t return_rva, IUnknown* receiver, REFIID iid,
+                                     void** output, AlmanacNativeChainQuery original) noexcept
+{
+    if (!original) {
+        return E_POINTER;
+    }
+    auto* const capture = active_creation_;
+    const auto result = original(receiver, iid, output);
+    if (return_rva != query_return || !capture || &capture->source != this) {
+        return result;
+    }
+    const auto expected_output = reinterpret_cast<std::uintptr_t>(capture->wrapper) + chain_offset;
+    if (capture->saw_query || !capture->wrapper || !output || !capture->chain1 || receiver != reinterpret_cast<IUnknown*>(capture->chain1)
+        || !IsEqualIID(iid, IID_IDXGISwapChain4) || reinterpret_cast<std::uintptr_t>(output) != expected_output) {
+        capture->invalid = true;
+    } else if (SUCCEEDED(result) && *output) {
+        auto* chain = static_cast<IDXGISwapChain4*>(*output);
+        chain->lpVtbl->AddRef(chain);
+        capture->chain4.reset(chain);
+        capture->query_result = result;
+    }
+    capture->saw_query = true;
+    return result;
+}
+
+HRESULT AlmanacFrameSource::present(std::uint32_t return_rva, void* wrapper, std::uint64_t generation,
+    IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original) noexcept
+{
+    if (!original) {
+        return E_POINTER;
+    }
+    if (return_rva == present_return && receiver && !(flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT))
+        && menu_.input().visible()) {
+        FrameSnapshot snapshot;
+        if (snapshot.copy(read_, context_, wrapper, generation, window_)
+            && value_at<IDXGISwapChain4*>(snapshot.wrapper, chain_offset) == receiver) {
+            menu_.draw({snapshot.frame, present_call, reinterpret_cast<std::uint64_t>(receiver), flags},
+                       receiver->lpVtbl->GetCurrentBackBufferIndex(receiver));
+        }
+    }
+    return original(receiver, interval, flags);
+}
+
+}  // namespace pywel::menu

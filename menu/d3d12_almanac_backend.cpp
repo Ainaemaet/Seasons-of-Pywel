@@ -18,20 +18,8 @@ namespace {
 using d3d12::acquire_com;
 using d3d12::ComOwner;
 
-template<class Interface>
-ComOwner<ID3D12Device> device_of(Interface* object) noexcept
-{
-    return acquire_com<ID3D12Device>([&](void** output) {
-        return object->lpVtbl->GetDevice(object, IID_ID3D12Device, output);
-    });
-}
-
-ComOwner<IUnknown> identity_of(ID3D12Device* device) noexcept
-{
-    return acquire_com<IUnknown>([&](void** output) {
-        return device->lpVtbl->QueryInterface(device, IID_IUnknown, output);
-    });
-}
+using d3d12::device_of;
+using d3d12::identity_of;
 
 }  // namespace
 

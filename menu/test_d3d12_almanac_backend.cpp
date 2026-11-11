@@ -6,6 +6,7 @@
 #include <dxgi1_5.h>
 
 #include "almanac_font_atlas.hpp"
+#include "almanac_frame_source_windows.hpp"
 #include "d3d12_almanac_geometry.hpp"
 #include "native_almanac.hpp"
 #include "almanac_resize_source.hpp"
@@ -1714,6 +1715,184 @@ void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
             "final teardown leaked resized resources");
 }
 
+struct FrameSourceDouble : ComposedGraphics {
+    struct Wrapper {
+        FrameSourceDouble* fixture;
+        std::array<std::uint8_t, 0xa8 - sizeof(fixture)> prefix;
+        void* chain4 = nullptr;
+    } wrapper{this, {}};
+    static_assert(offsetof(Wrapper, chain4) == 0xa8);
+
+    enum class Fault { none, wrong_factory_site, duplicate_factory, failed_query, short_read, failed_wrapper, wrong_device };
+    Fault fault;
+    MockObject<IDXGISwapChain1> chain1_view;
+    IDXGISwapChain1Vtbl chain1_api{};
+    ComposedEvents events{*this};
+    NativeAlmanac menu{events.window};
+    AlmanacFrameSource source{menu, reinterpret_cast<HWND>(events.window), read, this};
+    DXGI_SWAP_CHAIN_DESC1 original_desc{};
+    DXGI_SWAP_CHAIN_FULLSCREEN_DESC original_fullscreen{};
+    unsigned wrapper_calls = 0;
+    unsigned factory_calls = 0;
+    unsigned query_calls = 0;
+    unsigned index_calls = 0;
+    unsigned present_calls = 0;
+    UINT last_flags = 0;
+    unsigned executions_at_present = 0;
+
+    explicit FrameSourceDouble(Fault injected) : fault(injected)
+    {
+        attach(chain1_view, chain1_api);
+        wrong_device = fault == Fault::wrong_device;
+        std::memcpy(wrapper.prefix.data(), events.wrapper.data() + sizeof(wrapper.fixture), wrapper.prefix.size());
+        const auto factory_address = reinterpret_cast<std::uint64_t>(factory());
+        std::memcpy(events.graphics_owner.data() + 0x950, &factory_address, sizeof(factory_address));
+        events.teardown.chain.wrapper = {reinterpret_cast<std::uint64_t>(&wrapper), wrapper_bytes()};
+
+        queue_api.QueryInterface = [](ID3D12CommandQueue* self, REFIID iid, void** output) -> HRESULT {
+            return IsEqualIID(iid, IID_ID3D12CommandQueue) ? give(mock(self).owner->queue, output) : E_NOINTERFACE;
+        };
+        chain_api.GetHwnd = [](IDXGISwapChain4*, HWND* window) -> HRESULT {
+            *window = reinterpret_cast<HWND>(ComposedEvents::window);
+            return S_OK;
+        };
+        chain_api.GetCurrentBackBufferIndex = [](IDXGISwapChain4* self) -> UINT {
+            ++static_cast<FrameSourceDouble&>(composed(self)).index_calls;
+            return 1;
+        };
+    }
+
+    IDXGIFactory2* factory() noexcept { return reinterpret_cast<IDXGIFactory2*>(this); }
+    IUnknown* queue_argument() noexcept { return reinterpret_cast<IUnknown*>(&queue.api); }
+    std::span<const std::uint8_t> wrapper_bytes() const noexcept
+    {
+        return {reinterpret_cast<const std::uint8_t*>(&wrapper), sizeof(wrapper)};
+    }
+
+    static std::size_t read(void* context, std::uint64_t source_address, std::span<std::uint8_t> output) noexcept
+    {
+        const auto& d = *static_cast<FrameSourceDouble*>(context);
+        std::span<const std::uint8_t> bytes;
+        if (source_address == reinterpret_cast<std::uint64_t>(&d.wrapper)) {
+            bytes = d.wrapper_bytes();
+        } else if (source_address == d.events.creation.frame.queue_owner.address) {
+            bytes = d.events.queue_owner;
+        } else if (source_address == d.events.creation.graphics_owner.address) {
+            bytes = d.events.graphics_owner;
+        }
+        if (bytes.size() < output.size() || d.fault == Fault::short_read) {
+            return 0;
+        }
+        std::memcpy(output.data(), bytes.data(), output.size());
+        return output.size();
+    }
+
+    static HRESULT STDMETHODCALLTYPE factory_original(IDXGIFactory2* factory, IUnknown* queue,
+        HWND window, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+        IDXGIOutput* restrict_output, IDXGISwapChain1** output)
+    {
+        auto& d = *reinterpret_cast<FrameSourceDouble*>(factory);
+        ++d.factory_calls;
+        d.valid &= queue == d.queue_argument() && window == reinterpret_cast<HWND>(d.events.window)
+            && desc == &d.original_desc && fullscreen == &d.original_fullscreen
+            && restrict_output == reinterpret_cast<IDXGIOutput*>(&d) && output != nullptr;
+        *output = &d.chain1_view.api;
+        d.chain1_api.AddRef(*output);
+        return S_FALSE;
+    }
+
+    static HRESULT STDMETHODCALLTYPE query_original(IUnknown* receiver, REFIID iid, void** output)
+    {
+        auto& d = static_cast<FrameSourceDouble&>(*mock(reinterpret_cast<IDXGISwapChain1*>(receiver)).owner);
+        ++d.query_calls;
+        d.valid &= IsEqualIID(iid, IID_IDXGISwapChain4) && output == &d.wrapper.chain4;
+        return d.fault == Fault::failed_query ? E_NOINTERFACE : give(d.chain, output);
+    }
+
+    static bool WINAPI wrapper_original(void* wrapper)
+    {
+        auto& d = *static_cast<Wrapper*>(wrapper)->fixture;
+        ++d.wrapper_calls;
+        IDXGISwapChain1* chain1 = nullptr;
+        const auto factory = [&](std::uint32_t site) {
+            return d.source.create_for_hwnd(site, d.factory(), d.queue_argument(),
+                reinterpret_cast<HWND>(d.events.window), &d.original_desc, &d.original_fullscreen,
+                reinterpret_cast<IDXGIOutput*>(&d), &chain1, factory_original);
+        };
+        d.valid &= factory(d.fault == Fault::wrong_factory_site ? 0 : 0x40f62ff) == S_FALSE;
+        if (d.fault == Fault::duplicate_factory) {
+            d.chain1_api.Release(chain1);
+            d.valid &= factory(0x40f62ff) == S_FALSE;
+        }
+        const auto query_result = d.source.query_chain(0x40f6378, reinterpret_cast<IUnknown*>(chain1),
+            IID_IDXGISwapChain4, &d.wrapper.chain4, query_original);
+        d.valid &= query_result == (d.fault == Fault::failed_query ? E_NOINTERFACE : S_OK);
+        d.chain1_api.Release(chain1);
+        return d.fault != Fault::failed_wrapper;
+    }
+
+    static HRESULT STDMETHODCALLTYPE present_original(IDXGISwapChain4* receiver, UINT interval, UINT flags)
+    {
+        auto& d = static_cast<FrameSourceDouble&>(composed(receiver));
+        ++d.present_calls;
+        d.valid &= interval == 2 && receiver == &d.chain.api;
+        d.last_flags = flags;
+        d.executions_at_present = d.frame_executes;
+        return DXGI_STATUS_OCCLUDED;
+    }
+};
+
+void check_native_frame_source(const AlmanacGeometryBytecode& bytecode)
+{
+    using Fault = FrameSourceDouble::Fault;
+    for (const auto fault : {Fault::wrong_factory_site, Fault::duplicate_factory, Fault::failed_query,
+                             Fault::short_read, Fault::failed_wrapper, Fault::wrong_device, Fault::none}) {
+        FrameSourceDouble d{fault};
+        const auto outcome = d.source.create_owned(&d.wrapper, 1, d.wrapper_original,
+                                                   GetModuleHandleW(nullptr), bytecode);
+        require(d.valid && d.wrapper_calls == 1 && d.query_calls == 1
+                && d.factory_calls == (fault == Fault::duplicate_factory ? 2u : 1u)
+                && outcome.native_result == (fault != Fault::failed_wrapper)
+                && outcome.bound == (fault == Fault::none) && outcome.renderer_ready == outcome.bound,
+                "the scoped callbacks changed a native return or admitted an unmatched creation");
+        require(d.chain1_view.references == 1 && d.chain.references == (d.wrapper.chain4 ? 2u : 1u),
+                "creation did not release its temporary swap-chain reference");
+        if (outcome.renderer_ready) {
+            const auto present = [&](std::uint32_t site, UINT flags) {
+                const auto result = d.source.present(site, &d.wrapper, 1, &d.chain.api, 2, flags, d.present_original);
+                require(result == DXGI_STATUS_OCCLUDED && d.last_flags == flags,
+                        "the Present callback changed the SDK flags or result");
+            };
+            present(0x40f6b0e, 0);
+            require(d.menu.input().set_focus(d.events.window, true) && d.menu.input().set_open(d.events.window, true),
+                    "native creation did not prepare the menu");
+            present(0, 0);
+            present(0x40f6b0e, DXGI_PRESENT_TEST);
+            present(0x40f6b0e, DXGI_PRESENT_DO_NOT_WAIT);
+            require(d.present_calls == 4 && d.index_calls == 0 && d.frame_executes == 0,
+                    "an unowned, closed, test or nonblocking Present touched the renderer");
+            present(0x40f6b0e, 0);
+            require(d.index_calls == 1 && d.frame_executes == 0 && d.atlas_executes == 0
+                    && d.advance_fonts(d.menu), "the first SDK Present did not defer the atlas to maintenance");
+            d.font.completed = 1;
+            require(d.advance_fonts(d.menu), "the atlas was not ready after fence completion");
+            present(0x40f6b0e, 0);
+            require(d.present_calls == 6 && d.index_calls == 2 && d.executions_at_present == 1
+                    && d.vertex_view.BufferLocation == d.address + d.stride,
+                    "the SDK Present did not render before forwarding on the reported back buffer");
+            require(d.menu.begin_teardown(d.events.teardown) && !d.retire(d.menu),
+                    "teardown did not retain the live frame and atlas");
+            d.font.completed = 2;
+            d.completed = 1;
+            require(d.retire(d.menu), "teardown did not release the finished renderer");
+        }
+        if (d.wrapper.chain4) {
+            d.chain.api.lpVtbl->Release(&d.chain.api);
+        }
+        require(d.valid && d.all_released() && d.font.all_released(), "the frame callbacks leaked COM references");
+    }
+}
+
 }  // namespace
 
 int main()
@@ -1739,7 +1918,8 @@ try {
     check_composed_resize_serialization(bytecode);
     check_resize_source(bytecode);
     check_native_resize_bridge(bytecode);
-    std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
+    check_native_frame_source(bytecode);
+    std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission, retirement, and native SDK forwarding with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
