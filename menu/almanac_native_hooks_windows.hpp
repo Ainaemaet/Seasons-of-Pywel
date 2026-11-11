@@ -1,10 +1,16 @@
 #pragma once
 
+#include "almanac_frame_source_windows.hpp"
 #include "almanac_native_bridge_windows.hpp"
 
 namespace pywel::menu {
 
+// The second argument is the engine's borrowed two-word fence packet.
+using AlmanacNativePresent = void (WINAPI*)(void*, const void*);
+
 struct AlmanacNativeEntries {
+    AlmanacNativeCreate create = nullptr;
+    AlmanacNativePresent present = nullptr;
     AlmanacNativeResize resize = nullptr;
     AlmanacNativeTeardown teardown = nullptr;
 };
@@ -12,12 +18,28 @@ struct AlmanacNativeEntries {
 enum class AlmanacNativeHookState { idle, installing, refused, pass_through, installed };
 
 // Process-lifetime hooks. Invoke during plugin initialization outside DllMain,
-// after the owner source is ready to receive both direct function entries.
-// Both detours must forward to their retained original whenever state is
-// pass_through. A failed publication can leave either entry redirected.
+// after the owner source is ready to receive the direct function entries.
+// Every detour must forward to its retained original in pass_through.
+// A failed publication can leave a subset of the entries redirected.
 AlmanacNativeHookState install_almanac_native_hooks(
     HMODULE plugin, AlmanacNativeEntries callbacks) noexcept;
 AlmanacNativeHookState almanac_native_hook_state() noexcept;
 AlmanacNativeEntries almanac_native_originals() noexcept;
+
+struct AlmanacDxgiEntries {
+    AlmanacNativeCreateForHwnd create_for_hwnd = nullptr;
+    AlmanacNativeChainQuery query = nullptr;
+    AlmanacNativePresentCall present = nullptr;
+    AlmanacNativeResizeBuffers resize_buffers = nullptr;
+};
+
+enum class AlmanacDxgiMethod { create_for_hwnd, query, present, resize_buffers };
+
+// Call only with a live receiver borrowed from its qualified wrapper or SDK
+// call. Each method can publish one target for the process. The callback must
+// forward off-route calls through the original even during publication.
+bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver,
+                              AlmanacDxgiEntries callbacks) noexcept;
+AlmanacDxgiEntries almanac_dxgi_originals() noexcept;
 
 }  // namespace pywel::menu

@@ -321,14 +321,22 @@ cannot deadlock by reentering the same source during those phases. CPU replay
 covers both success and failed HRESULTs through these typed bridges. They
 do not install hooks or prove the lifetime of an arbitrary native address.
 The direct entry installer uses the licensed MinHook snapshot in
-third_party/minhook. It qualifies the mapped image before staging the
-resize and teardown entries. The teardown entry catches the destructor's
-direct call. Before publication, the installer retains both originals and
-pins its callback module. A failed publication leaves the detours in
-pass-through mode with their originals retained until process exit.
-The installer still needs the admitted owner and callback source wired into
-plugin startup. Distribution of a build linked with MinHook includes
-third_party/minhook/LICENSE.txt.
+\`third_party/minhook\`. It verifies the mapped creation, Present, resize
+and teardown routes before staging those four wrappers together. The
+Present wrapper forwards its borrowed fence packet along with the wrapper
+receiver. The teardown hook covers the destructor's direct call. The
+installer pins its callback module and retains all originals before
+publication. Partial publication leaves every redirected wrapper able
+to call its original through process exit.
+
+SDK hooks derive their targets from read-only COM vtables on borrowed
+receivers. Each method admits one implementation from an executable
+image range in the vtable's module. The installer pins that image and
+retains the original before enabling its detour. The typed callbacks
+can qualify a direct HWND creation and submit to its current back
+buffer before Present. Startup still needs to supply the protected
+receivers, return-site checks, retirement and input delivery. Linked
+distribution includes \`third_party/minhook/LICENSE.txt\`.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 

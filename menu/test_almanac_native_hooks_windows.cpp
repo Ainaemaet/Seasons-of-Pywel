@@ -1,7 +1,10 @@
+#define CINTERFACE
 #include "almanac_native_hooks_windows.hpp"
 #include "bootstrap_windows.hpp"
 
 #include <MinHook.h>
+#include <array>
+#include <bit>
 #include <cstdio>
 #include <string_view>
 
@@ -10,9 +13,9 @@ namespace {
 using namespace pywel;
 using namespace pywel::menu;
 
-enum class Scenario { wrong_image, staging_failure, publication_failure, success };
+enum class Scenario { wrong_image, incomplete_callbacks, staging_failure, publication_failure, success, sdk_success, sdk_failure };
 Scenario scenario = Scenario::success;
-unsigned initializes = 0, creates = 0, queues = 0, applies = 0, releases = 0;
+unsigned initializes = 0, creates = 0, queues = 0, applies = 0, releases = 0, enables = 0;
 bool valid = true;
 
 void* target(std::uintptr_t rva) noexcept
@@ -20,10 +23,92 @@ void* target(std::uintptr_t rva) noexcept
     return reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + rva);
 }
 
+bool WINAPI create_callback(void*) { return false; }
+void WINAPI present_callback(void*, const void*) {}
 bool WINAPI resize_callback(void*, std::uint8_t) { return false; }
 void WINAPI teardown_callback(void*) {}
-bool WINAPI original_resize(void*, std::uint8_t operation) { return operation == 1; }
-void WINAPI original_teardown(void*) {}
+
+unsigned forwarded = 0;
+bool WINAPI original_create(void* wrapper) { return wrapper == &valid; }
+void WINAPI original_present(void* wrapper, const void* packet)
+{
+    forwarded += wrapper == &valid && packet == &forwarded;
+}
+bool WINAPI original_resize(void* wrapper, std::uint8_t operation) { return wrapper == &valid && operation == 1; }
+void WINAPI original_teardown(void* wrapper) { forwarded += wrapper == &valid; }
+
+bool retained(AlmanacNativeEntries entries) noexcept
+{
+    return entries.create == original_create && entries.present == original_present
+        && entries.resize == original_resize && entries.teardown == original_teardown;
+}
+
+bool empty(AlmanacNativeEntries entries) noexcept
+{
+    return !entries.create && !entries.present && !entries.resize && !entries.teardown;
+}
+
+constexpr std::array<std::uintptr_t, 4> rvas{0x40f5fb0, 0x40f69d0, 0x40f5ad0, 0x40f6780};
+
+HRESULT STDMETHODCALLTYPE create_sdk(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**) { return E_FAIL; }
+HRESULT STDMETHODCALLTYPE query_sdk(IUnknown*, REFIID, void**) { return E_FAIL; }
+HRESULT STDMETHODCALLTYPE present_sdk(IDXGISwapChain4*, UINT, UINT) { return E_FAIL; }
+HRESULT STDMETHODCALLTYPE resize_sdk(IDXGISwapChain4*, UINT, UINT, UINT, DXGI_FORMAT, UINT) { return E_FAIL; }
+
+const AlmanacDxgiEntries sdk_detours{create_sdk, query_sdk, present_sdk, resize_sdk};
+std::array<void*, 4> sdk_targets{};
+
+bool check_dxgi()
+{
+    using Method = AlmanacDxgiMethod;
+    const auto provider = LoadLibraryW(L".\\test-dxgi-provider.dll");
+    if (!provider) {
+        return false;
+    }
+    using GetObjects = void (WINAPI*)(IDXGIFactory2**, IUnknown**, IDXGISwapChain4**, IDXGISwapChain4**) noexcept;
+    const auto symbol = GetProcAddress(provider, "GetCpuDxgiObjects");
+    const auto get_objects = std::bit_cast<GetObjects>(symbol);
+    if (!get_objects) {
+        return false;
+    }
+    IDXGIFactory2* factory = nullptr;
+    IUnknown* chain1 = nullptr;
+    IDXGISwapChain4* chain4 = nullptr;
+    IDXGISwapChain4* other_chain = nullptr;
+    get_objects(&factory, &chain1, &chain4, &other_chain);
+    sdk_targets = {reinterpret_cast<void*>(factory->lpVtbl->CreateSwapChainForHwnd),
+        reinterpret_cast<void*>(chain1->lpVtbl->QueryInterface), reinterpret_cast<void*>(chain4->lpVtbl->Present),
+        reinterpret_cast<void*>(chain4->lpVtbl->ResizeBuffers)};
+    auto mutable_table = *chain4->lpVtbl;
+    IDXGISwapChain4 unknown_chain{&mutable_table};
+    valid &= !install_almanac_dxgi_hook(Method::present, &unknown_chain, sdk_detours)
+        && !install_almanac_dxgi_hook(Method::present, reinterpret_cast<void*>(1), sdk_detours)
+        && !install_almanac_dxgi_hook(Method::create_for_hwnd, factory, {}) && creates == 4 && enables == 0;
+    const bool success = scenario == Scenario::sdk_success;
+    valid &= install_almanac_dxgi_hook(Method::create_for_hwnd, factory, sdk_detours) == success
+        && install_almanac_dxgi_hook(Method::create_for_hwnd, factory, sdk_detours) == success
+        && creates == 5 && enables == 1;
+    const auto observed = almanac_dxgi_originals();
+    valid &= observed.create_for_hwnd == factory->lpVtbl->CreateSwapChainForHwnd
+        && observed.create_for_hwnd(factory, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == S_FALSE
+        && !observed.query && !observed.present && !observed.resize_buffers;
+    if (success) {
+        valid &= install_almanac_dxgi_hook(Method::query, chain1, sdk_detours)
+            && install_almanac_dxgi_hook(Method::present, chain4, sdk_detours)
+            && install_almanac_dxgi_hook(Method::resize_buffers, chain4, sdk_detours)
+            && !install_almanac_dxgi_hook(Method::present, other_chain, sdk_detours);
+        auto altered = sdk_detours;
+        altered.present = [](IDXGISwapChain4*, UINT, UINT) -> HRESULT { return E_NOTIMPL; };
+        valid &= !install_almanac_dxgi_hook(Method::present, chain4, altered) && creates == 8 && enables == 4;
+        const auto originals = almanac_dxgi_originals();
+        valid &= originals.query && originals.present && originals.resize_buffers
+            && originals.present(chain4, 2, 0) == DXGI_STATUS_OCCLUDED;
+    }
+    FreeLibrary(provider);
+    // The hook owns its target module until process exit.
+    return valid && observed.create_for_hwnd(factory, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == S_FALSE;
+}
 
 }  // namespace
 
@@ -42,27 +127,40 @@ extern "C" MH_STATUS WINAPI MH_Initialize()
 extern "C" MH_STATUS WINAPI MH_Uninitialize()
 {
     ++releases;
-    valid &= !almanac_native_originals().resize && !almanac_native_originals().teardown;
+    valid &= empty(almanac_native_originals());
     return MH_OK;
 }
 
 extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** original)
 {
-    ++creates;
-    const bool resize = creates == 1;
-    valid &= creates <= 2 && entry == target(resize ? 0x40f5ad0 : 0x40f6780)
-        && callback == (resize ? reinterpret_cast<void*>(resize_callback)
-                               : reinterpret_cast<void*>(teardown_callback));
-    *original = resize ? reinterpret_cast<void*>(original_resize)
-                       : reinterpret_cast<void*>(original_teardown);
+    const std::array callbacks{reinterpret_cast<void*>(create_callback), reinterpret_cast<void*>(present_callback),
+        reinterpret_cast<void*>(resize_callback), reinterpret_cast<void*>(teardown_callback)};
+    const std::array originals{reinterpret_cast<void*>(original_create), reinterpret_cast<void*>(original_present),
+        reinterpret_cast<void*>(original_resize), reinterpret_cast<void*>(original_teardown)};
+    const auto index = creates++;
+    if (index >= rvas.size()) {
+        const std::array detours{reinterpret_cast<void*>(sdk_detours.create_for_hwnd),
+            reinterpret_cast<void*>(sdk_detours.query), reinterpret_cast<void*>(sdk_detours.present),
+            reinterpret_cast<void*>(sdk_detours.resize_buffers)};
+        const auto method = index - rvas.size();
+        if (method >= sdk_targets.size() || !sdk_targets[method]) {
+            valid = false;
+            return MH_ERROR_ALREADY_CREATED;
+        }
+        valid &= entry == sdk_targets[method] && callback == detours[method];
+        *original = entry;
+        return MH_OK;
+    }
+    valid &= entry == target(rvas[index]) && callback == callbacks[index];
+    *original = originals[index];
     return MH_OK;
 }
 
 extern "C" MH_STATUS WINAPI MH_QueueEnableHook(void* entry)
 {
-    ++queues;
-    valid &= queues <= 2 && entry == target(queues == 1 ? 0x40f5ad0 : 0x40f6780);
-    if (scenario == Scenario::staging_failure && queues == 2) {
+    const auto index = queues++;
+    valid &= creates == rvas.size() && index < rvas.size() && entry == target(rvas[index]);
+    if (scenario == Scenario::staging_failure && index == 3) {
         return MH_ERROR_NOT_CREATED;
     }
     return MH_OK;
@@ -72,9 +170,31 @@ extern "C" MH_STATUS WINAPI MH_ApplyQueued()
 {
     ++applies;
     const auto originals = almanac_native_originals();
-    valid &= almanac_native_hook_state() == AlmanacNativeHookState::pass_through
-        && originals.resize == original_resize && originals.teardown == original_teardown;
+    valid &= almanac_native_hook_state() == AlmanacNativeHookState::pass_through && retained(originals);
+    if (retained(originals)) {
+        valid &= originals.create(&valid) && originals.resize(&valid, 1);
+        originals.present(&valid, &forwarded);
+        originals.teardown(&valid);
+        valid &= forwarded == 2;
+    }
     return scenario == Scenario::publication_failure ? MH_ERROR_MEMORY_PROTECT : MH_OK;
+}
+
+extern "C" MH_STATUS WINAPI MH_EnableHook(void* target)
+{
+    const auto index = enables++;
+    const auto originals = almanac_dxgi_originals();
+    const std::array pointers{reinterpret_cast<void*>(originals.create_for_hwnd),
+        reinterpret_cast<void*>(originals.query), reinterpret_cast<void*>(originals.present),
+        reinterpret_cast<void*>(originals.resize_buffers)};
+    valid &= index < sdk_targets.size() && target == sdk_targets[index] && pointers[index] == target;
+    return scenario == Scenario::sdk_failure ? MH_ERROR_MEMORY_PROTECT : MH_OK;
+}
+
+extern "C" MH_STATUS WINAPI MH_RemoveHook(void*)
+{
+    valid = false;
+    return MH_OK;
 }
 
 int main(int argc, char** argv)
@@ -86,31 +206,42 @@ int main(int argc, char** argv)
     const std::string_view mode = argv[1];
     if (mode == "image") {
         scenario = Scenario::wrong_image;
+    } else if (mode == "incomplete") {
+        scenario = Scenario::incomplete_callbacks;
     } else if (mode == "stage") {
         scenario = Scenario::staging_failure;
     } else if (mode == "publish") {
         scenario = Scenario::publication_failure;
+    } else if (mode == "sdk") {
+        scenario = Scenario::sdk_success;
+    } else if (mode == "sdk-failure") {
+        scenario = Scenario::sdk_failure;
     } else if (mode != "success") {
         return 2;
     }
 
     const auto module = GetModuleHandleW(nullptr);
-    const AlmanacNativeEntries callbacks{resize_callback, teardown_callback};
-    valid &= almanac_native_hook_state() == State::idle && !almanac_native_originals().resize;
+    const AlmanacNativeEntries callbacks{create_callback,
+        scenario == Scenario::incomplete_callbacks ? nullptr : present_callback, resize_callback, teardown_callback};
+    valid &= almanac_native_hook_state() == State::idle && empty(almanac_native_originals());
     const auto state = install_almanac_native_hooks(module, callbacks);
     valid &= state == almanac_native_hook_state()
         && install_almanac_native_hooks(module, callbacks) == state;
     const auto originals = almanac_native_originals();
-    if (scenario == Scenario::wrong_image) {
+    if (scenario == Scenario::wrong_image || scenario == Scenario::incomplete_callbacks) {
         valid &= state == State::refused && initializes == 0 && creates == 0
-            && queues == 0 && applies == 0 && releases == 0 && !originals.resize && !originals.teardown;
+            && queues == 0 && applies == 0 && releases == 0 && empty(originals);
     } else if (scenario == Scenario::staging_failure) {
-        valid &= state == State::refused && initializes == 1 && creates == 2
-            && queues == 2 && applies == 0 && releases == 1 && !originals.resize && !originals.teardown;
+        valid &= state == State::refused && initializes == 1 && creates == 4
+            && queues == 4 && applies == 0 && releases == 1 && empty(originals);
     } else {
-        valid &= state == (scenario == Scenario::success ? State::installed : State::pass_through)
-            && initializes == 1 && creates == 2 && queues == 2 && applies == 1 && releases == 0
-            && originals.resize == original_resize && originals.teardown == original_teardown;
+        valid &= state == (scenario == Scenario::publication_failure ? State::pass_through : State::installed)
+            && initializes == 1 && creates == 4 && queues == 4 && applies == 1 && releases == 0
+            && retained(originals);
+    }
+
+    if (scenario == Scenario::sdk_success || scenario == Scenario::sdk_failure) {
+        valid &= check_dxgi();
     }
 
     std::printf("Direct hook installer CPU replay (%s): %s\n", argv[1], valid ? "passed" : "failed");

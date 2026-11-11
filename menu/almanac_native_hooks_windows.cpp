@@ -1,19 +1,72 @@
+#define CINTERFACE
 #include "almanac_native_hooks_windows.hpp"
 
 #include "bootstrap_windows.hpp"
 #include <MinHook.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace pywel::menu {
 namespace {
 
-constexpr std::uintptr_t resize_rva = 0x40f5ad0;
-constexpr std::uintptr_t teardown_rva = 0x40f6780;
+constexpr std::array<std::uintptr_t, 4> wrapper_rvas{0x40f5fb0, 0x40f69d0, 0x40f5ad0, 0x40f6780};
 
 constinit std::atomic hook_state{AlmanacNativeHookState::idle};
 AlmanacNativeEntries originals;
+HMODULE callback_module = nullptr;
+
+struct DxgiHook {
+    void* target = nullptr;
+    void* detour = nullptr;
+    std::atomic<void*> original{nullptr};
+    bool installed = false;
+};
+std::mutex dxgi_mutex;
+std::array<DxgiHook, 4> dxgi_hooks;
+constexpr std::array dxgi_slots{offsetof(IDXGIFactory2Vtbl, CreateSwapChainForHwnd),
+    offsetof(IUnknownVtbl, QueryInterface), offsetof(IDXGISwapChain4Vtbl, Present),
+    offsetof(IDXGISwapChain4Vtbl, ResizeBuffers)};
+
+template<class Pointer>
+bool copy_pointer(const void* location, Pointer& pointer) noexcept
+{
+    SIZE_T bytes = 0;
+    return ReadProcessMemory(GetCurrentProcess(), location, &pointer, sizeof(pointer), &bytes)
+        && bytes == sizeof(pointer);
+}
+
+HMODULE image_region(const void* address, DWORD protection) noexcept
+{
+    MEMORY_BASIC_INFORMATION region{};
+    if (!address || VirtualQuery(address, &region, sizeof(region)) != sizeof(region)
+        || region.State != MEM_COMMIT || region.Type != MEM_IMAGE || (region.Protect & PAGE_GUARD)
+        || !(region.Protect & protection)) {
+        return nullptr;
+    }
+    return static_cast<HMODULE>(region.AllocationBase);
+}
+
+void* dxgi_target(const void* receiver, std::size_t slot) noexcept
+{
+    std::uintptr_t table = 0;
+    void* target = nullptr;
+    if (!receiver || !copy_pointer(receiver, table) || table > UINTPTR_MAX - slot) {
+        return nullptr;
+    }
+    const auto* member = reinterpret_cast<const void*>(table + slot);
+    const auto module = image_region(member, PAGE_READONLY | PAGE_EXECUTE_READ);
+    if (!module || !copy_pointer(member, target)
+        || image_region(target, PAGE_EXECUTE | PAGE_EXECUTE_READ) != module
+        || module == callback_module || module == GetModuleHandleW(nullptr)) {
+        return nullptr;
+    }
+    return target;
+}
+
 
 bool belongs_to_plugin(HMODULE plugin, const void* callback) noexcept
 {
@@ -61,41 +114,108 @@ AlmanacNativeHookState install_almanac_native_hooks(HMODULE plugin, AlmanacNativ
         return expected;
     }
 
-    auto* resize = reinterpret_cast<void*>(callbacks.resize);
-    auto* teardown = reinterpret_cast<void*>(callbacks.teardown);
     const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!plugin || !image || !belongs_to_plugin(plugin, resize) || !belongs_to_plugin(plugin, teardown)
-        || !matching_image()
-        || MH_Initialize() != MH_OK) {
+    const std::array detours{reinterpret_cast<void*>(callbacks.create), reinterpret_cast<void*>(callbacks.present),
+        reinterpret_cast<void*>(callbacks.resize), reinterpret_cast<void*>(callbacks.teardown)};
+    if (!plugin || !image || !matching_image()) {
+        return refuse();
+    }
+    for (auto* callback : detours) {
+        if (!belongs_to_plugin(plugin, callback)) {
+            return refuse();
+        }
+    }
+    if (MH_Initialize() != MH_OK) {
         return refuse();
     }
 
-    auto* resize_entry = reinterpret_cast<void*>(image + resize_rva);
-    auto* teardown_entry = reinterpret_cast<void*>(image + teardown_rva);
-    void* original_resize = nullptr;
-    void* original_teardown = nullptr;
-    HMODULE pinned = nullptr;
-    if (MH_CreateHook(resize_entry, resize, &original_resize) != MH_OK || !original_resize
-        || MH_CreateHook(teardown_entry, teardown, &original_teardown) != MH_OK || !original_teardown
-        || MH_QueueEnableHook(resize_entry) != MH_OK || MH_QueueEnableHook(teardown_entry) != MH_OK
-        || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                              reinterpret_cast<LPCWSTR>(resize), &pinned) || pinned != plugin) {
-        // No code has been published. The private MinHook instance owns these
-        // allocations and can release them without an in-flight detour.
+    std::array<void*, wrapper_rvas.size()> entries{};
+    std::array<void*, wrapper_rvas.size()> trampolines{};
+    const auto discard = [] {
+        // No detour has been published, so no in-flight callback can reach a trampoline.
         MH_Uninitialize();
         return refuse();
+    };
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        entries[index] = reinterpret_cast<void*>(image + wrapper_rvas[index]);
+        if (MH_CreateHook(entries[index], detours[index], &trampolines[index]) != MH_OK || !trampolines[index]) {
+            return discard();
+        }
+    }
+    for (auto* entry : entries) {
+        if (MH_QueueEnableHook(entry) != MH_OK) {
+            return discard();
+        }
+    }
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(detours.front()), &pinned) || pinned != plugin) {
+        return discard();
     }
 
-    // A detour may enter before ApplyQueued returns, even if it reports a
-    // partial failure. Publish both original trampolines and keep them alive.
-    originals = {reinterpret_cast<AlmanacNativeResize>(original_resize),
-                 reinterpret_cast<AlmanacNativeTeardown>(original_teardown)};
+    // An entry can run before ApplyQueued returns. Keep every original alive
+    // even if a later entry in the same publication fails.
+    callback_module = pinned;
+    originals = {reinterpret_cast<AlmanacNativeCreate>(trampolines[0]),
+                 reinterpret_cast<AlmanacNativePresent>(trampolines[1]),
+                 reinterpret_cast<AlmanacNativeResize>(trampolines[2]),
+                 reinterpret_cast<AlmanacNativeTeardown>(trampolines[3])};
     hook_state.store(AlmanacNativeHookState::pass_through, std::memory_order_release);
     if (MH_ApplyQueued() != MH_OK) {
         return AlmanacNativeHookState::pass_through;
     }
     hook_state.store(AlmanacNativeHookState::installed, std::memory_order_release);
     return AlmanacNativeHookState::installed;
+}
+
+bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver,
+                              AlmanacDxgiEntries callbacks) noexcept
+{
+    const auto index = static_cast<std::size_t>(method);
+    if (almanac_native_hook_state() != AlmanacNativeHookState::installed || index >= dxgi_slots.size()) {
+        return false;
+    }
+    const std::array detours{reinterpret_cast<void*>(callbacks.create_for_hwnd), reinterpret_cast<void*>(callbacks.query),
+        reinterpret_cast<void*>(callbacks.present), reinterpret_cast<void*>(callbacks.resize_buffers)};
+    auto* const detour = detours[index];
+    auto* const target = dxgi_target(receiver, dxgi_slots[index]);
+    if (!target || !belongs_to_plugin(callback_module, detour)) {
+        return false;
+    }
+
+    const std::lock_guard lock{dxgi_mutex};
+    auto& hook = dxgi_hooks[index];
+    if (hook.target) {
+        return hook.target == target && hook.detour == detour && hook.installed;
+    }
+    for (const auto& other : dxgi_hooks) {
+        if (other.target == target) {
+            return false;
+        }
+    }
+    void* original = nullptr;
+    if (MH_CreateHook(target, detour, &original) != MH_OK) {
+        return false;
+    }
+    HMODULE owner = nullptr;
+    if (!original || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(target), &owner)) {
+        MH_RemoveHook(target);
+        return false;
+    }
+    hook.target = target;
+    hook.detour = detour;
+    hook.original.store(original, std::memory_order_release);
+    hook.installed = MH_EnableHook(target) == MH_OK;
+    return hook.installed;
+}
+
+AlmanacDxgiEntries almanac_dxgi_originals() noexcept
+{
+    return {reinterpret_cast<AlmanacNativeCreateForHwnd>(dxgi_hooks[0].original.load(std::memory_order_acquire)),
+            reinterpret_cast<AlmanacNativeChainQuery>(dxgi_hooks[1].original.load(std::memory_order_acquire)),
+            reinterpret_cast<AlmanacNativePresentCall>(dxgi_hooks[2].original.load(std::memory_order_acquire)),
+            reinterpret_cast<AlmanacNativeResizeBuffers>(dxgi_hooks[3].original.load(std::memory_order_acquire))};
 }
 
 }  // namespace pywel::menu
