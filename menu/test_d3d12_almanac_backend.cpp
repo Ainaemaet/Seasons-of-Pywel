@@ -9,6 +9,7 @@
 #include "d3d12_almanac_geometry.hpp"
 #include "native_almanac.hpp"
 #include "almanac_resize_source.hpp"
+#include "almanac_native_bridge_windows.hpp"
 
 #include <imgui.h>
 
@@ -1387,6 +1388,8 @@ struct ResizeSourceDouble {
     std::uint64_t pending_calls = 0;
     bool valid = true;
     bool nested_refused = false;
+    bool pending_reentry_refused = false;
+    bool refresh_reentry_refused = false;
     std::int32_t actual = S_OK;
     AlmanacResizeArguments arguments{};
     AlmanacResizeArguments forwarded{};
@@ -1398,6 +1401,11 @@ struct ResizeSourceDouble {
             && d.graphics.buffers[0].references == 3
             && d.menu.draw(d.events.present, 1) == AlmanacFrameResult::skipped;
         d.pending_calls = count;
+        if (count == 1) {
+            const NativeAlmanacResizeBegin nested{d.events.creation.frame, 0x40f5ad0, 1, 2};
+            d.pending_reentry_refused = !d.source.run_owned(nested, wrapper, refresh, context,
+                GetModuleHandleW(nullptr), d.bytecode, pending).original_called;
+        }
         if (count == 3) {
             d.graphics.completed = d.graphics.last_signal;
         }
@@ -1459,6 +1467,9 @@ struct ResizeSourceDouble {
     {
         auto& d = *static_cast<ResizeSourceDouble*>(context);
         ++d.refreshes;
+        const NativeAlmanacResizeBegin nested{d.events.creation.frame, 0x40f5ad0, 1, 2};
+        d.refresh_reentry_refused = !d.source.run_owned(nested, wrapper, refresh, context,
+            GetModuleHandleW(nullptr), d.bytecode, pending).original_called;
         if (d.actual >= 0) {
             ++d.events.present.frame.chain.generation;
             d.events.teardown.chain = d.events.present.frame.chain;
@@ -1502,7 +1513,8 @@ void check_resize_source(const AlmanacGeometryBytecode& bytecode)
             &d, GetModuleHandleW(nullptr), bytecode, ResizeSourceDouble::pending);
         const bool single = mode == ResizeSourceMode::complete || mode == ResizeSourceMode::failed_hresult;
         require(result.original_called && result.original_result && d.wrapper_calls == 1 && d.valid
-                && d.nested_refused && d.forwarded == d.arguments
+                && d.nested_refused && d.pending_reentry_refused
+                && d.refresh_reentry_refused == single && d.forwarded == d.arguments
                 && d.dxgi_calls == (mode == ResizeSourceMode::duplicate_call ? 2u : 1u)
                 && d.refreshes == (single ? 1u : 0u)
                 && result.dxgi_result == (single ? std::optional<std::int32_t>{d.actual} : std::nullopt)
@@ -1514,6 +1526,145 @@ void check_resize_source(const AlmanacGeometryBytecode& bytecode)
         require(graphics.retire(menu) && graphics.valid && graphics.font.valid
                 && graphics.all_released() && graphics.font.all_released(),
                 "resize source fixture retained resources after final retirement");
+    }
+}
+
+struct NativeBridgeDouble {
+    ComposedGraphics& graphics;
+    ComposedEvents& events;
+    NativeAlmanac& menu;
+    AlmanacNativeBridge& bridge;
+    const AlmanacGeometryBytecode& bytecode;
+    HRESULT result;
+    bool valid = true;
+    unsigned wrapper_calls = 0, buffer_calls = 0, teardown_calls = 0;
+    unsigned pending_resize = 0, pending_teardown = 0;
+    static thread_local NativeBridgeDouble* current;
+
+    void* wrapper_address() const noexcept
+    {
+        return reinterpret_cast<void*>(events.creation.frame.chain.wrapper.address);
+    }
+
+    static HRESULT STDMETHODCALLTYPE buffers(IDXGISwapChain4* receiver, UINT count,
+        UINT width, UINT height, DXGI_FORMAT format, UINT flags) noexcept
+    {
+        auto& d = *current;
+        ++d.buffer_calls;
+        d.valid &= reinterpret_cast<std::uint64_t>(receiver) == d.events.present.receiver
+            && count == 2 && width == 1920 && height == 1080
+            && format == DXGI_FORMAT_R10G10B10A2_UNORM && flags == 0x80000100u
+            && d.graphics.buffers[0].references == 1 && d.graphics.buffers[1].references == 1;
+        return d.result;
+    }
+
+    static bool WINAPI wrapper(void* receiver, std::uint8_t operation) noexcept
+    {
+        auto& d = *current;
+        ++d.wrapper_calls;
+        d.valid &= receiver == d.wrapper_address() && operation == 1 && d.pending_resize == 2;
+        const auto result = d.bridge.resize_buffers({0x40f5bb0, d.events.present.receiver, 1},
+            reinterpret_cast<IDXGISwapChain4*>(d.events.present.receiver), 2, 1920, 1080,
+            DXGI_FORMAT_R10G10B10A2_UNORM, 0x80000100u, buffers);
+        d.valid &= result && *result == d.result;
+        return true;
+    }
+
+    static void WINAPI teardown(void* receiver) noexcept
+    {
+        auto& d = *current;
+        ++d.teardown_calls;
+        d.valid &= receiver == d.wrapper_address() && d.pending_teardown != 0
+            && d.graphics.all_released() && d.graphics.font.all_released()
+            && d.menu.draw(d.events.present, 0) == AlmanacFrameResult::skipped;
+    }
+
+    static void resize_pending(void* context, std::uint64_t count) noexcept
+    {
+        auto& d = *static_cast<NativeBridgeDouble*>(context);
+        ++d.pending_resize;
+        d.valid &= d.wrapper_calls == 0 && d.buffer_calls == 0
+            && !d.bridge.teardown_owned(d.events.teardown, d.wrapper_address(), teardown, context);
+        if (count == 2) {
+            d.graphics.completed = d.graphics.last_signal;
+        }
+    }
+
+    static void teardown_pending(void* context, std::uint64_t) noexcept
+    {
+        auto& d = *static_cast<NativeBridgeDouble*>(context);
+        ++d.pending_teardown;
+        d.valid &= d.teardown_calls == 0 && !d.graphics.font.all_released()
+            && !d.bridge.teardown_owned(d.events.teardown, d.wrapper_address(), teardown, context);
+        d.graphics.font.completed = d.graphics.font.last_signal;
+    }
+
+    static std::optional<AlmanacResizeCompletion> refresh(void* context) noexcept
+    {
+        auto& d = *static_cast<NativeBridgeDouble*>(context);
+        d.valid &= !d.bridge.teardown_owned(d.events.teardown, d.wrapper_address(), teardown, context);
+        if (SUCCEEDED(d.result)) {
+            ++d.events.present.frame.chain.generation;
+            d.events.teardown.chain = d.events.present.frame.chain;
+            d.graphics.completed = 0;
+            d.graphics.allocator_count = 0;
+            d.graphics.created_buffers = 0;
+            d.graphics.rtv_count = 0;
+        }
+        return AlmanacResizeCompletion{d.events.present.frame, 2};
+    }
+};
+
+thread_local NativeBridgeDouble* NativeBridgeDouble::current = nullptr;
+
+void check_native_resize_bridge(const AlmanacGeometryBytecode& bytecode)
+{
+    for (const auto actual : {S_OK, E_FAIL}) {
+        ComposedGraphics graphics;
+        ComposedEvents events{graphics};
+        NativeAlmanac menu{events.window};
+        AlmanacResizeSource source{menu};
+        AlmanacNativeBridge bridge{source};
+        NativeBridgeDouble d{graphics, events, menu, bridge, bytecode, actual};
+        NativeBridgeDouble::current = &d;
+        require(menu.accept_creation(events.creation, 2)
+                && menu.prepare(GetModuleHandleW(nullptr), bytecode)
+                && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
+                && menu.draw(events.present, 0) == AlmanacFrameResult::skipped
+                && graphics.advance_fonts(menu), "typed bridge fixture could not prepare");
+        graphics.font.completed = 1;
+        require(graphics.advance_fonts(menu) && menu.draw(events.present, 0) == AlmanacFrameResult::submitted,
+                "typed bridge fixture did not submit");
+        const NativeAlmanacResizeBegin begin{events.creation.frame, 0x40f5ad0, 1, 1};
+        const auto wrong = bridge.resize_owned(begin, reinterpret_cast<void*>(0x4401), 1,
+            NativeBridgeDouble::wrapper, NativeBridgeDouble::refresh, &d,
+            GetModuleHandleW(nullptr), bytecode, NativeBridgeDouble::resize_pending);
+        const auto wrong_mode = bridge.resize_owned(begin, d.wrapper_address(), 2,
+            NativeBridgeDouble::wrapper, NativeBridgeDouble::refresh, &d,
+            GetModuleHandleW(nullptr), bytecode, NativeBridgeDouble::resize_pending);
+        require(!wrong.original_called && !wrong_mode.original_called && d.wrapper_calls == 0,
+                "typed bridge changed or admitted the wrong native receiver/mode");
+        const auto result = bridge.resize_owned(begin, d.wrapper_address(), 1,
+            NativeBridgeDouble::wrapper, NativeBridgeDouble::refresh, &d,
+            GetModuleHandleW(nullptr), bytecode, NativeBridgeDouble::resize_pending);
+        require(result.original_called && result.original_result && d.valid
+                && result.dxgi_result == std::optional<std::int32_t>{actual}
+                && result.renderer_resumed == SUCCEEDED(actual)
+                && d.wrapper_calls == 1 && d.buffer_calls == 1,
+                "typed bridge changed an ABI argument/result or trusted the wrapper bool");
+        require(graphics.valid && graphics.font.valid, "typed resize broke the CPU provider contract");
+        require(!bridge.teardown_owned(events.teardown, reinterpret_cast<void*>(0x4401),
+                    NativeBridgeDouble::teardown, &d), "typed teardown admitted the wrong receiver");
+        // The composed double routes atlas operations through this maintenance
+        // lane, as in its existing retire() helper.
+        graphics.font_maintenance = true;
+        const bool retired = bridge.teardown_owned(events.teardown, d.wrapper_address(),
+            NativeBridgeDouble::teardown, &d, NativeBridgeDouble::teardown_pending);
+        graphics.font_maintenance = false;
+        require(retired && d.teardown_calls == 1 && d.valid,
+                "typed teardown ran early or changed its callback arguments");
+        require(graphics.valid && graphics.font.valid, "typed teardown broke the CPU provider contract");
+        NativeBridgeDouble::current = nullptr;
     }
 }
 
@@ -1587,6 +1738,7 @@ try {
     check_composed_resize(bytecode);
     check_composed_resize_serialization(bytecode);
     check_resize_source(bytecode);
+    check_native_resize_bridge(bytecode);
     std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {

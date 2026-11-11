@@ -313,6 +313,13 @@ host still has to qualify and install the ABI bridges and protect teardown
 through the source lifetime; this coordinator is tested with CPU doubles.
 A fence that never completes keeps the owned native call held. Pending
 reporting does not cancel it, release its resources or invent success.
+Typed Windows bridges now forward the wrapper receiver/mode and every SDK
+ResizeBuffers argument, including the exact HRESULT. Teardown shares source
+serialization and waits for frame and atlas retirement before calling its
+original. Admission covers pending waits, refresh and teardown, so callbacks
+cannot deadlock by reentering the same source during those phases. CPU replay
+covers both success and failed HRESULTs through these typed bridges. They
+do not install hooks or prove the lifetime of an arbitrary native address.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 

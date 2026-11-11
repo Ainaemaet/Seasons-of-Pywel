@@ -18,6 +18,12 @@ struct AlmanacResizeSource::Active {
 };
 
 thread_local AlmanacResizeSource::Active* AlmanacResizeSource::active_ = nullptr;
+thread_local AlmanacResizeSource* AlmanacResizeSource::entered_ = nullptr;
+
+struct AlmanacResizeSource::Invocation {
+    explicit Invocation(AlmanacResizeSource& source) noexcept { entered_ = &source; }
+    ~Invocation() { active_ = nullptr; entered_ = nullptr; }
+};
 
 AlmanacResizeOutcome AlmanacResizeSource::run_owned(
     const NativeAlmanacResizeBegin& begin, AlmanacResizeWrapper original,
@@ -25,10 +31,11 @@ AlmanacResizeOutcome AlmanacResizeSource::run_owned(
     const AlmanacGeometryBytecode& bytecode, AlmanacResizePending pending) noexcept
 {
     // A nested source must never overwrite the outer invocation's witness.
-    if (active_ || !original || !refresh || !profile_module) {
+    if (entered_ || !original || !refresh || !profile_module) {
         return {};
     }
     const std::lock_guard lock{source_mutex_};
+    const Invocation invocation{*this};
     if (!menu_.begin_resize(begin)) {
         return {};
     }
@@ -64,6 +71,29 @@ AlmanacResizeOutcome AlmanacResizeSource::run_owned(
     outcome.renderer_resumed = menu_.accept_resize(end, completed->buffer_count)
         && menu_.prepare(profile_module, bytecode);
     return outcome;
+}
+
+bool AlmanacResizeSource::run_teardown(
+    const NativeAlmanacTeardown& teardown, AlmanacTeardownWrapper original,
+    void* context, AlmanacResizePending pending) noexcept
+{
+    if (entered_ || !original) {
+        return false;
+    }
+    const std::lock_guard lock{source_mutex_};
+    const Invocation invocation{*this};
+    if (!menu_.begin_teardown(teardown)) {
+        return false;
+    }
+    std::uint64_t retries = 0;
+    while (!menu_.try_release_retired()) {
+        if (pending) {
+            pending(context, ++retries);
+        }
+        Sleep(1);
+    }
+    original(context);
+    return true;
 }
 
 std::optional<std::int32_t> AlmanacResizeSource::resize_buffers(
