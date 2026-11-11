@@ -56,6 +56,11 @@ constexpr std::array<Site, water_update_relay_count> water_update_sites{{
     {support_primary_key_dispatch, 5, {0xe8, 0x54, 0x02, 0xac, 0xff}, ReplayKind::call, 0x5c29d0},
 }};
 
+constexpr std::array<Site, water_presence_relay_count> water_presence_sites{{
+    {support_presence_entry, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
+    {support_presence_return, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
+}};
+
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
                         std::uint64_t other_begin, std::uint64_t other_end) noexcept
 {
@@ -82,6 +87,7 @@ constexpr bool valid_sites(const std::array<Site, Count>& sites) noexcept
 static_assert(valid_sites(sites));
 static_assert(valid_sites(selected_actor_sites));
 static_assert(valid_sites(water_update_sites));
+static_assert(valid_sites(water_presence_sites));
 static_assert(support_physics_update_call + branch_size == support_physics_update_return);
 static_assert(support_movement_call + branch_size == support_movement_return);
 
@@ -242,6 +248,35 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
         || !match_original(0xb02754, consumer_record, read, context)
         || !match_original(0xb02762, consumer_branch, read, context)
         || !match_original(0xb0276f, consumer_args, read, context)) {
+        return std::nullopt;
+    }
+    return relays;
+}
+
+std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water_presence_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    auto relays = plan_relays(water_presence_sites, image_base, placements, read, context);
+    constexpr std::array<std::uint8_t, 6> predicate_stack{0x40, 0x53, 0x48, 0x83, 0xec, 0x20};
+    constexpr std::array<std::uint8_t, 6> proxy_caller_stack{0x40, 0x53, 0x48, 0x83, 0xec, 0x40};
+    constexpr std::array<std::uint8_t, 5> wrapper_stack{0x57, 0x48, 0x83, 0xec, 0x30};
+    constexpr std::array<std::uint8_t, 17> proxy_stack{
+        0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0xc0,
+        0x48, 0x81, 0xec, 0x40, 0x01, 0, 0,
+    };
+    constexpr std::array<std::uint8_t, 8> proxy_tail{0x4c, 0x8d, 0x9c, 0x24, 0x40, 0x01, 0, 0};
+    constexpr std::array<std::uint8_t, 3> virtual_call{0xff, 0x50, 0x70};
+    constexpr std::array<std::uint8_t, 5> wrapper_call{0xe8, 0x16, 0x9f, 0x74, 0x03};
+    if (!relays || !match_original(0x3ccfef0, predicate_stack, read, context)
+        || !match_original(0x3d0c940, proxy_caller_stack, read, context)
+        || !match_original(0x5c29df, wrapper_stack, read, context)
+        || !match_original(0x350979f, proxy_stack, read, context)
+        || !match_original(0x3509a92, proxy_tail, read, context)
+        || !match_original(0x5c2a25, wrapper_call, read, context)
+        || !match_original(0x3d0c95a, virtual_call, read, context)
+        || !match_original(0x3509872, virtual_call, read, context)
+        || !match_original(0x3509a52, virtual_call, read, context)) {
         return std::nullopt;
     }
     return relays;

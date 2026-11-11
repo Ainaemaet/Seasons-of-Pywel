@@ -650,6 +650,82 @@ void verify_water_update_gateway()
     require(capture.deliveries == 12 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
 }
 
+void verify_water_presence_gateway()
+{
+    using namespace pywel;
+    constexpr std::uint64_t base = 0x140000000, stack = 0xa10000;
+    constexpr std::array<WindowsFieldRelayPlacement, water_presence_relay_count> placements{{
+        {support_presence_entry, base - 0x2000, 1024},
+        {support_presence_return, base - 0x1000, 1024},
+    }};
+    struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
+    static constexpr std::array code{
+        Code{0x3ccfef6, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
+        Code{0x3509a9a, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
+        Code{0x3ccfef0, 6, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20}},
+        Code{0x3d0c940, 6, {0x40, 0x53, 0x48, 0x83, 0xec, 0x40}},
+        Code{0x5c29df, 5, {0x57, 0x48, 0x83, 0xec, 0x30}},
+        Code{0x350979f, 17, {0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0xc0,
+                             0x48, 0x81, 0xec, 0x40, 1, 0, 0}},
+        Code{0x3509a92, 8, {0x4c, 0x8d, 0x9c, 0x24, 0x40, 1, 0, 0}},
+        Code{0x5c2a25, 5, {0xe8, 0x16, 0x9f, 0x74, 0x03}},
+        Code{0x3d0c95a, 3, {0xff, 0x50, 0x70}},
+        Code{0x3509872, 3, {0xff, 0x50, 0x70}},
+        Code{0x3509a52, 3, {0xff, 0x50, 0x70}},
+    };
+    struct Capture {
+        WaterUpdateEvent last{};
+        std::uint32_t changed_rva = 0;
+        unsigned reads = 0;
+    } capture;
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& state = *static_cast<Capture*>(context);
+        ++state.reads;
+        for (const auto& source : code) {
+            if (address == base + source.rva && out.size() == source.size) {
+                std::copy_n(source.bytes.begin(), source.size, out.begin());
+                if (state.changed_rva == source.rva) {
+                    out[0] ^= 1;
+                }
+                return out.size();
+            }
+        }
+        return 0;
+    };
+    const auto deliver = [](void* context, const WaterUpdateEvent& event) noexcept {
+        static_cast<Capture*>(context)->last = event;
+    };
+    WindowsWaterUpdateGatewayBinding binding(base, GetCurrentThreadId(), read, deliver, &capture);
+    const auto plan = plan_windows_water_presence_relays(placements, binding, read, &capture);
+    require(plan && (*plan)[0].code.resume[6] == 0xc3 && (*plan)[1].code.resume[8] == 0xc3,
+            "the exact presence gateways did not plan");
+    for (const auto rva : {0x350979fu, 0x3509a92u, 0x3509872u, 0x3509a52u}) {
+        capture.changed_rva = rva;
+        require(!plan_windows_water_presence_relays(placements, binding, read, &capture),
+                "a changed presence prologue, call or return anchor was admitted");
+    }
+    const auto prior_reads = capture.reads;
+    const auto target = binding.target();
+    GatewaySnapshot snapshot{};
+    snapshot.rip = base + support_presence_entry;
+    snapshot.rsp = stack - 0x220;
+    snapshot.gpr[2] = 0x500020;
+    snapshot.gpr[3] = 0x12340000;
+    target.observe(&snapshot, target.context);
+    const auto* entry = std::get_if<NativeWaterSupportPresenceEntry>(&capture.last);
+    require(entry && entry->rva == support_presence_entry && entry->stack == snapshot.rsp
+                && entry->receiver == 0x500020 && entry->key == 0x12340000,
+            "presence entry did not preserve its native receiver and key");
+    snapshot.rip = base + support_presence_return;
+    snapshot.rsp = stack - 0x1f0;
+    snapshot.gpr[0] = 0xfeed0001;
+    target.observe(&snapshot, target.context);
+    const auto* result = std::get_if<NativeWaterSupportPresenceReturn>(&capture.last);
+    require(result && result->rva == support_presence_return && result->stack == snapshot.rsp
+                && result->al == 1 && capture.reads == prior_reads,
+            "presence return did not capture only AL and its stack");
+}
+
 void verify_bound_gateway()
 {
     constexpr std::uint64_t base = 0x140000000;
@@ -721,6 +797,7 @@ try {
     verify_bound_gateway();
     verify_selected_actor_gateway();
     verify_water_update_gateway();
+    verify_water_presence_gateway();
     verify_exception_delivery();
     verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';

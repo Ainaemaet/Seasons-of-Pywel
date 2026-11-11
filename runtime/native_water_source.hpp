@@ -671,6 +671,28 @@ struct NativeWaterPrimaryKeyRead {
     std::uint64_t key;
 };
 
+inline constexpr std::uint32_t support_presence_entry = 0x3ccfef6;
+inline constexpr std::uint32_t support_presence_return = 0x3509a9a;
+
+struct NativeWaterSupportPresenceEntry {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t key;
+};
+
+struct NativeWaterSupportPresenceReturn {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint8_t al;
+};
+
+struct ObservedNativeWaterSupportPresence {
+    BoundNativeWaterToken token;
+    std::uint64_t query_key;
+    bool present;
+};
+
 struct WaterSupportPublicationStamp {
     std::uint64_t update;
     std::uint64_t sequence;
@@ -679,8 +701,8 @@ struct WaterSupportPublicationStamp {
 };
 
 // One instance per observing thread. Native boundaries and snapshots are
-// supplied by the caller. Only the paired store tail can request a native
-// read, bounded to the subkey of its matching publisher record.
+// supplied by the caller. Reads are bounded to a matching publisher subkey
+// and the exact stack return slots of the confirmed consumer route.
 class NativeWaterSupportTrace {
 public:
     NativeWaterSupportTrace() = default;
@@ -708,6 +730,12 @@ public:
     // One-shot corroboration on the native consumer's primary-key branch.
     // This does not revalidate body membership or the selected player.
     bool confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept;
+    bool capture_presence_entry(NativeWaterSupportPresenceEntry entry, NativeRangeReader read, void* context) noexcept;
+    // Presence is the game's result in the consumer call. Active membership
+    // must be observed separately before treating the body as active.
+    std::optional<ObservedNativeWaterSupportPresence> capture_presence_return(
+        NativeWaterSupportPresenceReturn result, const std::optional<BoundNativeWaterToken>& current,
+        NativeRangeReader read, void* context) noexcept;
     void report_loss() noexcept;
 
 private:
@@ -715,9 +743,17 @@ private:
     std::optional<NativeWaterPhysicsBoundary> entry_;
     struct PendingPrimaryKey {
         NativeWaterPrimaryKeyRead expected;
+        BoundNativeWaterToken token;
         bool loaded_primary = false;
     };
+    struct PendingSupportPresence {
+        BoundNativeWaterToken token;
+        std::uint64_t consumer_stack;
+        std::uint64_t key;
+        bool entered = false;
+    };
     std::optional<PendingPrimaryKey> expected_key_read_;
+    std::optional<PendingSupportPresence> pending_presence_;
     WaterSupportPublicationStamp stamp_{};
     std::optional<NativeWaterPublisherEntry> support_publisher_;
     std::optional<NativeWaterSupportStoreResult> pending_key_;

@@ -590,6 +590,85 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(finish(after) && !trace.capture_primary_key_load(crossed_load)
                 && !trace.confirm_primary_key(dispatch_read), "a different load record confirmed the dispatch");
 
+    const NativeWaterSupportPresenceEntry presence_entry{
+        support_presence_entry, key_read.stack - 0x220, token.world + 0x20, key_read.key
+    };
+    NativeWaterSupportPresenceReturn presence_result{support_presence_return, key_read.stack - 0x1f0, 1};
+    struct PresenceStack {
+        std::array<std::uint64_t, 4> slots;
+        std::array<std::uint64_t, 4> returns;
+        unsigned reads = 0;
+    } presence_stack{
+        {presence_entry.stack + 0x28, presence_entry.stack + 0x188,
+         presence_entry.stack + 0x1d8, presence_entry.stack + 0x218},
+        {token.token.attachment.image_base + 0x3509875, token.token.attachment.image_base + 0x3d0c95d,
+         token.token.attachment.image_base + 0x5c2a2a, token.token.attachment.image_base + 0xb0277c}
+    };
+    const auto read_presence = [](void* context, std::uint64_t address,
+                                  std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& stack = *static_cast<PresenceStack*>(context);
+        ++stack.reads;
+        const auto slot = std::ranges::find(stack.slots, address);
+        if (slot == stack.slots.end() || out.size() != sizeof(std::uint64_t)) {
+            return 0;
+        }
+        const auto index = static_cast<std::size_t>(slot - stack.slots.begin());
+        std::memcpy(out.data(), &stack.returns[index], out.size());
+        return out.size();
+    };
+    const auto start_presence = [&] {
+        start_with_support();
+        require(finish(after) && trace.capture_primary_key_load(primary_load)
+                    && trace.confirm_primary_key(dispatch_read), "could not confirm the movement lookup");
+        presence_stack.reads = 0;
+    };
+    const auto enter_presence = [&](NativeWaterSupportPresenceEntry entry) {
+        return trace.capture_presence_entry(entry, read_presence, &presence_stack);
+    };
+    const auto finish_presence = [&] {
+        return trace.capture_presence_return(presence_result, current, read_presence, &presence_stack);
+    };
+    start_presence();
+    auto other_presence = presence_entry;
+    other_presence.stack -= 8;
+    require(!enter_presence(other_presence) && presence_stack.reads == 0 && enter_presence(presence_entry),
+            "an unrelated predicate disturbed the pending lookup");
+    const auto present = finish_presence();
+    require(present && present->present && present->token == token && present->query_key == key_read.key
+                && presence_stack.reads == 5 && !finish_presence(), "positive presence was not tied to the lookup");
+    start_presence();
+    presence_stack.returns[0] = token.token.attachment.image_base + 0x3509a55;
+    presence_result.al = 0;
+    require(enter_presence(presence_entry), "the guarded proxy branch was refused");
+    const auto absent = finish_presence();
+    require(absent && !absent->present && presence_stack.reads == 5, "native absence was not captured");
+    presence_result.al = 1;
+    start_presence();
+    auto wrong_world = presence_entry;
+    wrong_world.receiver += 0x100;
+    require(!enter_presence(wrong_world) && !finish_presence() && presence_stack.reads == 0,
+            "another world reached the presence reader");
+    start_presence();
+    auto wrong_query = presence_entry;
+    ++wrong_query.key;
+    require(!enter_presence(wrong_query) && !finish_presence() && presence_stack.reads == 0,
+            "a different query key reached the presence reader");
+    start_presence();
+    const auto exact_consumer = presence_stack.returns[3];
+    ++presence_stack.returns[3];
+    require(!enter_presence(presence_entry) && !finish_presence() && presence_stack.reads == 4,
+            "the wrong consumer return reached the bound presence result");
+    presence_stack.returns[3] = exact_consumer;
+    start_presence();
+    require(enter_presence(presence_entry), "the original membership world was refused");
+    ++current->world_generation;
+    require(!finish_presence() && presence_stack.reads == 4, "a recycled world inherited presence");
+    current = token;
+    start_presence();
+    require(enter_presence(presence_entry), "the game presence entry was refused");
+    trace.report_loss();
+    require(!finish_presence() && presence_stack.reads == 4, "a lost route inherited presence");
+
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();
         require(finish(after).has_value(), "the update did not produce a primary-key expectation");

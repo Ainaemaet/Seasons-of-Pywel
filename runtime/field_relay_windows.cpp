@@ -190,6 +190,11 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
             snapshot.gpr[7], snapshot.gpr[0], snapshot.gpr[3]
         };
     }
+    case support_presence_entry:
+        return NativeWaterSupportPresenceEntry{support_presence_entry, snapshot.rsp, snapshot.gpr[2], snapshot.gpr[3]};
+    case support_presence_return:
+        return NativeWaterSupportPresenceReturn{support_presence_return, snapshot.rsp,
+                                                static_cast<std::uint8_t>(snapshot.gpr[0])};
     default:
         return {};
     }
@@ -217,6 +222,13 @@ std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_wind
     NativeRangeReader read, void* context) noexcept
 {
     return generate_relay_plan(plan_water_update_relays, binding.image(), placements, binding.target(), read, context);
+}
+
+std::optional<std::array<WindowsFieldRelay, water_presence_relay_count>> plan_windows_water_presence_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_presence_relays, binding.image(), placements, binding.target(), read, context);
 }
 
 bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept

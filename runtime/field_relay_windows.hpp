@@ -109,7 +109,8 @@ std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_wi
 using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall,
                                      NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
-                                     NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead>;
+                                     NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
+                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceReturn>;
 using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
 
 // Keep the binding and reader/sink context alive until relay paths drain.
@@ -135,6 +136,10 @@ private:
 };
 
 std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_windows_water_update_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept;
+
+std::optional<std::array<WindowsFieldRelay, water_presence_relay_count>> plan_windows_water_presence_relays(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
