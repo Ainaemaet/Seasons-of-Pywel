@@ -474,6 +474,116 @@ void verify_selected_actor_gateway()
     require(capture.reads == 2 && capture.deliveries == 1, "selected actor callback reused a lost call");
 }
 
+void verify_water_update_gateway()
+{
+    using namespace pywel;
+    constexpr std::uint64_t base = 0x140000000, stack = 0xa10000, physics = 0x500000, owner = 0x600000;
+    constexpr auto publisher_stack = stack - 0x280;
+    constexpr auto packet = publisher_stack + 0x68;
+    constexpr std::array<WindowsFieldRelayPlacement, water_update_relay_count> placements{{
+        {support_movement_call, base - 0x4000, 1024},
+        {support_physics_update_call, base - 0x3000, 1024},
+        {support_physics_return_capture, base - 0x2000, 1024},
+        {support_publisher_capture, base - 0x1000, 1024},
+    }};
+    struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 9> bytes; };
+    static constexpr std::array code{
+        Code{0xb08784, 5, {0xe8, 0xc7, 0xdc, 0xe5, 0xff}},
+        Code{0x9667bb, 5, {0xe8, 0x60, 0xc7, 0x01, 0x03}},
+        Code{0x9667c0, 8, {0x4c, 0x8d, 0x9c, 0x24, 0x80, 0x01, 0, 0}},
+        Code{0x9667c8, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
+        Code{0x397f710, 9, {0x40, 0x53, 0x55, 0x41, 0x54, 0x48, 0x83, 0xec, 0x40}},
+        Code{0x397f719, 7, {0x80, 0xb9, 0xee, 0x02, 0, 0, 0}},
+    };
+    struct Capture {
+        WaterUpdateEvent last{};
+        std::uint32_t altered_rva = 0;
+        std::uint64_t movement_return = base + support_movement_return;
+        unsigned deliveries = 0;
+        unsigned stack_reads = 0;
+        bool short_read = false;
+    } capture;
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& state = *static_cast<Capture*>(context);
+        for (const auto& source : code) {
+            if (address == base + source.rva && out.size() == source.size) {
+                std::copy_n(source.bytes.begin(), source.size, out.begin());
+                if (state.altered_rva == source.rva) {
+                    out[0] ^= 1;
+                }
+                return out.size();
+            }
+        }
+        ++state.stack_reads;
+        const auto value = address == stack + 0x198 ? state.movement_return
+            : address == publisher_stack + 0x58 ? base + 0x397f112 : 0;
+        if (!value || out.size() != sizeof(value) || state.short_read) {
+            return 0;
+        }
+        std::memcpy(out.data(), &value, sizeof(value));
+        return out.size();
+    };
+    const auto deliver = [](void* context, const WaterUpdateEvent& event) noexcept {
+        auto& state = *static_cast<Capture*>(context);
+        state.last = event;
+        ++state.deliveries;
+    };
+
+    WindowsWaterUpdateGatewayBinding binding(base, GetCurrentThreadId(), read, deliver, &capture);
+    const auto plan = plan_windows_water_update_relays(placements, binding, read, &capture);
+    require(plan && capture.stack_reads == 0 && (*plan)[2].code.resume[8] == 0xc3
+                && (*plan)[3].code.resume[7] == 0xc3, "could not plan the exact four support capture sites");
+    for (const auto rva : {support_physics_update_return, support_publisher_entry}) {
+        capture.altered_rva = rva;
+        require(!plan_windows_water_update_relays(placements, binding, read, &capture),
+                "a changed native stack anchor admitted the update plan");
+    }
+
+    const auto target = binding.target();
+    GatewaySnapshot snapshot{};
+    const auto observe = [&](std::uint32_t rva, std::uint64_t at) {
+        snapshot.rip = base + rva;
+        snapshot.rsp = at;
+        target.observe(&snapshot, target.context);
+    };
+    snapshot.gpr[6] = owner;
+    observe(support_movement_call, stack + 0x1a0);
+    const auto* movement = std::get_if<NativeWaterMovementCall>(&capture.last);
+    require(movement && movement->stack == stack + 0x1a0 && movement->movement_owner == owner,
+            "movement capture did not use native RDI and RSP");
+    snapshot.gpr[2] = physics;
+    observe(support_physics_update_call, stack);
+    const auto* start = std::get_if<NativeWaterPhysicsBoundary>(&capture.last);
+    require(start && start->rva == support_physics_update_call && start->stack == stack
+                && start->physics == physics && capture.stack_reads == 1,
+            "physics call did not verify the native movement caller and incoming RCX");
+
+    snapshot.gpr[3] = packet;
+    observe(support_publisher_capture, publisher_stack);
+    const auto* publisher = std::get_if<NativeWaterPublisherEntry>(&capture.last);
+    require(publisher && publisher->entry.rva == support_publisher_entry
+                && publisher->entry.stack == publisher_stack + 0x58 && publisher->entry.physics == physics
+                && publisher->packet == packet && publisher->caller_return_rva == 0x397f112,
+            "publisher capture lost the incoming registers or native return slot");
+
+    snapshot.gpr[2] = 0;
+    snapshot.gpr[5] = physics;
+    observe(support_physics_return_capture, stack);
+    const auto* finish = std::get_if<NativeWaterPhysicsBoundary>(&capture.last);
+    require(finish && finish->rva == support_physics_return_capture && finish->stack == stack
+                && finish->physics == physics && capture.stack_reads == 3,
+            "physics return did not use RSI before the native restore");
+    capture.movement_return += 1;
+    observe(support_physics_update_call, stack);
+    require(std::holds_alternative<std::monostate>(capture.last), "an unrelated caller supplied a physics update");
+    capture.short_read = true;
+    observe(support_publisher_capture, publisher_stack);
+    require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
+    std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
+    foreign.join();
+    require(capture.deliveries == 6 && capture.stack_reads == 5, "a foreign thread reached the support capture sink");
+}
+
 void verify_bound_gateway()
 {
     constexpr std::uint64_t base = 0x140000000;
@@ -544,6 +654,7 @@ try {
     verify_generated_gateway(false);
     verify_bound_gateway();
     verify_selected_actor_gateway();
+    verify_water_update_gateway();
     verify_exception_delivery();
     verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';

@@ -390,6 +390,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         return matches_completed_native_player_water_support(*observed, completion, current, active, world);
     };
     require(completed(), "the last physical publication survived the completed update but was refused");
+    completion.return_rva = support_physics_return_capture;
+    require(completed(), "the post-LEA return capture was refused");
+    completion.return_rva = support_physics_update_return;
     completed_actor[0x94] = 0;
     require(!completed(), "the inactive former player was still accepted");
     completed_actor[0x94] = actor[0x94];
@@ -455,7 +458,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
 
     NativeWaterSupportTrace trace;
     constexpr NativeWaterPhysicsBoundary call{0x9667bb, 0xa10000, physics_address};
-    constexpr NativeWaterPhysicsBoundary after{0x9667c0, call.stack, physics_address};
+    constexpr NativeWaterPhysicsBoundary after{support_physics_return_capture, call.stack, physics_address};
     constexpr NativeWaterPublisherEntry primary{{0x397f710, call.stack - 0x100, physics_address},
                                                0x397f112, contact_address};
     const NativeWaterSupportStores stores{

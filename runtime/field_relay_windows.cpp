@@ -1,7 +1,10 @@
 #include "field_relay_windows.hpp"
 #include "field_context_windows.hpp"
 
+#include <limits>
+
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 
 namespace pywel {
@@ -111,6 +114,84 @@ std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_wi
     NativeRangeReader read, void* context) noexcept
 {
     return generate_relay_plan(plan_selected_actor_relays, binding.image(), placements, binding.target(), read, context);
+}
+
+namespace {
+
+std::optional<std::uint32_t> read_stack_return(std::uint64_t image, std::uint64_t stack, std::uint64_t offset,
+                                               NativeRangeReader read, void* context) noexcept
+{
+    constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
+    std::array<std::uint8_t, sizeof(std::uint64_t)> saved{};
+    if (!stack || stack > max_address - offset - (saved.size() - 1)
+        || read(context, stack + offset, saved) != saved.size()) {
+        return std::nullopt;
+    }
+    const auto address = native_bytes::value_at<std::uint64_t>(saved, 0);
+    if (address <= image || address - image > std::numeric_limits<std::uint32_t>::max()) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(address - image);
+}
+
+WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::uint64_t image,
+                                         NativeRangeReader read, void* context) noexcept
+{
+    if (!snapshot.rsp || snapshot.rip < image) {
+        return {};
+    }
+    switch (snapshot.rip - image) {
+    case support_movement_call:
+        return NativeWaterMovementCall{support_movement_call, snapshot.rsp, snapshot.gpr[6]};
+    case support_physics_update_call:
+    case support_physics_return_capture: {
+        // The native movement caller's return slot is one word below its RSP.
+        const auto caller = read_stack_return(image, snapshot.rsp, support_physics_frame_bytes - 8, read, context);
+        if (caller != support_movement_return) {
+            return {};
+        }
+        const auto rva = static_cast<std::uint32_t>(snapshot.rip - image);
+        // RCX is the incoming physics receiver; RSI is restored by the replay.
+        return NativeWaterPhysicsBoundary{rva, snapshot.rsp,
+            snapshot.gpr[rva == support_physics_update_call ? 2 : 5]};
+    }
+    case support_publisher_capture: {
+        const auto caller = read_stack_return(image, snapshot.rsp, support_publisher_frame_bytes, read, context);
+        if (!caller) {
+            return {};
+        }
+        return NativeWaterPublisherEntry{
+            {support_publisher_entry, snapshot.rsp + support_publisher_frame_bytes, snapshot.gpr[2]},
+            *caller, snapshot.gpr[3]
+        };
+    }
+    default:
+        return {};
+    }
+}
+
+}  // namespace
+
+FieldGatewayTarget WindowsWaterUpdateGatewayBinding::target() noexcept
+{
+    return image_ && thread_ && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsWaterUpdateGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
+{
+    const auto& binding = *static_cast<WindowsWaterUpdateGatewayBinding*>(context);
+    if (GetCurrentThreadId() == binding.thread_) {
+        binding.deliver_(binding.context_, snapshot
+            ? copy_water_update_event(*snapshot, binding.image_, binding.read_, binding.context_)
+            : WaterUpdateEvent{});
+    }
+}
+
+std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_windows_water_update_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_update_relays, binding.image(), placements, binding.target(), read, context);
 }
 
 bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept

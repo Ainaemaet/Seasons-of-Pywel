@@ -11,6 +11,7 @@ namespace pywel {
 
 inline constexpr std::size_t field_relay_count = 12;
 inline constexpr std::size_t selected_actor_relay_count = 2;
+inline constexpr std::size_t water_update_relay_count = 4;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
@@ -39,6 +40,12 @@ std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
 
 // Plans the selected-actor guard call and its adjacent return as one pair.
 std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selected_actor_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+// Plans the movement call, nested physics call and return, and publisher
+// entry after its native prologue. No original code is executed by the planner.
+std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_update_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

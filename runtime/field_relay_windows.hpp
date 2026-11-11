@@ -5,6 +5,8 @@
 #include "native_water_source.hpp"
 #include "season_world.hpp"
 
+#include <variant>
+
 namespace pywel {
 
 // The sink may copy the frame for planning through the same observer. The
@@ -101,6 +103,37 @@ private:
 // Builds paired gateway images and unwind data. No registration or redirect is published.
 std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_windows_selected_actor_relays(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsSelectedActorGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept;
+
+// The consumer handles each event synchronously on the observing thread.
+using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall,
+                                     NativeWaterPhysicsBoundary, NativeWaterPublisherEntry>;
+using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
+
+// Keep the binding and reader/sink context alive until relay paths drain.
+class WindowsWaterUpdateGatewayBinding {
+public:
+    WindowsWaterUpdateGatewayBinding(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
+                                     WaterUpdateSink deliver, void* context) noexcept
+        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context) {}
+    WindowsWaterUpdateGatewayBinding(const WindowsWaterUpdateGatewayBinding&) = delete;
+    WindowsWaterUpdateGatewayBinding& operator=(const WindowsWaterUpdateGatewayBinding&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+    std::uint64_t image() const noexcept { return image_; }
+
+private:
+    static void observe(const GatewaySnapshot* snapshot, void* context) noexcept;
+
+    const std::uint64_t image_;
+    const std::uint32_t thread_;
+    const NativeRangeReader read_;
+    const WaterUpdateSink deliver_;
+    void* const context_;
+};
+
+std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_windows_water_update_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
 struct FieldGatewayRegistry {

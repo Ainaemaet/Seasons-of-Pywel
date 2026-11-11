@@ -81,22 +81,20 @@ constexpr std::uint32_t support_key_store = 0x397f9c1;
 constexpr std::uint32_t support_subkey_store = 0x397f9d1;
 constexpr std::uint32_t support_after_key_store = 0x397f9c4;
 constexpr std::uint32_t support_after_subkey_store = 0x397f9d7;
-constexpr std::uint64_t support_publisher_frame_bytes = 0x58;
 constexpr std::uint32_t support_scheduled_return = 0x99947b;
-constexpr std::uint32_t support_movement_call = 0xb08784;
-constexpr std::uint32_t support_movement_return = 0xb08789;
 constexpr std::uint32_t support_consumer_return = 0xb08795;
 constexpr std::uint32_t support_primary_key_read = 0xb02762;
-constexpr std::uint64_t support_physics_frame_bytes = 0x1a0;
 constexpr std::uint64_t support_consumer_frame_bytes = 0x80;
-constexpr std::uint32_t support_physics_update_return = 0x9667c0;
 constexpr std::uint32_t support_substep_return = 0x3983475;
 constexpr std::uint32_t support_step_return = 0x397b01c;
-constexpr std::uint32_t support_physics_update_call = 0x9667bb;
-constexpr std::uint32_t support_publisher_entry = 0x397f710;
 constexpr std::array<std::uint32_t, 6> support_publisher_callers{
     0x1313e4e, 0x3977d55, 0x397e809, support_publication_return, 0x3981d17, 0x398322b
 };
+constexpr bool at_support_return(std::uint32_t rva) noexcept
+{
+    return rva == support_physics_update_return || rva == support_physics_return_capture;
+}
+
 constexpr std::size_t physics_mode_offset = 0x2ee;
 constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
 constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
@@ -1145,7 +1143,7 @@ bool matches_completed_native_player_water_support(
     if (sample.actor == 0 || sample.update_invocation == 0 || sample.publication_sequence == 0
         || completion.update_invocation != sample.update_invocation
         || completion.last_publication_sequence != sample.publication_sequence
-        || completion.return_rva != support_physics_update_return
+        || !at_support_return(completion.return_rva)
         || completion.physics_receiver != published.physics || completion.physics.address != published.physics
         || !present(completion.physics, 0x459) || !present(completion.support, 0x1d4)
         || completion.support.address != published.record
@@ -1274,7 +1272,7 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     if (!entry_) {
         return std::nullopt;
     }
-    if (boundary.rva != support_physics_update_return || boundary.stack != entry_->stack
+    if (!at_support_return(boundary.rva) || boundary.stack != entry_->stack
         || boundary.physics != entry_->physics) {
         report_loss();
         return std::nullopt;

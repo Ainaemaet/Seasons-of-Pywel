@@ -598,6 +598,16 @@ bool matches_completed_native_player_water_support(
     const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
     const NativePhysicsWorldCopy& world) noexcept;
 
+inline constexpr std::uint32_t support_movement_call = 0xb08784;
+inline constexpr std::uint32_t support_movement_return = 0xb08789;
+inline constexpr std::uint32_t support_physics_update_call = 0x9667bb;
+inline constexpr std::uint32_t support_physics_update_return = 0x9667c0;
+inline constexpr std::uint32_t support_physics_return_capture = 0x9667c8;
+inline constexpr std::uint32_t support_publisher_entry = 0x397f710;
+inline constexpr std::uint32_t support_publisher_capture = 0x397f719;
+inline constexpr std::uint64_t support_physics_frame_bytes = 0x1a0;
+inline constexpr std::uint64_t support_publisher_frame_bytes = 0x58;
+
 struct NativeWaterPhysicsBoundary {
     std::uint32_t rva;
     std::uint64_t stack;

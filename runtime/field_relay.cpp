@@ -44,6 +44,13 @@ constexpr std::array<Site, selected_actor_relay_count> selected_actor_sites{{
 }};
 static_assert(selected_player_guard_call + branch_size == selected_player_guard_return);
 
+constexpr std::array<Site, water_update_relay_count> water_update_sites{{
+    {support_movement_call, 5, {0xe8, 0xc7, 0xdc, 0xe5, 0xff}, ReplayKind::call, 0x966450},
+    {support_physics_update_call, 5, {0xe8, 0x60, 0xc7, 0x01, 0x03}, ReplayKind::call, 0x3982f20},
+    {support_physics_return_capture, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
+    {support_publisher_capture, 7, {0x80, 0xb9, 0xee, 0x02, 0x00, 0x00, 0x00}},
+}};
+
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
                         std::uint64_t other_begin, std::uint64_t other_end) noexcept
 {
@@ -69,6 +76,17 @@ constexpr bool valid_sites(const std::array<Site, Count>& sites) noexcept
 }
 static_assert(valid_sites(sites));
 static_assert(valid_sites(selected_actor_sites));
+static_assert(valid_sites(water_update_sites));
+static_assert(support_physics_update_call + branch_size == support_physics_update_return);
+static_assert(support_movement_call + branch_size == support_movement_return);
+
+template<std::size_t Count>
+bool match_original(std::uint32_t rva, const std::array<std::uint8_t, Count>& expected,
+                    NativeRangeReader read, void* context) noexcept
+{
+    std::array<std::uint8_t, Count> original{};
+    return read(context, image_base_pinned + rva, original) == original.size() && original == expected;
+}
 
 bool put_relative(std::span<std::uint8_t, 4> bytes, std::uint64_t next, std::uint64_t target) noexcept
 {
@@ -183,6 +201,22 @@ std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selec
     NativeRangeReader read, void* context) noexcept
 {
     return plan_relays(selected_actor_sites, image_base, placements, read, context);
+}
+
+std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_update_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    auto relays = plan_relays(water_update_sites, image_base, placements, read, context);
+    constexpr std::array<std::uint8_t, 8> stack_address{0x4c, 0x8d, 0x9c, 0x24, 0x80, 1, 0, 0};
+    constexpr std::array<std::uint8_t, 9> publisher_prologue{0x40, 0x53, 0x55, 0x41, 0x54, 0x48, 0x83, 0xec, 0x40};
+    static_assert(support_physics_update_return + stack_address.size() == support_physics_return_capture);
+    static_assert(support_publisher_entry + publisher_prologue.size() == support_publisher_capture);
+    if (!relays || !match_original(support_physics_update_return, stack_address, read, context)
+        || !match_original(support_publisher_entry, publisher_prologue, read, context)) {
+        return std::nullopt;
+    }
+    return relays;
 }
 
 }  // namespace pywel
