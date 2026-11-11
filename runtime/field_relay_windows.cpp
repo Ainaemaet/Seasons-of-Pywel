@@ -174,6 +174,22 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
         return NativeWaterSupportStoreTail{
             {support_subkey_tail_capture, snapshot.rsp, snapshot.gpr[1]}, snapshot.gpr[6], snapshot.gpr[2]
         };
+    case support_primary_key_load:
+    case support_primary_key_fallback:
+        return NativeWaterPrimaryKeyLoad{
+            static_cast<std::uint32_t>(snapshot.rip - image), snapshot.rsp,
+            snapshot.gpr[4], snapshot.gpr[7], snapshot.gpr[0]
+        };
+    case support_primary_key_dispatch: {
+        const auto caller = read_stack_return(image, snapshot.rsp, support_consumer_local_bytes, read, context);
+        if (!caller || snapshot.gpr[2] != snapshot.rsp + 0x28 || snapshot.gpr[3] != snapshot.gpr[13]) {
+            return {};
+        }
+        return NativeWaterPrimaryKeyRead{
+            support_primary_key_dispatch, *caller, snapshot.rsp, snapshot.gpr[4],
+            snapshot.gpr[7], snapshot.gpr[0], snapshot.gpr[3]
+        };
+    }
     default:
         return {};
     }

@@ -479,14 +479,18 @@ void verify_water_update_gateway()
     using namespace pywel;
     constexpr std::uint64_t base = 0x140000000, stack = 0xa10000, physics = 0x500000, owner = 0x600000;
     constexpr auto publisher_stack = stack - 0x280;
+    constexpr auto consumer_stack = stack + 0x1a0 - 0x80;
     constexpr auto packet = publisher_stack + 0x68;
     constexpr std::array<WindowsFieldRelayPlacement, water_update_relay_count> placements{{
-        {support_movement_call, base - 0x6000, 1024},
-        {support_physics_update_call, base - 0x5000, 1024},
-        {support_physics_return_capture, base - 0x4000, 1024},
-        {support_publisher_capture, base - 0x3000, 1024},
-        {support_after_key_store, base - 0x2000, 1024},
-        {support_subkey_tail_capture, base - 0x1000, 1024},
+        {support_movement_call, base - 0x9000, 1024},
+        {support_physics_update_call, base - 0x8000, 1024},
+        {support_physics_return_capture, base - 0x7000, 1024},
+        {support_publisher_capture, base - 0x6000, 1024},
+        {support_after_key_store, base - 0x5000, 1024},
+        {support_subkey_tail_capture, base - 0x4000, 1024},
+        {support_primary_key_load, base - 0x3000, 1024},
+        {support_primary_key_fallback, base - 0x2000, 1024},
+        {support_primary_key_dispatch, base - 0x1000, 1024},
     }};
     struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
     static constexpr std::array code{
@@ -501,11 +505,18 @@ void verify_water_update_gateway()
         Code{0x397f9cb, 17, {0x8b, 0x87, 0x80, 0, 0, 0, 0x89, 0x81, 0xd0, 1, 0, 0, 0xe9, 0x86, 0, 0, 0}},
         Code{0x397fa62, 8, {0x8b, 0x47, 0x54, 0x48, 0x8b, 0x74, 0x24, 0x60}},
         Code{0x397fa6a, 6, {0x89, 0x83, 0x24, 0x05, 0, 0}},
+        Code{0xb0267f, 9, {0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x60}},
+        Code{0xb02754, 7, {0x49, 0x8b, 0x80, 0xc0, 0x02, 0, 0}},
+        Code{0xb0275b, 7, {0x4c, 0x8b, 0xb0, 0xc0, 0x01, 0, 0}},
+        Code{0xb02762, 6, {0x49, 0x83, 0xfe, 0xff, 0x75, 7}},
+        Code{0xb02768, 7, {0x4c, 0x8b, 0xb0, 0xc8, 0x01, 0, 0}},
+        Code{0xb0276f, 8, {0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x28}},
+        Code{0xb02777, 5, {0xe8, 0x54, 0x02, 0xac, 0xff}},
     };
     struct Capture {
         WaterUpdateEvent last{};
         std::uint32_t altered_rva = 0;
-        std::uint64_t movement_return = base + support_movement_return;
+        std::uint64_t outer_return = base + support_movement_return;
         unsigned deliveries = 0;
         unsigned stack_reads = 0;
         bool short_read = false;
@@ -522,7 +533,8 @@ void verify_water_update_gateway()
             }
         }
         ++state.stack_reads;
-        const auto value = address == stack + 0x198 ? state.movement_return
+        static_assert(stack + 0x198 == consumer_stack + 0x78);
+        const auto value = address == stack + 0x198 ? state.outer_return
             : address == publisher_stack + 0x58 ? base + 0x397f112 : 0;
         if (!value || out.size() != sizeof(value) || state.short_read) {
             return 0;
@@ -540,9 +552,10 @@ void verify_water_update_gateway()
     const auto plan = plan_windows_water_update_relays(placements, binding, read, &capture);
     require(plan && capture.stack_reads == 0 && (*plan)[2].code.resume[8] == 0xc3
                 && (*plan)[3].code.resume[7] == 0xc3 && (*plan)[4].code.resume[7] == 0xc3
-                && (*plan)[5].code.resume[6] == 0xc3, "could not plan the six support capture sites");
+                && (*plan)[5].code.resume[6] == 0xc3 && (*plan)[8].code.resume[0] == 0xe9,
+            "could not plan the support and consumer capture sites");
     for (const auto rva : {support_physics_update_return, support_publisher_entry,
-                           0x397f9c1u, 0x397f9cbu, 0x397fa62u}) {
+                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u}) {
         capture.altered_rva = rva;
         require(!plan_windows_water_update_relays(placements, binding, read, &capture),
                 "a changed native stack anchor admitted the update plan");
@@ -601,7 +614,32 @@ void verify_water_update_gateway()
     require(finish && finish->rva == support_physics_return_capture && finish->stack == stack
                 && finish->physics == physics && capture.stack_reads == 3,
             "physics return did not use RSI before the native restore");
-    capture.movement_return += 1;
+    capture.outer_return = base + 0xb08795;
+    snapshot.gpr[0] = record;
+    snapshot.gpr[4] = owner;
+    snapshot.gpr[7] = physics;
+    observe(support_primary_key_load, consumer_stack);
+    const auto* load = std::get_if<NativeWaterPrimaryKeyLoad>(&capture.last);
+    require(load && load->rva == support_primary_key_load && load->stack == consumer_stack
+                && load->movement_owner == owner && load->physics == physics && load->record == record,
+            "primary-load capture lost its owner, physics or record registers");
+    observe(support_primary_key_fallback, consumer_stack);
+    load = std::get_if<NativeWaterPrimaryKeyLoad>(&capture.last);
+    require(load && load->rva == support_primary_key_fallback, "fallback load was not distinct");
+    snapshot.gpr[2] = consumer_stack + 0x28;
+    snapshot.gpr[3] = key_value;
+    snapshot.gpr[13] = key_value;
+    observe(support_primary_key_dispatch, consumer_stack);
+    const auto* dispatch = std::get_if<NativeWaterPrimaryKeyRead>(&capture.last);
+    require(dispatch && dispatch->rva == support_primary_key_dispatch && dispatch->caller_return_rva == 0xb08795
+                && dispatch->stack == consumer_stack && dispatch->movement_owner == owner
+                && dispatch->physics == physics && dispatch->record == record && dispatch->key == key_value,
+            "primary consumer capture lost the actual dispatch key or caller");
+    ++snapshot.gpr[13];
+    observe(support_primary_key_dispatch, consumer_stack);
+    require(std::holds_alternative<std::monostate>(capture.last), "inconsistent dispatch arguments were admitted");
+
+    capture.outer_return = base + support_movement_return + 1;
     observe(support_physics_update_call, stack);
     require(std::holds_alternative<std::monostate>(capture.last), "an unrelated caller supplied a physics update");
     capture.short_read = true;
@@ -609,7 +647,7 @@ void verify_water_update_gateway()
     require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
     std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
     foreign.join();
-    require(capture.deliveries == 8 && capture.stack_reads == 5, "a foreign thread reached the support capture sink");
+    require(capture.deliveries == 12 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
 }
 
 void verify_bound_gateway()

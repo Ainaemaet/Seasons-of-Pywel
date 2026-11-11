@@ -83,7 +83,7 @@ constexpr std::uint32_t support_after_subkey_store = 0x397f9d7;
 constexpr std::uint32_t support_scheduled_return = 0x99947b;
 constexpr std::uint32_t support_consumer_return = 0xb08795;
 constexpr std::uint32_t support_primary_key_read = 0xb02762;
-constexpr std::uint64_t support_consumer_frame_bytes = 0x80;
+constexpr std::uint64_t support_consumer_frame_bytes = support_consumer_local_bytes + sizeof(std::uint64_t);
 constexpr std::uint32_t support_substep_return = 0x3983475;
 constexpr std::uint32_t support_step_return = 0x397b01c;
 constexpr std::array<std::uint32_t, 6> support_publisher_callers{
@@ -1347,20 +1347,41 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     }
     if (movement && movement->movement_owner == sample->movement_owner) {
         const auto& published = sample->support;
-        expected_key_read_ = NativeWaterPrimaryKeyRead{
+        expected_key_read_ = PendingPrimaryKey{{
             support_primary_key_read, support_consumer_return, movement->stack - support_consumer_frame_bytes,
             movement->movement_owner, published.physics, published.record, published.key
-        };
+        }};
     }
     return sample;
 }
 
+bool NativeWaterSupportTrace::capture_primary_key_load(NativeWaterPrimaryKeyLoad load) noexcept
+{
+    if (!expected_key_read_) {
+        return false;
+    }
+    const auto& expected = expected_key_read_->expected;
+    if (expected_key_read_->loaded_primary || load.rva != support_primary_key_load || load.stack != expected.stack
+        || load.movement_owner != expected.movement_owner || load.physics != expected.physics
+        || load.record != expected.record) {
+        expected_key_read_.reset();
+        return false;
+    }
+    expected_key_read_->loaded_primary = true;
+    return true;
+}
+
 bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept
 {
-    const auto expected = std::exchange(expected_key_read_, std::nullopt);
-    return expected && read.rva == expected->rva && read.caller_return_rva == expected->caller_return_rva
-        && read.stack == expected->stack && read.movement_owner == expected->movement_owner
-        && read.physics == expected->physics && read.record == expected->record && read.key == expected->key;
+    const auto pending = std::exchange(expected_key_read_, std::nullopt);
+    if (!pending) {
+        return false;
+    }
+    const auto& expected = pending->expected;
+    return (read.rva == expected.rva || (read.rva == support_primary_key_dispatch && pending->loaded_primary))
+        && read.caller_return_rva == expected.caller_return_rva && read.stack == expected.stack
+        && read.movement_owner == expected.movement_owner && read.physics == expected.physics
+        && read.record == expected.record && read.key == expected.key;
 }
 
 void NativeWaterSupportTrace::report_loss() noexcept

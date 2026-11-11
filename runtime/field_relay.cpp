@@ -51,6 +51,9 @@ constexpr std::array<Site, water_update_relay_count> water_update_sites{{
     {support_publisher_capture, 7, {0x80, 0xb9, 0xee, 0x02, 0x00, 0x00, 0x00}},
     {support_after_key_store, 7, {0x48, 0x8b, 0x8b, 0xc0, 0x02, 0, 0}},
     {support_subkey_tail_capture, 6, {0x89, 0x83, 0x24, 0x05, 0, 0}},
+    {support_primary_key_load, 7, {0x4c, 0x8b, 0xb0, 0xc0, 0x01, 0, 0}},
+    {support_primary_key_fallback, 7, {0x4c, 0x8b, 0xb0, 0xc8, 0x01, 0, 0}},
+    {support_primary_key_dispatch, 5, {0xe8, 0x54, 0x02, 0xac, 0xff}, ReplayKind::call, 0x5c29d0},
 }};
 
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
@@ -223,6 +226,10 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
     constexpr std::uint32_t shared_tail = 0x397fa62;
     static_assert(subkey_load + subkey_path.size() + 0x86 == shared_tail);
     constexpr std::array<std::uint8_t, 8> tail_registers{0x8b, 0x47, 0x54, 0x48, 0x8b, 0x74, 0x24, 0x60};
+    constexpr std::array<std::uint8_t, 9> consumer_stack{0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x60};
+    constexpr std::array<std::uint8_t, 7> consumer_record{0x49, 0x8b, 0x80, 0xc0, 0x02, 0, 0};
+    constexpr std::array<std::uint8_t, 6> consumer_branch{0x49, 0x83, 0xfe, 0xff, 0x75, 7};
+    constexpr std::array<std::uint8_t, 8> consumer_args{0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x28};
     static_assert(shared_tail + tail_registers.size() == support_subkey_tail_capture);
     static_assert(support_physics_update_return + stack_address.size() == support_physics_return_capture);
     static_assert(support_publisher_entry + publisher_prologue.size() == support_publisher_capture);
@@ -230,7 +237,11 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
         || !match_original(support_publisher_entry, publisher_prologue, read, context)
         || !match_original(key_store, key_write, read, context)
         || !match_original(subkey_load, subkey_path, read, context)
-        || !match_original(shared_tail, tail_registers, read, context)) {
+        || !match_original(shared_tail, tail_registers, read, context)
+        || !match_original(0xb0267f, consumer_stack, read, context)
+        || !match_original(0xb02754, consumer_record, read, context)
+        || !match_original(0xb02762, consumer_branch, read, context)
+        || !match_original(0xb0276f, consumer_args, read, context)) {
         return std::nullopt;
     }
     return relays;

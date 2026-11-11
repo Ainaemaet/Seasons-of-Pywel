@@ -566,6 +566,30 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(trace.confirm_primary_key(key_read), "the native consumer did not confirm the completed primary key");
     require(!trace.confirm_primary_key(key_read), "the same primary key read was confirmed twice");
 
+    const NativeWaterPrimaryKeyLoad primary_load{
+        support_primary_key_load, key_read.stack, key_read.movement_owner, key_read.physics, key_read.record
+    };
+    auto dispatch_read = key_read;
+    dispatch_read.rva = support_primary_key_dispatch;
+    start_with_support();
+    require(finish(after) && !trace.confirm_primary_key(dispatch_read),
+            "a matching dispatch without a primary load proved consumption");
+    start_with_support();
+    require(finish(after) && trace.capture_primary_key_load(primary_load)
+                && trace.confirm_primary_key(dispatch_read) && !trace.confirm_primary_key(dispatch_read),
+            "the native consumer did not confirm the current completed support");
+    start_with_support();
+    auto alternate_load = primary_load;
+    alternate_load.rva = support_primary_key_fallback;
+    require(finish(after) && trace.capture_primary_key_load(primary_load)
+                && !trace.capture_primary_key_load(alternate_load) && !trace.confirm_primary_key(dispatch_read),
+            "a fallback with an equal key was accepted as a primary read");
+    start_with_support();
+    auto crossed_load = primary_load;
+    ++crossed_load.record;
+    require(finish(after) && !trace.capture_primary_key_load(crossed_load)
+                && !trace.confirm_primary_key(dispatch_read), "a different load record confirmed the dispatch");
+
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();
         require(finish(after).has_value(), "the update did not produce a primary-key expectation");

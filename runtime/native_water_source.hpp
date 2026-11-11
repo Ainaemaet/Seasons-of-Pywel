@@ -607,6 +607,10 @@ inline constexpr std::uint32_t support_publisher_entry = 0x397f710;
 inline constexpr std::uint32_t support_publisher_capture = 0x397f719;
 inline constexpr std::uint32_t support_after_key_store = 0x397f9c4;
 inline constexpr std::uint32_t support_subkey_tail_capture = 0x397fa6a;
+inline constexpr std::uint32_t support_primary_key_load = 0xb0275b;
+inline constexpr std::uint32_t support_primary_key_fallback = 0xb02768;
+inline constexpr std::uint32_t support_primary_key_dispatch = 0xb02777;
+inline constexpr std::uint64_t support_consumer_local_bytes = 0x78;
 inline constexpr std::uint64_t support_physics_frame_bytes = 0x1a0;
 inline constexpr std::uint64_t support_publisher_frame_bytes = 0x58;
 
@@ -647,6 +651,14 @@ struct NativeWaterMovementCall {
     std::uint32_t rva;
     std::uint64_t stack;
     std::uint64_t movement_owner;
+};
+
+struct NativeWaterPrimaryKeyLoad {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t movement_owner;
+    std::uint64_t physics;
+    std::uint64_t record;
 };
 
 struct NativeWaterPrimaryKeyRead {
@@ -690,6 +702,9 @@ public:
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
         const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
         const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept;
+    // The primary load must be followed by the actual dispatch. The
+    // alternate load or any intervening invalidation drops the expectation.
+    bool capture_primary_key_load(NativeWaterPrimaryKeyLoad load) noexcept;
     // One-shot corroboration on the native consumer's primary-key branch.
     // This does not revalidate body membership or the selected player.
     bool confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept;
@@ -698,7 +713,11 @@ public:
 private:
     std::optional<NativeWaterMovementCall> movement_;
     std::optional<NativeWaterPhysicsBoundary> entry_;
-    std::optional<NativeWaterPrimaryKeyRead> expected_key_read_;
+    struct PendingPrimaryKey {
+        NativeWaterPrimaryKeyRead expected;
+        bool loaded_primary = false;
+    };
+    std::optional<PendingPrimaryKey> expected_key_read_;
     WaterSupportPublicationStamp stamp_{};
     std::optional<NativeWaterPublisherEntry> support_publisher_;
     std::optional<NativeWaterSupportStoreResult> pending_key_;
