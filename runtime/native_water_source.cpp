@@ -31,6 +31,10 @@ constexpr std::uint32_t world_deactivation_active_store = 0x453e8d5;
 constexpr auto world_body_index_mask = std::uint32_t{0xffffff};
 constexpr auto world_bodies_per_page = std::uint32_t{42};
 constexpr auto world_body_stride = std::uint64_t{0xc0};
+constexpr auto world_token_resolver_offset = std::uint64_t{0x10e8};
+constexpr auto world_token_bucket_stride = std::uint64_t{0x80};
+constexpr auto world_token_hash_multiplier = std::uint64_t{0xff51afd7ed558ccd};
+constexpr std::size_t max_copied_water_token_buckets = 16;
 constexpr std::uint32_t presence_resolver_return = 0x3ccff12;
 constexpr std::uint32_t active_resolver_return = 0x3ccffb2;
 constexpr std::uint32_t shape_active_return = 0x3cbcd71;
@@ -271,6 +275,95 @@ bool matches_default_physics_world(std::uint64_t image_base, const NativePhysics
         && value_at<std::uint64_t>(copy.world.bytes, 0x20) == image_base + world_membership_vtable;
 }
 
+bool matches_bound_physics_world(const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world) noexcept
+{
+    return world.world.address == token.world && world.generation == token.world_generation
+        && matches_default_physics_world(token.token.attachment.image_base, world)
+        && present(world.world, 0x128);
+}
+
+std::optional<NativeWaterMembership> read_water_body_row(
+    std::uint32_t handle, bool active_check, CopiedNativeBytes world,
+    CopiedNativeBytes page_pointer, CopiedNativeBytes body_copy) noexcept
+{
+    constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
+    const auto index = handle & world_body_index_mask;
+    const auto last = value_at<std::uint32_t>(world.bytes, 0x124);
+    if (index == world_body_index_mask || last == empty_world || index > last) {
+        return NativeWaterMembership::absent;
+    }
+
+    const auto table = value_at<std::uint64_t>(world.bytes, 0x40);
+    const auto page_offset = static_cast<std::uint64_t>(index / world_bodies_per_page) * sizeof(std::uint64_t);
+    if (table == 0 || table > max_address - page_offset - 7
+        || !present(page_pointer, 8) || page_pointer.address != table + page_offset) {
+        return std::nullopt;
+    }
+    const auto page = value_at<std::uint64_t>(page_pointer.bytes, 0);
+    const auto body_offset = (index % world_bodies_per_page) * world_body_stride;
+    if (page == 0 || page > max_address - body_offset - 0x8c
+        || !present(body_copy, active_check ? 0x8d : 0x55) || body_copy.address != page + body_offset) {
+        return std::nullopt;
+    }
+
+    const auto body = body_copy.bytes;
+    const bool present_in_world = (body[0x54] & 3) != 0 && value_at<std::uint32_t>(body, 0x50) == handle;
+    const bool active_in_world = present_in_world && active_check && (body[0x8c] & 1) != 0;
+    if (!present_in_world) {
+        return NativeWaterMembership::absent;
+    }
+    return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
+}
+
+std::optional<std::uint32_t> read_indirect_water_handle(
+    std::uint64_t key, std::uint64_t world, CopiedNativeBytes resolver,
+    std::span<const CopiedNativeBytes> buckets) noexcept
+{
+    if (world > max_address - world_token_resolver_offset - 0x13
+        || !present(resolver, 0x14) || resolver.address != world + world_token_resolver_offset
+        || buckets.empty() || buckets.size() > max_copied_water_token_buckets
+        || !present(buckets.front(), world_token_bucket_stride)) {
+        return std::nullopt;
+    }
+
+    const auto table = value_at<std::uint64_t>(resolver.bytes, 0);
+    const auto mask = value_at<std::uint64_t>(resolver.bytes, 8);
+    const auto shift = value_at<std::uint32_t>(resolver.bytes, 0x10);
+    if (table == 0 || table > max_address - (world_token_bucket_stride - 1) || shift >= 64) {
+        return std::nullopt;
+    }
+
+    const auto hash = key * world_token_hash_multiplier;
+    const auto tag = static_cast<std::uint8_t>(hash >> 56);
+    const auto initial_index = hash >> shift;
+    const auto encoded_limit = buckets.front().bytes[0];
+    // The home bucket supplies this limit even after the lookup wraps.
+    const auto last_probe = encoded_limit < 0xcd
+        ? static_cast<std::uint64_t>(encoded_limit)
+        : (std::uint64_t{1} << ((encoded_limit - 0xc5u) & 63u)) - 1;
+
+    const auto last_addressable_index = (max_address - table - (world_token_bucket_stride - 1))
+        / world_token_bucket_stride;
+    for (std::size_t probe = 0; probe < buckets.size() && probe <= last_probe; ++probe) {
+        const auto index = (initial_index + probe) & mask;
+        const auto& bucket = buckets[probe];
+        if (index > last_addressable_index
+            || !present(bucket, world_token_bucket_stride)
+            || bucket.address != table + index * world_token_bucket_stride) {
+            return std::nullopt;
+        }
+
+        for (std::size_t slot = 1; slot < 8; ++slot) {
+            const auto entry = slot * 0x10;
+            if (bucket.bytes[slot] == tag && (bucket.bytes[8 + slot] & 1) != 0
+                && value_at<std::uint64_t>(bucket.bytes, entry) == key) {
+                return value_at<std::uint32_t>(bucket.bytes, entry + 8);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 bool is_hda_path(std::string_view path) noexcept
 {
     constexpr std::string_view prefix = "leveldata/hda/hda_";
@@ -478,10 +571,9 @@ std::optional<NativeWaterMembership> match_native_water_membership(
     const bool active_check = copy.predicate_entry_rva == world_active_entry;
     if ((!active_check && copy.predicate_entry_rva != world_presence_entry)
         || copy.token_argument != token.token.token || copy.token_argument == max_address
-        || world.world.address != token.world || world.generation != token.world_generation
-        || !matches_default_physics_world(token.token.attachment.image_base, world)
-        || world.world.address > max_address - 0x10e8 || copy.receiver != world.world.address + 0x20
-        || !present(world.world, 0x128)) {
+        || !matches_bound_physics_world(token, world)
+        || world.world.address > max_address - world_token_resolver_offset
+        || copy.receiver != world.world.address + 0x20) {
         return std::nullopt;
     }
 
@@ -490,7 +582,7 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         const auto& resolved = copy.resolution;
         const auto return_rva = active_check ? active_resolver_return : presence_resolver_return;
         if (!resolved || resolved->resolver_return_rva != return_rva
-            || resolved->receiver != copy.receiver + 0x10c8
+            || resolved->receiver != world.world.address + world_token_resolver_offset
             || resolved->token_argument != copy.token_argument) {
             return std::nullopt;
         }
@@ -502,36 +594,36 @@ std::optional<NativeWaterMembership> match_native_water_membership(
         return std::nullopt;
     }
 
-    constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
-    const auto index = handle & world_body_index_mask;
-    const auto last = value_at<std::uint32_t>(world.world.bytes, 0x124);
-    if (index == world_body_index_mask || last == empty_world || index > last) {
-        return copy.predicate_result ? std::nullopt : std::optional{NativeWaterMembership::absent};
-    }
-
-    const auto table = value_at<std::uint64_t>(world.world.bytes, 0x40);
-    const auto page_offset = static_cast<std::uint64_t>(index / world_bodies_per_page) * sizeof(std::uint64_t);
-    if (table == 0 || table > max_address - page_offset - 7
-        || !present(copy.page_pointer, 8) || copy.page_pointer.address != table + page_offset) {
+    const auto observed = read_water_body_row(handle, active_check, world.world, copy.page_pointer, copy.body);
+    const auto expected = active_check ? NativeWaterMembership::active : NativeWaterMembership::present;
+    if (!observed || copy.predicate_result != (*observed == expected)) {
         return std::nullopt;
     }
-    const auto page = value_at<std::uint64_t>(copy.page_pointer.bytes, 0);
-    const auto body_offset = (index % world_bodies_per_page) * world_body_stride;
-    if (page == 0 || page > max_address - body_offset - 0x8c
-        || !present(copy.body, active_check ? 0x8d : 0x55) || copy.body.address != page + body_offset) {
+    return observed;
+}
+
+std::optional<NativeWaterMembership> read_copied_native_water_membership(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipSnapshot& snapshot,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto key = token.token.token;
+    if (key == max_address || !matches_bound_physics_world(token, world)) {
         return std::nullopt;
     }
 
-    const auto body = copy.body.bytes;
-    const bool present_in_world = (body[0x54] & 3) != 0 && value_at<std::uint32_t>(body, 0x50) == handle;
-    const bool active_in_world = present_in_world && active_check && (body[0x8c] & 1) != 0;
-    if (copy.predicate_result != (active_check ? active_in_world : present_in_world)) {
+    if ((key & direct_token_bit) != 0) {
+        if (snapshot.resolver.address != 0 || !snapshot.resolver.bytes.empty() || !snapshot.buckets.empty()) {
+            return std::nullopt;
+        }
+        return read_water_body_row(static_cast<std::uint32_t>(key), true, world.world,
+                                   snapshot.page_pointer, snapshot.body);
+    }
+
+    const auto handle = read_indirect_water_handle(key, world.world.address, snapshot.resolver, snapshot.buckets);
+    if (!handle) {
         return std::nullopt;
     }
-    if (!present_in_world) {
-        return NativeWaterMembership::absent;
-    }
-    return active_in_world ? NativeWaterMembership::active : NativeWaterMembership::present;
+    return read_water_body_row(*handle, true, world.world, snapshot.page_pointer, snapshot.body);
 }
 
 bool NativeWaterActiveBodyTrace::begin(

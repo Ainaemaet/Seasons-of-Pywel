@@ -703,11 +703,18 @@ to 0x34ed1d0 with mode zero. Its queue loop reads the world from
 manager +0x60 at 0x34ed770. At 0x34ed782 it dispatches to the
 command interpreter using world +0x18. One interpreter branch reaches
 the default removal slot +0x80. The outer return at 0x3cec5a1 is a
-candidate for a fresh copy after the dispatch. A collector must check
-that this manager still refers to the same default world as the
-water binding. The earlier owner drain precedes this scope. Other
-row writers, Scene streaming and the actor's completed support
-record still need their own ownership evidence.
+candidate for a fresh copy after the dispatch. In initialization,
+0x3cea5d8 constructs the manager with the fallback world, and
+0x3cea5fa stores that manager at owner +0x340. The constructor
+stores the world at +0x60, publishes the manager at 0x70dc2f0 and
+returns that same address. A collector can check these links again
+for the current observation. The earlier owner drain precedes this
+scope. When image +0x7174b28 is zero, the removal wrapper also
+reaches the default world via 0x34f2916 and the removal slot at
+0x34f2934 without constructing its own local scope. Whether that
+branch requires an enclosing phase or guard remains unresolved.
+Scene streaming and the actor's completed support record still need
+their own ownership evidence.
 
 The indirect membership predicate calls 0x443bcd0 with the resolver
 at world +0x10e8. Its table address, mask and shift live at offsets
@@ -715,9 +722,13 @@ at world +0x10e8. Its table address, mask and shift live at offsets
 0xff51afd7ed558ccd, selects a 0x80-byte bucket using the shifted
 hash and mask, and uses the top hash byte to shortlist occupied
 entries. The full token and occupancy byte are checked again before
-the value is returned. A passive replay can use copies of this
-lookup and the matching body row under a qualified scope. Partial
-probe coverage cannot establish absence.
+the value is returned. The copied-byte reader checks up to 16
+consecutive probe buckets in that order, including wraparound.
+The home bucket supplies the native probe limit. A hit must match
+the full key before its packed handle is compared to the current
+row. Direct tokens go straight to the same row decoder. Unresolved
+indirect lookups supply no membership result. The reader expects
+the caller to supply copies from one protected observation.
 
 The separate actor status update takes the counted actor guard at
 0x7e05ec, then publishes its status record. That interval belongs to

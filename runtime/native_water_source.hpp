@@ -164,6 +164,21 @@ std::optional<NativeWaterMembership> match_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterMembershipSnapshot {
+    CopiedNativeBytes resolver;
+    // Indirect tokens use consecutive probe buckets in native lookup order.
+    std::span<const CopiedNativeBytes> buckets;
+    CopiedNativeBytes page_pointer;
+    CopiedNativeBytes body;
+};
+
+// Decode copies taken together while the caller owns the resolver and body
+// lifetimes. A missing or incomplete indirect lookup supplies no membership.
+// The result describes this copy only.
+std::optional<NativeWaterMembership> read_copied_native_water_membership(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipSnapshot& snapshot,
+    const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeWaterActivePredicateEntry {
     std::uint32_t rva;
     std::uint64_t stack;

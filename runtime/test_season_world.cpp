@@ -1143,6 +1143,99 @@ struct WaterSourceFixture {
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
+    void verify_copied_membership(const BoundNativeWaterToken& indirect, const BoundNativeWaterToken& direct,
+                                  const NativePhysicsWorldCopy& world, const NativeWaterMembershipCopy& active,
+                                  std::array<std::uint8_t, 0xb8>& body, std::uint32_t handle) const
+    {
+        constexpr std::uint64_t bucket_table = 0x380000;
+        constexpr std::uint64_t bucket_stride = 0x80;
+        std::array<std::uint8_t, 0x14> resolver{};
+        std::array<std::uint8_t, bucket_stride> home{};
+        std::array<std::uint8_t, bucket_stride> spill{};
+        put(resolver, 0, bucket_table);
+        put(resolver, 8, std::uint64_t{3});
+        put(resolver, 0x10, std::uint32_t{8});
+
+        // Exact hash vectors for the Cold 0x340a921 and Summer 0x440a922 tokens.
+        const bool cold = indirect.token.attachment.role == NativeWaterAttachmentRole::cold;
+        const auto first_index = cold ? 3u : 0u;
+        const auto tag = static_cast<std::uint8_t>(cold ? 0x54 : 0x2b);
+        const auto key = indirect.token.token;
+        home[0] = 1;
+        home[2] = tag;
+        home[10] = 1;
+        put(home, 0x20, key ^ (std::uint64_t{1} << 48));
+        put(home, 0x28, std::uint64_t{0xffffffffffffffff});
+        spill[7] = tag;
+        spill[15] = 0x81;
+        put(spill, 0x70, key);
+        put(spill, 0x78, (std::uint64_t{0xf00d} << 32) | handle);
+        auto buckets = std::array{
+            CopiedNativeBytes{bucket_table + first_index * bucket_stride, home},
+            CopiedNativeBytes{bucket_table + ((first_index + 1) & 3u) * bucket_stride, spill},
+        };
+        const NativeWaterMembershipSnapshot copied{
+            {world.world.address + 0x10e8, resolver}, buckets, active.page_pointer, active.body
+        };
+        const NativeWaterMembershipSnapshot direct_copy{{}, {}, active.page_pointer, active.body};
+        const auto read = [&] { return read_copied_native_water_membership(indirect, copied, world); };
+        require(read() == NativeWaterMembership::active, "indirect copied spill bucket did not match the active row");
+        require(read_copied_native_water_membership(direct, direct_copy, world) == NativeWaterMembership::active,
+                "direct copied handle did not match the active row");
+        require(!read_copied_native_water_membership(direct, copied, world), "direct key accepted indirect lookup data");
+
+        auto short_copy = copied;
+        short_copy.buckets = short_copy.buckets.first(1);
+        require(!read_copied_native_water_membership(indirect, short_copy, world),
+                "partial probe prefix established membership");
+        short_copy.resolver.address += 8;
+        short_copy.buckets = copied.buckets;
+        require(!read_copied_native_water_membership(indirect, short_copy, world),
+                "foreign resolver established membership");
+        auto wrong_generation = world;
+        ++wrong_generation.generation;
+        require(!read_copied_native_water_membership(indirect, copied, wrong_generation),
+                "recycled world accepted copied membership");
+        const auto original_bucket = buckets[1];
+        buckets[1].address += bucket_stride;
+        require(!read(), "skipped native bucket established membership");
+        buckets[1] = original_bucket;
+        buckets[1].bytes = buckets[1].bytes.first(0x7f);
+        require(!read(), "truncated native bucket established membership");
+        buckets[1] = original_bucket;
+
+        home[0] = 0;
+        require(!read(), "copied bucket beyond native stop established membership");
+        home[0] = 0xcd;
+        require(read() == NativeWaterMembership::active, "encoded native probe limit was refused");
+        spill[15] = 0x80;
+        require(!read(), "native occupied bit was bypassed");
+        spill[15] = 0x81;
+        spill[7] ^= 1;
+        require(!read(), "wrong native hash tag was accepted");
+        spill[7] = tag;
+
+        put(home, 0x20, key);
+        put(home, 0x28, static_cast<std::uint64_t>(handle) ^ 0x01000000);
+        require(read() == NativeWaterMembership::absent, "later duplicate key overrode the native first match");
+        put(home, 0x28, static_cast<std::uint64_t>(handle));
+        require(read() == NativeWaterMembership::active, "matching home bucket was refused");
+        put(home, 0x20, key ^ (std::uint64_t{1} << 48));
+
+        body[0x8c] = 0;
+        require(read() == NativeWaterMembership::present, "copied allocated but inactive row was refused");
+        put(body, 0x50, handle ^ 0x01000000);
+        require(read() == NativeWaterMembership::absent, "recycled body handle was accepted");
+        put(body, 0x50, handle);
+        body[0x8c] = 1;
+
+        put(resolver, 0x10, std::uint32_t{64});
+        require(!read(), "invalid native hash shift was accepted");
+        put(resolver, 0x10, std::uint32_t{8});
+        put(resolver, 0, std::uint64_t{0xffffffffffffffc0});
+        require(!read(), "overflowing native bucket table was accepted");
+    }
+
     void verify_membership(const ObservedWaterToken& token, const ObservedWaterSource& source,
                            const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery) const
     {
@@ -1712,6 +1805,7 @@ struct WaterSourceFixture {
         body[0x8c] = 1;
         require(match_native_water_membership(*direct_bound, direct_copy, copied_world) == NativeWaterMembership::active,
                 "direct token did not match active row");
+        verify_copied_membership(*bound, *direct_bound, copied_world, active, body, handle);
         NativeWaterActiveBodyTrace native_active;
         constexpr std::uint64_t predicate_stack = 0x8ff000;
         const NativeWaterActivePredicateEntry predicate_entry{
