@@ -370,6 +370,8 @@ std::optional<std::uint8_t> match_native_actor_swimability_cache(
     const NativeActorSwimabilityCacheCopy& copy) noexcept;
 
 struct NativePlayerWaterStateWriteCopy {
+    // Identifies the containing actor update in a collector trace.
+    std::uint64_t update_invocation;
     std::uint64_t image_base;
     std::uint32_t selected_actor_return_rva;
     std::uint32_t status_read_rva;
@@ -398,6 +400,30 @@ struct ObservedPlayerWaterStateWrite {
 // alone carries no water body identity or ice collision state.
 std::optional<ObservedPlayerWaterStateWrite> match_native_player_water_state_write(
     const NativePlayerWaterStateWriteCopy& copy) noexcept;
+
+struct NativePlayerWaterStatusPublicationCopy {
+    std::uint64_t update_invocation;
+    std::uint32_t build_return_rva;
+    std::uint32_t state_update_return_rva;
+    std::uint32_t worker_return_rva;
+    std::uint32_t guard_return_rva;
+    std::uint32_t after_copy_rva;
+    std::uint64_t receiver;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes working_record;
+    CopiedNativeBytes published_record;
+};
+
+struct ObservedPlayerWaterStatusPublication {
+    ObservedPlayerWaterStateWrite earlier_write;
+    bool published_flag;
+};
+
+// Match the direct worker and the guarded copy after it returns. The earlier
+// write used the previously published record. The collector supplies one update
+// identity and takes the two record copies under the publication guard.
+std::optional<ObservedPlayerWaterStatusPublication> match_native_player_water_status_publication(
+    const NativePlayerWaterStateWriteCopy& earlier, const NativePlayerWaterStatusPublicationCopy& copy) noexcept;
 
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;

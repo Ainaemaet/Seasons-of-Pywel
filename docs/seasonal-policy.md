@@ -622,8 +622,23 @@ That branch reads owner +0x15a at 0x7e6aec, corresponding to record
 that boolean to the same owner at +0x1be0 at 0x7e64a3. It compares
 the previous value at 0x7e6575 and has a native event path on change.
 The offline replay also checks the selected user's main actor link,
-the status owner and the exact read, return and store. The result has no body key, and the same body's
-collision and character footing still require independent evidence.
+the status owner and the exact read, return and store.
+
+On the direct native update path, 0x7e05cd calls the worker at
+0x7e0bb0. The worker rebuilds owner +0x1478 at 0x7e0eb9 and calls
+the water-state writer at 0x7e10ea. The selected branch still reads
+owner +0x108 during that call. The outer update acquires an actor
+guard at 0x7e05ec after the worker returns and copies +0x1478 into
++0x108. All 0x70 bytes have been copied at 0x7e069c. The replay
+requires the same owner and update and checks the copied bytes. It
+can observe different values at the earlier write and the later
+publication. The first hit's body is not carried into either record.
+
+The reader at 0xa0f020 is slot +0x338 of ClientAiActorComponent.
+The optional change call at 0xc7e970 serializes the actor ID and two
+one-byte fields into a message with ID 0xa8f. These routes establish
+state exposure and notification. The collision and character footing
+transition remains a separate native path to verify.
 
 ### Native water observation lifetime
 

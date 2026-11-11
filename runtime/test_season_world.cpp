@@ -258,7 +258,7 @@ void verify_native_player_water_state_write()
     put(root, 0xd8, status_address);
 
     NativePlayerWaterStateWriteCopy copy{
-        image, 0x7e6ace, 0x7e6aec, 0x7e646d, 0x7e64a3, actor_address,
+        1, image, 0x7e6ace, 0x7e6aec, 0x7e646d, 0x7e64a3, actor_address,
         actor_address, status_address, 1, 1, {actor_address, actor},
         {component_address, component}, {root_address, root}, {user_address, user},
         {status_address, before}, {status_address, after}
@@ -302,6 +302,34 @@ void verify_native_player_water_state_write()
     put(user, 0xd0, actor_address);
     actor[0x94] = 0;
     require(!match_native_player_water_state_write(copy), "inactive selected actor was admitted");
+
+    actor[0x94] = 1;
+    put(after, 8, actor_address);
+    std::array<std::uint8_t, 0x70> working{};
+    working[0x52] = 1;
+    auto published = working;
+    NativePlayerWaterStatusPublicationCopy publication{
+        1, 0x7e0ebe, 0x7e10ef, 0x7e05d2, 0x7e05f1, 0x7e069c, status_address,
+        {status_address, after}, {status_address + 0x1478, working}, {status_address + 0x108, published}
+    };
+    const auto observed = match_native_player_water_status_publication(copy, publication);
+    require(observed && !observed->earlier_write.current && observed->published_flag,
+            "earlier player state was conflated with the later cache publication");
+
+    ++publication.update_invocation;
+    require(!match_native_player_water_status_publication(copy, publication), "unrelated update was admitted");
+    --publication.update_invocation;
+    publication.after_copy_rva = 0x7e065c;
+    require(!match_native_player_water_status_publication(copy, publication), "incomplete copy was admitted");
+    publication.after_copy_rva = 0x7e069c;
+    publication.published_record.address += 1;
+    require(!match_native_player_water_status_publication(copy, publication), "unrelated destination was admitted");
+    publication.published_record.address -= 1;
+    published.back() = 1;
+    require(!match_native_player_water_status_publication(copy, publication), "partial publication was admitted");
+    published.back() = 0;
+    after[0x15a] = 1;
+    require(!match_native_player_water_status_publication(copy, publication), "intervening cache change was admitted");
 }
 
 void verify_native_navigation_tile()
