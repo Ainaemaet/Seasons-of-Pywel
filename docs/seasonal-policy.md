@@ -690,6 +690,35 @@ This observation supplies no fresh subkey or body membership.
 The consumer releases its initial actor guard at 0xb026e1 before the
 key read. The later entity lookup does not protect that earlier read.
 
+The physics owner's mode-zero world update has a separate outer scope.
+At 0x3cec57a the owner passes the TLS receiver and a 0x60 descriptor
+at RSP +0x278. A completed descriptor of 0xe5 at 0x3cec593 means
+this invocation acquired the two exclusive SRW locks at image
++0x71751c8 and +0x71751e0. The low success bit also occurs on
+inherited scopes. The alternate TLS path uses a different lock.
+The matching release starts at 0x3ceca96.
+
+Within that interval, 0x3cec59c passes the manager from owner +0x340
+to 0x34ed1d0 with mode zero. Its queue loop reads the world from
+manager +0x60 at 0x34ed770. At 0x34ed782 it dispatches to the
+command interpreter using world +0x18. One interpreter branch reaches
+the default removal slot +0x80. The outer return at 0x3cec5a1 is a
+candidate for a fresh copy after the dispatch. A collector must check
+that this manager still refers to the same default world as the
+water binding. The earlier owner drain precedes this scope. Other
+row writers, Scene streaming and the actor's completed support
+record still need their own ownership evidence.
+
+The indirect membership predicate calls 0x443bcd0 with the resolver
+at world +0x10e8. Its table address, mask and shift live at offsets
++0, +8 and +0x10. It multiplies the opaque token by
+0xff51afd7ed558ccd, selects a 0x80-byte bucket using the shifted
+hash and mask, and uses the top hash byte to shortlist occupied
+entries. The full token and occupancy byte are checked again before
+the value is returned. A passive replay can use copies of this
+lookup and the matching body row under a qualified scope. Partial
+probe coverage cannot establish absence.
+
 The separate actor status update takes the counted actor guard at
 0x7e05ec, then publishes its status record. That interval belongs to
 the status publication, not the movement support update. Connect
