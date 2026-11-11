@@ -1,0 +1,158 @@
+#pragma once
+
+#include "calendar_profile_windows.hpp"
+#include "water_profile_windows.hpp"
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <utility>
+
+namespace pywel::menu {
+
+enum class AlmanacProfileSaveStatus { idle, pending, saved, invalid, failed };
+
+class AlmanacProfileSave {
+public:
+    AlmanacProfileSaveStatus status() const noexcept
+    {
+        return result_ ? result_->load(std::memory_order_acquire) : immediate_;
+    }
+
+    void save(HMODULE module, const CalendarSettings& settings) noexcept
+    {
+        if (status() != Status::pending) {
+            try {
+                submit(module, calendar_profile_filename, serialize_calendar_profile(settings));
+            } catch (...) {
+                fail();
+            }
+        }
+    }
+
+    void save(HMODULE module, const WaterPreferences& settings) noexcept
+    {
+        if (status() != Status::pending) {
+            try {
+                submit(module, water_profile_filename, serialize_water_profile(settings));
+            } catch (...) {
+                fail();
+            }
+        }
+    }
+
+private:
+    using Status = AlmanacProfileSaveStatus;
+
+    struct Work {
+        HMODULE module;
+        HMODULE callback_module = nullptr;
+        const char* filename;
+        std::string contents;
+        std::shared_ptr<std::atomic<Status>> result;
+    };
+
+    void fail() noexcept
+    {
+        result_.reset();
+        immediate_ = Status::failed;
+    }
+
+    void submit(HMODULE module, const char* filename, std::optional<std::string> contents)
+    {
+        result_.reset();
+        immediate_ = contents ? Status::failed : Status::invalid;
+        if (!module || !contents) {
+            return;
+        }
+        auto result = std::make_shared<std::atomic<Status>>(Status::pending);
+        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result});
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                reinterpret_cast<LPCWSTR>(&run), &work->callback_module)) {
+            return;
+        }
+        if (work->callback_module != module || !TrySubmitThreadpoolCallback(run, work.get(), nullptr)) {
+            FreeLibrary(work->callback_module);
+            return;
+        }
+        work.release();
+        result_ = std::move(result);
+    }
+
+    static void CALLBACK run(PTP_CALLBACK_INSTANCE instance, void* pointer) noexcept
+    {
+        const std::unique_ptr<Work> work{static_cast<Work*>(pointer)};
+        FreeLibraryWhenCallbackReturns(instance, work->callback_module);
+        bool saved = false;
+        try {
+            const auto addon = module_path(work->module);
+            saved = addon.has_parent_path()
+                && replace_file(addon.parent_path() / work->filename, work->contents);
+        } catch (...) {
+            // Report the failed save through the copy owned by the view.
+        }
+        work->result->store(saved ? Status::saved : Status::failed, std::memory_order_release);
+    }
+
+    static bool replace_file(const std::filesystem::path& path, std::string_view contents)
+    {
+        if (!path.is_absolute() || contents.empty()
+            || contents.size() > std::max(calendar_profile_limit, water_profile_limit)) {
+            return false;
+        }
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+                return false;
+            }
+        } else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return false;
+        }
+
+        const auto& destination = path.native();
+        const auto name_bytes = destination.size() * sizeof(wchar_t);
+        const auto info_bytes = offsetof(FILE_RENAME_INFO, FileName) + name_bytes + sizeof(wchar_t);
+        if (info_bytes > MAXDWORD) {
+            return false;
+        }
+        const std::unique_ptr<FILE_RENAME_INFO, decltype(&std::free)> rename{
+            static_cast<FILE_RENAME_INFO*>(std::calloc(1, info_bytes)), std::free
+        };
+        if (!rename) {
+            return false;
+        }
+        rename->ReplaceIfExists = TRUE;
+        rename->FileNameLength = static_cast<DWORD>(name_bytes);
+        std::memcpy(rename->FileName, destination.data(), name_bytes);
+
+        auto temporary = path;
+        temporary += L".";
+        temporary += std::to_wstring(GetCurrentProcessId());
+        temporary += L".";
+        temporary += std::to_wstring(sequence_.fetch_add(1, std::memory_order_relaxed));
+        temporary += L".tmp";
+        const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        DWORD written = 0;
+        const auto size = static_cast<DWORD>(contents.size());
+        const bool saved = WriteFile(file, contents.data(), size, &written, nullptr) && written == size
+            && FlushFileBuffers(file)
+            && SetFileInformationByHandle(file, FileRenameInfo, rename.get(), static_cast<DWORD>(info_bytes));
+        if (!saved) {
+            FILE_DISPOSITION_INFO remove{TRUE};
+            SetFileInformationByHandle(file, FileDispositionInfo, &remove, sizeof(remove));
+        }
+        CloseHandle(file);
+        return saved;
+    }
+
+    inline static std::atomic<std::uint64_t> sequence_{0};
+    std::shared_ptr<std::atomic<Status>> result_;
+    Status immediate_ = Status::idle;
+};
+
+}  // namespace pywel::menu

@@ -1,0 +1,91 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include "almanac_profile_save_windows.hpp"
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+
+using namespace pywel;
+using namespace pywel::menu;
+using SaveStatus = AlmanacProfileSaveStatus;
+
+void require(bool pass, const char* message)
+{
+    if (!pass) {
+        throw std::runtime_error(message);
+    }
+}
+
+SaveStatus wait_for_save(const AlmanacProfileSave& save)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto status = save.status();
+    while (status == SaveStatus::pending && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        status = save.status();
+    }
+    return status;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv)
+try {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto directory = module_path(module).parent_path();
+    require(argc == 2 && std::filesystem::equivalent(argv[1], directory),
+            "run the fixture from its explicit scratch directory");
+    const auto calendar_path = directory / calendar_profile_filename;
+    const auto water_path = directory / water_profile_filename;
+    require(!std::filesystem::exists(calendar_path) && !std::filesystem::exists(water_path),
+            "the fixture requires fresh profile paths");
+
+    AlmanacProfileSave calendar;
+    AlmanacProfileSave water;
+    CalendarSettings winter;
+    winter.fixed_season = Season::winter;
+    winter.season_days = {27, 35, 23, 45};
+    const WaterPreferences inland{IceCover::thick, -1.25};
+    calendar.save(module, winter);
+    water.save(module, inland);
+    require(wait_for_save(calendar) == SaveStatus::saved && wait_for_save(water) == SaveStatus::saved,
+            "the two confirmed drafts were not saved");
+    require(read_calendar_profile_file(directory).profile.settings == winter, "saved calendar did not round-trip");
+    require(read_water_profile_file(directory).preferences == inland, "saved water did not round-trip");
+
+    auto invalid = winter;
+    invalid.season_days[0] = max_calendar_season_days + 1;
+    calendar.save(module, invalid);
+    require(calendar.status() == SaveStatus::invalid && read_calendar_profile_file(directory).profile.settings == winter,
+            "an invalid draft replaced the valid calendar");
+
+    auto spring = winter;
+    spring.fixed_season = Season::spring;
+    {
+        struct ReadLock {
+            HANDLE handle;
+            ~ReadLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+        } lock{CreateFileW(calendar_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+        require(lock.handle != INVALID_HANDLE_VALUE, "could not lock the existing profile");
+        calendar.save(module, spring);
+        require(wait_for_save(calendar) == SaveStatus::failed, "save did not report the sharing failure");
+        require(read_calendar_profile_file(directory).profile.settings == winter, "failed save changed the old profile");
+    }
+    calendar.save(module, spring);
+    require(wait_for_save(calendar) == SaveStatus::saved, "retry did not replace the existing profile");
+    require(read_calendar_profile_file(directory).profile.settings == spring, "replacement calendar did not round-trip");
+    require(read_water_profile_file(directory).preferences == inland, "calendar save changed the water profile");
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        require(entry.path().extension() != L".tmp", "a save left a temporary file");
+    }
+    std::cout << "Verified worker profile saves, read-back, validation, sharing failure and retry\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

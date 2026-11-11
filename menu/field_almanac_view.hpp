@@ -2,8 +2,7 @@
 
 #include <imgui.h>
 
-#include "calendar_profile_windows.hpp"
-#include "water_profile_windows.hpp"
+#include "almanac_profile_save_windows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +29,9 @@ private:
     bool fixed_height = false;
     double draft_offset = 0.0;
     const char* water_notice = "";
-    const char* notice = "Preview. Copy your profile to use it outside this panel.";
+    const char* notice = "";
+    AlmanacProfileSave calendar_save;
+    AlmanacProfileSave water_save;
 };
 
 namespace almanac_detail {
@@ -45,6 +46,25 @@ inline constexpr std::array<std::optional<pywel::IceCover>, ice_names.size()> ic
 inline constexpr std::array height_names{"Authored height", "Fixed offset"};
 inline constexpr auto brass = IM_COL32(213, 180, 131, 255);
 inline constexpr auto ink = IM_COL32(33, 39, 36, 255);
+
+inline bool save_profile_button(const char* label, AlmanacProfileSaveStatus status)
+{
+    ImGui::BeginDisabled(status == AlmanacProfileSaveStatus::pending);
+    const bool clicked = ImGui::Button(label);
+    ImGui::EndDisabled();
+    return clicked;
+}
+
+inline void show_save_status(AlmanacProfileSaveStatus status)
+{
+    switch (status) {
+    case AlmanacProfileSaveStatus::idle: break;
+    case AlmanacProfileSaveStatus::pending: ImGui::TextUnformatted("Saving profile..."); break;
+    case AlmanacProfileSaveStatus::saved: ImGui::TextUnformatted("Profile saved."); break;
+    case AlmanacProfileSaveStatus::invalid: ImGui::TextUnformatted("The draft is invalid."); break;
+    case AlmanacProfileSaveStatus::failed: ImGui::TextUnformatted("Could not save the profile."); break;
+    }
+}
 
 struct PlateColors {
     ImU32 sky, peak, floor, light;
@@ -247,7 +267,13 @@ inline void FieldAlmanacView::draw_water_draft(HMODULE profile_module)
             water_notice = "Could not copy water profile.";
         }
     }
-    ImGui::TextWrapped("Water choices are for preview. The sea stays open at its authored height.");
+    ImGui::SameLine();
+    if (almanac_detail::save_profile_button("Save water profile", water_save.status())) {
+        water_save.save(profile_module, WaterPreferences{draft_ice, fixed_height ? std::optional{draft_offset}
+                                                                               : std::nullopt});
+    }
+    almanac_detail::show_save_status(water_save.status());
+    ImGui::TextWrapped("Water choices are saved for future use. Live water changes are pending.");
     if (*water_notice) {
         ImGui::TextWrapped("%s", water_notice);
     }
@@ -278,10 +304,15 @@ inline void FieldAlmanacView::draw(HMODULE profile_module)
     for (std::size_t index = 0; index < draft.season_days.size(); ++index) {
         days_input(day_labels[index], draft.season_days[index]);
     }
-    ImGui::TextWrapped("Set a season to 0 days to skip it. Changes stay in this draft.");
+    ImGui::TextWrapped("Set a season to 0 days to skip it. Save the profile to keep your changes.");
     if (ImGui::Button("Load saved profile")) {
         load_saved_profile(profile_module);
     }
+    ImGui::SameLine();
+    if (almanac_detail::save_profile_button("Save calendar profile", calendar_save.status())) {
+        calendar_save.save(profile_module, draft);
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Copy profile")) {
         try {
             if (const auto text = pywel::serialize_calendar_profile(draft)) {
@@ -304,7 +335,10 @@ inline void FieldAlmanacView::draw(HMODULE profile_module)
         water_notice = "Water draft reset.";
         notice = "Draft reset.";
     }
-    ImGui::TextWrapped("%s", notice);
+    almanac_detail::show_save_status(calendar_save.status());
+    if (*notice) {
+        ImGui::TextWrapped("%s", notice);
+    }
     draw_water_draft(profile_module);
     draw_calendar_preview();
 }

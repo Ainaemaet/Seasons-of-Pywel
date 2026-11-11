@@ -69,6 +69,15 @@ opens only its own profile filename in the supplied directory. The profile
 format is independent of `Seasons.ini`. A future in-game adapter will use the
 same model after the current native day source is qualified.
 
+## Save a profile in the Almanac
+
+Use **Save calendar profile** or **Save water profile** to keep the current
+draft. The Almanac writes `PywelClimate.calendar` and `PywelClimate.water`
+beside the loaded module. The menu validates the draft before queuing the
+save. A background worker flushes the new contents before replacing the
+previous file. The menu shows whether the save is pending, saved or failed. Live water
+changes still require a qualified connection to the game's water system.
+
 ## Generate a seasonal texture
 
 The profile checker’s `--shift` mode returns one numeric temperature shift.
