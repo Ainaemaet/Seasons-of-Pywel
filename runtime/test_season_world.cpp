@@ -58,6 +58,51 @@ void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, const T& value)
     std::memcpy(bytes.data() + offset, &value, sizeof(T));
 }
 
+
+void verify_native_water_correction_gate()
+{
+    constexpr std::uint64_t movement_address = 0x710000;
+    constexpr std::uint64_t context_address = 0x720000;
+    constexpr std::uint64_t status_address = 0x730000;
+    constexpr std::uint64_t physics_address = 0x740000;
+    std::array<std::uint8_t, 0x68> movement{};
+    std::array<std::uint8_t, 0x148> context{};
+    std::array<std::uint8_t, 0xf91> status{};
+    std::array<std::uint8_t, 0x459> physics{};
+    put(movement, 0x60, context_address);
+    put(context, 0xd8, status_address);
+    put(context, 0x140, physics_address);
+    status[0x160] = 1;
+    physics[0x2ee] = 2;
+    NativeWaterCorrectionGateCopy copy{
+        0x98cb5e, movement_address, 1, {movement_address, movement}, {context_address, context},
+        {status_address, status}, {physics_address, physics}
+    };
+    require(match_native_water_correction_gate(copy) == true, "the cached correction gate was refused");
+    copy.returned_al = 0;
+    require(!match_native_water_correction_gate(copy), "a conflicting native result was admitted");
+    for (auto* gate : {&status[0x158], &physics[0x458]}) {
+        *gate = 1;
+        require(match_native_water_correction_gate(copy) == false, "a blocked correction was not distinguished");
+        *gate = 0;
+    }
+    physics[0x2ee] = 0;
+    require(match_native_water_correction_gate(copy) == false, "zero physics mode did not block correction");
+    physics[0x2ee] = 2;
+    copy.returned_al = 1;
+    status[0x160] = 0;
+    require(!match_native_water_correction_gate(copy), "stale cache admitted without the rebuilt record");
+    status[0x160] = 1;
+    status[0xf90] = 1;
+    require(!match_native_water_correction_gate(copy), "early refusal was accepted as a cached read");
+    put(status, 0xf70, UINT32_MAX);
+    require(match_native_water_correction_gate(copy) == true, "native early gate ignored its sentinel");
+    put(context, 0x140, physics_address + 1);
+    require(!match_native_water_correction_gate(copy), "unrelated physics snapshot was admitted");
+    put(context, 0x140, physics_address);
+    copy.predicate_return_rva = 0x7f39c1;
+    require(!match_native_water_correction_gate(copy), "an animation consumer was admitted as position correction");
+}
 void verify_native_navigation_tile()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -3063,6 +3108,7 @@ try {
     const auto grid = pywel::decode_climate_grid(baseline);
     require(grid.has_value(), "invalid climate fixture");
     verify(*grid);
+    verify_native_water_correction_gate();
     verify_native_navigation_tile();
     verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);

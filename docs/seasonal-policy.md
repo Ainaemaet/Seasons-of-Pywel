@@ -555,6 +555,17 @@ It sets packet +0x101 at 0x98ceb8. One caller passes the same stack
 packet to 0x979240, whose guarded handler branch copies the flag to
 receiver +0x630 at 0x979487.
 
+The exact cached predicate return at 0x98cb5e gates this correction.
+It reads the movement receiver at +0x60, then context +0xd8 for
+status and +0x140 for the physics object. A matching copied replay
+requires cache +0x58 to be nonzero and checks the native result
+against status +0x50, physics mode +0x2ee and physics byte +0x458.
+The predicate can also supply an actor virtual query at slot
++0x370. Other direct consumers have different effects. The branch
+at 0x7f39bc forwards the result to a boolean variant event, and the
+branch at 0xe4f5f8 belongs to AbyssGlideEffectUpdaterScriptComponent.
+The store at 0xe4f6f4 belongs to that effect component.
+
 The position correction supplies a concrete movement observation.
 The authoritative swim and footing transition and the protected
 lifetime of the first water hit still need evidence. The native

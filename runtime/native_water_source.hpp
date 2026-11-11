@@ -308,6 +308,21 @@ std::optional<ObservedPlayerWaterFallback> match_native_player_water_fallback(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterFallbackCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterCorrectionGateCopy {
+    std::uint32_t predicate_return_rva;
+    std::uint64_t receiver;
+    std::uint8_t returned_al;
+    CopiedNativeBytes movement;
+    CopiedNativeBytes context;
+    CopiedNativeBytes status_owner;
+    CopiedNativeBytes physics;
+};
+
+// Decode the cached-status branch of the exact position-correction caller.
+// A present false result is a blocked correction. An empty result describes
+// an unqualified observation, including a status that required recomputing.
+std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrectionGateCopy& copy) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

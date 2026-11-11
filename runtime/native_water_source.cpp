@@ -38,6 +38,7 @@ constexpr std::uint64_t water_hit_origin = 0x71c08f0;
 constexpr std::uint32_t water_status_fallback_return = 0x7d62f4;
 constexpr std::uint32_t water_clearance_return = 0x7d816f;
 constexpr std::uint32_t water_fallback_after_outputs = 0x7d8192;
+constexpr std::uint32_t water_correction_gate_return = 0x98cb5e;
 constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
 constexpr std::uint64_t actor_session_slot = 0x71c0100;
 constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
@@ -654,6 +655,27 @@ std::optional<ObservedPlayerWaterFallback> match_native_player_water_fallback(
         return std::nullopt;
     }
     return ObservedPlayerWaterFallback{*first, copy.position.address, copy.success.address};
+}
+
+std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrectionGateCopy& copy) noexcept
+{
+    if (copy.predicate_return_rva != water_correction_gate_return || copy.receiver != copy.movement.address
+        || !present(copy.movement, 0x68) || !present(copy.context, 0x148)
+        || !present(copy.status_owner, 0xf91) || !present(copy.physics, 0x459)
+        || value_at<std::uint64_t>(copy.movement.bytes, 0x60) != copy.context.address
+        || value_at<std::uint64_t>(copy.context.bytes, 0xd8) != copy.status_owner.address
+        || value_at<std::uint64_t>(copy.context.bytes, 0x140) != copy.physics.address) {
+        return std::nullopt;
+    }
+    const auto status = copy.status_owner.bytes;
+    if ((status[0xf90] != 0 && value_at<std::uint32_t>(status, 0xf70) != UINT32_MAX)
+        || status[0x108 + 0x58] == 0) {
+        return std::nullopt;
+    }
+
+    const bool permits = status[0x108 + 0x50] == 0
+        && copy.physics.bytes[0x2ee] != 0 && copy.physics.bytes[0x458] == 0;
+    return copy.returned_al == static_cast<std::uint8_t>(permits) ? std::optional<bool>{permits} : std::nullopt;
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(
