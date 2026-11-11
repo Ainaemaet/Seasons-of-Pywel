@@ -195,6 +195,11 @@ bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
                                          const NativePhysicsWorldCopy& world,
                                          const NativeWaterQueuedRemovalCopy& copy) noexcept;
 
+inline constexpr std::uint32_t active_shape_predicate_entry = 0x3ccff96;
+inline constexpr std::uint32_t active_shape_predicate_row = 0x3cd0016;
+inline constexpr std::uint32_t active_shape_return_positive = 0x3cbcd79;
+inline constexpr std::uint32_t active_shape_return_negative = 0x3cbce8d;
+
 struct NativeWaterActivePredicateEntry {
     std::uint32_t rva;
     std::uint64_t stack;
@@ -210,6 +215,13 @@ struct NativeWaterActivePredicateResult {
     std::uint64_t row_offset;
     std::uint32_t page_index;
     std::uint32_t handle;
+};
+
+struct NativeWaterActiveShapeReturn {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint8_t al;
 };
 
 struct ObservedNativeWaterActiveBody {
@@ -230,13 +242,21 @@ public:
     bool begin(NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept;
     std::optional<ObservedNativeWaterActiveBody> finish(
         NativeWaterActivePredicateResult result, const std::optional<BoundNativeWaterToken>& current) noexcept;
+    bool begin_shape(NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token,
+                     NativeRangeReader read, void* context) noexcept;
+    bool capture_shape_row(NativeWaterActivePredicateResult row) noexcept;
+    std::optional<ObservedNativeWaterActiveBody> finish_shape(
+        NativeWaterActiveShapeReturn result, const std::optional<BoundNativeWaterToken>& current) noexcept;
     void report_loss() noexcept { pending_.reset(); }
 
 private:
     struct Pending {
         NativeWaterActivePredicateEntry entry;
         BoundNativeWaterToken token;
+        std::optional<NativeWaterActivePredicateResult> shape_row;
     };
+    std::optional<ObservedNativeWaterActiveBody> finish_row(
+        NativeWaterActivePredicateResult row, const std::optional<BoundNativeWaterToken>& current) noexcept;
     std::optional<Pending> pending_;
 };
 

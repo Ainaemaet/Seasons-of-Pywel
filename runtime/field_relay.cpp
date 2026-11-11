@@ -61,6 +61,13 @@ constexpr std::array<Site, water_presence_relay_count> water_presence_sites{{
     {support_presence_return, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
 }};
 
+constexpr std::array<Site, water_active_relay_count> water_active_sites{{
+    {active_shape_predicate_entry, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
+    {active_shape_predicate_row, 8, {0xf6, 0x84, 0x08, 0x8c, 0, 0, 0, 1}},
+    {active_shape_return_positive, 7, {0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06}},
+    {active_shape_return_negative, 8, {0xc4, 0xc1, 0x78, 0x28, 0xc1, 0x49, 0x8b, 0x07}},
+}};
+
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
                         std::uint64_t other_begin, std::uint64_t other_end) noexcept
 {
@@ -88,6 +95,7 @@ static_assert(valid_sites(sites));
 static_assert(valid_sites(selected_actor_sites));
 static_assert(valid_sites(water_update_sites));
 static_assert(valid_sites(water_presence_sites));
+static_assert(valid_sites(water_active_sites));
 static_assert(support_physics_update_call + branch_size == support_physics_update_return);
 static_assert(support_movement_call + branch_size == support_movement_return);
 
@@ -277,6 +285,24 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
         || !match_original(0x3d0c95a, virtual_call, read, context)
         || !match_original(0x3509872, virtual_call, read, context)
         || !match_original(0x3509a52, virtual_call, read, context)) {
+        return std::nullopt;
+    }
+    return relays;
+}
+
+std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_active_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    auto relays = plan_relays(water_active_sites, image_base, placements, read, context);
+    constexpr std::array<std::uint8_t, 6> prologue{0x40, 0x53, 0x48, 0x83, 0xec, 0x20};
+    constexpr std::array<std::uint8_t, 4> row_branch{0x74, 0x08, 0xb0, 1};
+    constexpr std::array<std::uint8_t, 3> caller{0xff, 0x50, 0x78};
+    constexpr std::array<std::uint8_t, 8> caller_branch{0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0, 0};
+    if (!relays || !match_original(0x3ccff90, prologue, read, context)
+        || !match_original(0x3cd001e, row_branch, read, context)
+        || !match_original(0x3cbcd6e, caller, read, context)
+        || !match_original(0x3cbcd71, caller_branch, read, context)) {
         return std::nullopt;
     }
     return relays;

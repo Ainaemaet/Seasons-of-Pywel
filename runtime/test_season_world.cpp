@@ -2178,6 +2178,46 @@ struct WaterSourceFixture {
         native_active.report_loss();
         require(!native_active.finish(predicate_result, *bound), "lost native predicate result reported active");
 
+        auto shape_entry = predicate_entry;
+        shape_entry.rva = active_shape_predicate_entry;
+        auto shape_row = predicate_result;
+        shape_row.rva = active_shape_predicate_row;
+        const NativeWaterActiveShapeReturn shape_positive{
+            active_shape_return_positive, predicate_stack + 0x30, active.receiver, 1
+        };
+        struct ShapeCaller {
+            std::uint64_t at;
+            std::uint64_t return_address;
+        } shape_caller{predicate_stack + 0x28, image + 0x3cbcd71};
+        const auto read_caller = [](void* context, std::uint64_t at,
+                                    std::span<std::uint8_t> out) noexcept -> std::size_t {
+            const auto& caller = *static_cast<ShapeCaller*>(context);
+            if (at != caller.at || out.size() != sizeof(caller.return_address)) {
+                return 0;
+            }
+            std::memcpy(out.data(), &caller.return_address, out.size());
+            return out.size();
+        };
+        const auto begin_shape = [&] { return native_active.begin_shape(shape_entry, *bound, read_caller, &shape_caller); };
+        require(begin_shape() && native_active.capture_shape_row(shape_row), "typed shape predicate refused its row");
+        const auto shape_active = native_active.finish_shape(shape_positive, *bound);
+        require(shape_active && shape_active->body == active.body.address && shape_active->handle == handle
+                    && shape_active->token == *bound && !native_active.finish_shape(shape_positive, *bound),
+                "the native positive continuation did not confirm exactly one active row");
+        auto shape_negative = shape_positive;
+        shape_negative.rva = active_shape_return_negative;
+        shape_negative.al = 0;
+        require(begin_shape() && native_active.capture_shape_row(shape_row)
+                    && !native_active.finish_shape(shape_negative, *bound)
+                    && !native_active.finish_shape(shape_positive, *bound), "negative shape result left a stale active row");
+        require(begin_shape() && !native_active.finish_shape(shape_positive, *bound),
+                "positive continuation without a row proved membership");
+        require(begin_shape() && native_active.capture_shape_row(shape_row)
+                    && !native_active.finish_shape(shape_positive, newer), "a recycled token inherited the active shape row");
+        ++shape_caller.return_address;
+        require(!begin_shape() && !native_active.capture_shape_row(shape_row),
+                "a different caller entered the shape predicate");
+
         NativeWaterBodyDeactivationTrace deactivation;
         constexpr std::uint64_t removal_stack = 0x93c000;
         constexpr std::uint64_t batch_entry = 0x930008;

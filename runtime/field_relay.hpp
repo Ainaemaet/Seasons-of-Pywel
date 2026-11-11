@@ -13,6 +13,7 @@ inline constexpr std::size_t field_relay_count = 12;
 inline constexpr std::size_t selected_actor_relay_count = 2;
 inline constexpr std::size_t water_update_relay_count = 9;
 inline constexpr std::size_t water_presence_relay_count = 2;
+inline constexpr std::size_t water_active_relay_count = 4;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
@@ -52,6 +53,10 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
 
 // Plans the concrete presence predicate entry and its proxy return.
 std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water_presence_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_active_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

@@ -658,6 +658,12 @@ void verify_water_presence_gateway()
         {support_presence_entry, base - 0x2000, 1024},
         {support_presence_return, base - 0x1000, 1024},
     }};
+    constexpr std::array<WindowsFieldRelayPlacement, water_active_relay_count> active_placements{{
+        {active_shape_predicate_entry, base - 0x6000, 1024},
+        {active_shape_predicate_row, base - 0x5000, 1024},
+        {active_shape_return_positive, base - 0x4000, 1024},
+        {active_shape_return_negative, base - 0x3000, 1024},
+    }};
     struct Code { std::uint32_t rva; std::uint8_t size; std::array<std::uint8_t, 17> bytes; };
     static constexpr std::array code{
         Code{0x3ccfef6, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
@@ -672,6 +678,14 @@ void verify_water_presence_gateway()
         Code{0x3d0c95a, 3, {0xff, 0x50, 0x70}},
         Code{0x3509872, 3, {0xff, 0x50, 0x70}},
         Code{0x3509a52, 3, {0xff, 0x50, 0x70}},
+        Code{0x3ccff90, 6, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20}},
+        Code{0x3ccff96, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
+        Code{0x3cd0016, 8, {0xf6, 0x84, 0x08, 0x8c, 0, 0, 0, 1}},
+        Code{0x3cd001e, 4, {0x74, 0x08, 0xb0, 1}},
+        Code{0x3cbcd6e, 3, {0xff, 0x50, 0x78}},
+        Code{0x3cbcd71, 8, {0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0, 0}},
+        Code{0x3cbcd79, 7, {0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06}},
+        Code{0x3cbce8d, 8, {0xc4, 0xc1, 0x78, 0x28, 0xc1, 0x49, 0x8b, 0x07}},
     };
     struct Capture {
         WaterUpdateEvent last{};
@@ -704,6 +718,12 @@ void verify_water_presence_gateway()
         require(!plan_windows_water_presence_relays(placements, binding, read, &capture),
                 "a changed presence prologue, call or return anchor was admitted");
     }
+    const auto active_plan = plan_windows_water_active_relays(active_placements, binding, read, &capture);
+    require(active_plan && (*active_plan)[1].code.resume[8] == 0xc3
+                && (*active_plan)[3].code.resume[8] == 0xc3, "the active shape predicate relays did not plan");
+    capture.changed_rva = 0x3cbcd71;
+    require(!plan_windows_water_active_relays(active_placements, binding, read, &capture),
+            "a changed native active branch was admitted");
     const auto prior_reads = capture.reads;
     const auto target = binding.target();
     GatewaySnapshot snapshot{};
@@ -724,6 +744,33 @@ void verify_water_presence_gateway()
     require(result && result->rva == support_presence_return && result->stack == snapshot.rsp
                 && result->al == 1 && capture.reads == prior_reads,
             "presence return did not capture only AL and its stack");
+    snapshot.rip = base + active_shape_predicate_entry;
+    snapshot.rsp = stack - 0x30;
+    target.observe(&snapshot, target.context);
+    const auto* active_entry = std::get_if<NativeWaterActivePredicateEntry>(&capture.last);
+    require(active_entry && active_entry->receiver == 0x500020 && active_entry->token_argument == 0x12340000,
+            "active predicate lost the incoming receiver or token");
+    snapshot.rip = base + active_shape_predicate_row;
+    snapshot.gpr[1] = 0x500020;
+    snapshot.gpr[0] = 0x600000;
+    snapshot.gpr[2] = 0x180;
+    snapshot.gpr[7] = 7;
+    snapshot.gpr[8] = 0x10000;
+    target.observe(&snapshot, target.context);
+    const auto* row = std::get_if<NativeWaterActivePredicateResult>(&capture.last);
+    require(row && row->stack == snapshot.rsp && row->receiver == 0x500020 && row->page == 0x600000
+                && row->row_offset == 0x180 && row->page_index == 7 && row->handle == 0x10000,
+            "active predicate row capture lost the game's computed handle or page");
+    snapshot.rip = base + active_shape_return_positive;
+    snapshot.rsp = stack;
+    snapshot.gpr[5] = 0x500020;
+    snapshot.gpr[0] = 1;
+    target.observe(&snapshot, target.context);
+    const auto* active_return = std::get_if<NativeWaterActiveShapeReturn>(&capture.last);
+    require(active_return && active_return->rva == active_shape_return_positive && active_return->stack == stack
+                && active_return->receiver == 0x500020 && active_return->al == 1 && capture.reads == prior_reads,
+            "active continuation did not capture the native return");
+
 }
 
 void verify_bound_gateway()

@@ -110,7 +110,9 @@ using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall,
                                      NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
-                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceReturn>;
+                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceReturn,
+                                     NativeWaterActivePredicateEntry, NativeWaterActivePredicateResult,
+                                     NativeWaterActiveShapeReturn>;
 using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
 
 // Keep the binding and reader/sink context alive until relay paths drain.
@@ -140,6 +142,10 @@ std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_wind
     NativeRangeReader read, void* context) noexcept;
 
 std::optional<std::array<WindowsFieldRelay, water_presence_relay_count>> plan_windows_water_presence_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept;
+
+std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_windows_water_active_relays(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
