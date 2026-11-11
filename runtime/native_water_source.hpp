@@ -369,6 +369,36 @@ struct NativeActorSwimabilityCacheCopy {
 std::optional<std::uint8_t> match_native_actor_swimability_cache(
     const NativeActorSwimabilityCacheCopy& copy) noexcept;
 
+struct NativePlayerWaterStateWriteCopy {
+    std::uint64_t image_base;
+    std::uint32_t selected_actor_return_rva;
+    std::uint32_t status_read_rva;
+    std::uint32_t water_test_return_rva;
+    std::uint32_t state_store_rva;
+    std::uint64_t selected_actor_receiver;
+    std::uint64_t water_test_actor;
+    std::uint64_t water_test_receiver;
+    std::uint8_t selected_actor_al;
+    std::uint8_t water_test_al;
+    CopiedNativeBytes actor;
+    CopiedNativeBytes actor_component;
+    CopiedNativeBytes actor_root;
+    CopiedNativeBytes selected_user;
+    CopiedNativeBytes status_before;
+    CopiedNativeBytes status_after;
+};
+
+struct ObservedPlayerWaterStateWrite {
+    bool previous;
+    bool current;
+};
+
+// Match one selected-player status read and write in the same protected
+// actor update. This result can drive a native event on change. The record
+// alone carries no water body identity or ice collision state.
+std::optional<ObservedPlayerWaterStateWrite> match_native_player_water_state_write(
+    const NativePlayerWaterStateWriteCopy& copy) noexcept;
+
 struct NativeNavigationTileReadCopy {
     std::uint64_t image_base;
     std::uint64_t level_generation;

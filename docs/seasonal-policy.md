@@ -425,8 +425,8 @@ that builder does not by itself establish player ownership. This
 detailed branch can issue the class-8 fallback when its preceding
 sample leaves the fallback path eligible.
 
-The cached or recomputed condition returns 2 if status +0x57 is zero.
-Otherwise it returns 1 when +0x50 is zero, or 0 when +0x50 is nonzero.
+The cached or recomputed condition returns 2 if status +0x59 is zero.
+Otherwise it returns 1 when +0x52 is zero, or 0 when +0x52 is nonzero.
 The named AICondition_CheckSwimable caller preserves return 2 and
 normalizes the other returns to 0 or 1. Its position-query branch
 instead uses 0x209f0a0. Keep all three condition outcomes distinct
@@ -605,6 +605,25 @@ boolean. The offline replay covers the already-fresh path. These
 are a named AI water condition's results. Its caller and cache
 fields do not establish the controlled player's locomotion mode
 or the ground-contact transition on refreeze.
+
+The status builder resets record +0x52 at 0x7d5705. On the detailed
+path, 0x7d6470 sets it from the movement conditions or the comparison
+of normalized depth against the actor threshold. Later checks can
+override that value at 0x7d648c and 0x7d6495. The zero-mode branch
+sets the same field from its own depth comparison at 0x7d64f7.
+Record +0x50 is a separate comparison. The spatial swimability path
+does its own query and does not consume these cached fields.
+
+The status update also has a selected-player path outside the AI
+condition. At 0x7e6ac8, client actor slot +0x178 identifies the
+active actor whose user matches the current session selection.
+That branch reads owner +0x15a at 0x7e6aec, corresponding to record
++0x52. It returns whether the byte is nonzero. The caller writes
+that boolean to the same owner at +0x1be0 at 0x7e64a3. It compares
+the previous value at 0x7e6575 and has a native event path on change.
+The offline replay also checks the selected user's main actor link,
+the status owner and the exact read, return and store. The result has no body key, and the same body's
+collision and character footing still require independent evidence.
 
 ### Native water observation lifetime
 

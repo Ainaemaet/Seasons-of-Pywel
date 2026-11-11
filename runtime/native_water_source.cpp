@@ -53,6 +53,11 @@ constexpr std::uint32_t swimability_query_gate_return = 0x5bb1b0;
 constexpr std::uint32_t swimability_actor_virtual_return = 0x24ca80d;
 constexpr std::uint64_t swimability_condition_vtable = 0x5c7c5d8;
 constexpr std::size_t actor_water_status = 0x108;
+constexpr std::uint32_t water_state_selected_actor_return = 0x7e6ace;
+constexpr std::uint32_t water_state_status_read = 0x7e6aec;
+constexpr std::uint32_t water_state_test_return = 0x7e646d;
+constexpr std::uint32_t water_state_store = 0x7e64a3;
+constexpr std::size_t water_state_offset = 0x1be0;
 constexpr std::uint32_t navigation_tile_return = 0x217c9dc;
 constexpr std::uint32_t navigation_tile_sample_call = 0x217ca32;
 constexpr std::uint32_t navigation_cache_miss_return = 0x217e6a7;
@@ -766,6 +771,40 @@ std::optional<std::uint8_t> match_native_actor_swimability_cache(
         return std::nullopt;
     }
     return expected;
+}
+
+std::optional<ObservedPlayerWaterStateWrite> match_native_player_water_state_write(
+    const NativePlayerWaterStateWriteCopy& copy) noexcept
+{
+    if (copy.image_base == 0
+        || copy.selected_actor_return_rva != water_state_selected_actor_return || copy.selected_actor_al != 1
+        || copy.status_read_rva != water_state_status_read || copy.water_test_return_rva != water_state_test_return
+        || copy.state_store_rva != water_state_store
+        || !present(copy.actor, 0xa8) || !present(copy.actor_component, 0x48)
+        || !present(copy.actor_root, 0xe0) || !present(copy.selected_user, 0xd8)
+        || !present(copy.status_before, water_state_offset + 1)
+        || !present(copy.status_after, water_state_offset + 1)) {
+        return std::nullopt;
+    }
+
+    if (!has_client_actor_vtable(copy.actor, copy.image_base) || copy.actor.bytes[0x94] == 0
+        || copy.selected_actor_receiver != copy.actor.address || copy.water_test_actor != copy.actor.address
+        || value_at<std::uint64_t>(copy.actor.bytes, 0xa0) != copy.selected_user.address
+        || value_at<std::uint64_t>(copy.selected_user.bytes, 0xd0) != copy.actor.address
+        || value_at<std::uint64_t>(copy.actor.bytes, 0x68) != copy.actor_component.address
+        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) != copy.actor_root.address
+        || value_at<std::uint64_t>(copy.actor_root.bytes, 0xd8) != copy.water_test_receiver
+        || copy.status_before.address != copy.water_test_receiver || copy.status_after.address != copy.water_test_receiver) {
+        return std::nullopt;
+    }
+
+    const auto previous = copy.status_before.bytes[water_state_offset];
+    const bool current = copy.status_before.bytes[actor_water_status + 0x52] != 0;
+    if (previous > 1 || copy.water_test_al != static_cast<std::uint8_t>(current)
+        || copy.status_after.bytes[water_state_offset] != copy.water_test_al) {
+        return std::nullopt;
+    }
+    return ObservedPlayerWaterStateWrite{previous != 0, current};
 }
 
 std::optional<ObservedNavigationTileRead> match_native_navigation_tile_read(

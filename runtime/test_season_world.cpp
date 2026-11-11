@@ -235,6 +235,75 @@ void verify_native_actor_swimability_cache()
     require(!match_native_actor_swimability_cache(copy), "stale status was admitted without recomputing");
 }
 
+void verify_native_player_water_state_write()
+{
+    constexpr std::uint64_t image = 0x140000000;
+    constexpr std::uint64_t actor_address = 0x610000;
+    constexpr std::uint64_t component_address = 0x620000;
+    constexpr std::uint64_t root_address = 0x630000;
+    constexpr std::uint64_t status_address = 0x640000;
+    constexpr std::uint64_t user_address = 0x650000;
+    std::array<std::uint8_t, 0xa8> actor{};
+    std::array<std::uint8_t, 0xd8> user{};
+    std::array<std::uint8_t, 0x48> component{};
+    std::array<std::uint8_t, 0xe0> root{};
+    std::array<std::uint8_t, 0x1be1> before{};
+    std::array<std::uint8_t, 0x1be1> after{};
+    put(actor, 0, image + 0x5914848);
+    put(actor, 0x68, component_address);
+    actor[0x94] = 1;
+    put(actor, 0xa0, user_address);
+    put(user, 0xd0, actor_address);
+    put(component, 0x40, root_address);
+    put(root, 0xd8, status_address);
+
+    NativePlayerWaterStateWriteCopy copy{
+        image, 0x7e6ace, 0x7e6aec, 0x7e646d, 0x7e64a3, actor_address,
+        actor_address, status_address, 1, 1, {actor_address, actor},
+        {component_address, component}, {root_address, root}, {user_address, user},
+        {status_address, before}, {status_address, after}
+    };
+    before[0x15a] = 1;
+    after[0x1be0] = 1;
+    const auto enabled = match_native_player_water_state_write(copy);
+    require(enabled && !enabled->previous && enabled->current, "rising selected-player state was not matched");
+
+    before[0x15a] = 0;
+    before[0x158] = 1;
+    before[0x1be0] = 1;
+    after[0x1be0] = 0;
+    copy.water_test_al = 0;
+    const auto cleared = match_native_player_water_state_write(copy);
+    require(cleared && cleared->previous && !cleared->current, "clearing did not use the distinct +0x52 flag");
+    before[0x1be0] = 0;
+    const auto unchanged = match_native_player_water_state_write(copy);
+    require(unchanged && !unchanged->previous && !unchanged->current, "unchanged state was not matched");
+
+    auto wrong = copy;
+    wrong.selected_actor_al = 0;
+    require(!match_native_player_water_state_write(wrong), "nonselected actor was admitted");
+    wrong = copy;
+    wrong.status_read_rva = 0x7e6b95;
+    require(!match_native_player_water_state_write(wrong), "alternate virtual path was admitted");
+    wrong = copy;
+    wrong.water_test_actor += 1;
+    require(!match_native_player_water_state_write(wrong), "different actor at the water test was admitted");
+    wrong = copy;
+    wrong.status_after.address += 1;
+    require(!match_native_player_water_state_write(wrong), "different write target was admitted");
+    wrong = copy;
+    wrong.state_store_rva += 1;
+    require(!match_native_player_water_state_write(wrong), "unobserved state store was admitted");
+    after[0x1be0] = 1;
+    require(!match_native_player_water_state_write(copy), "result inconsistent with the write was admitted");
+    after[0x1be0] = 0;
+    put(user, 0xd0, actor_address + 1);
+    require(!match_native_player_water_state_write(copy), "same-user actor without main actor identity was admitted");
+    put(user, 0xd0, actor_address);
+    actor[0x94] = 0;
+    require(!match_native_player_water_state_write(copy), "inactive selected actor was admitted");
+}
+
 void verify_native_navigation_tile()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -3243,6 +3312,7 @@ try {
     verify_native_water_correction_gate();
     verify_native_actor_physics_mode_write();
     verify_native_actor_swimability_cache();
+    verify_native_player_water_state_write();
     verify_native_navigation_tile();
     verify_native_navigation_cache_refresh();
     verify_seasonal_climate(baseline);
