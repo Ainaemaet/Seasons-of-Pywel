@@ -323,6 +323,22 @@ struct NativeWaterCorrectionGateCopy {
 // an unqualified observation, including a status that required recomputing.
 std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrectionGateCopy& copy) noexcept;
 
+struct NativeWaterCorrectionHitCopy {
+    // Copy the gate and hit from the same protected correction invocation.
+    NativeWaterCorrectionGateCopy gate;
+    NativeWaterSurfaceHitCopy hit;
+    CopiedNativeBytes enabled_flag;
+    CopiedNativeBytes session_slot;
+    CopiedNativeBytes session;
+    CopiedNativeBytes query_owner;
+};
+
+// Identify the active body hit by the cached-gate position correction query.
+// The accepted hit classes do not identify a player or prove physical support.
+std::optional<ObservedWaterSurfaceHit> match_native_water_correction_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterCorrectionHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
+
 struct NativeActorPhysicsModeWriteCopy {
     std::uint64_t image_base;
     std::uint32_t update_return_rva;

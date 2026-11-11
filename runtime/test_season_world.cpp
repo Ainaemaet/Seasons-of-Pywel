@@ -59,25 +59,38 @@ void put(std::array<std::uint8_t, N>& bytes, std::size_t offset, const T& value)
 }
 
 
-void verify_native_water_correction_gate()
-{
-    constexpr std::uint64_t movement_address = 0x710000;
-    constexpr std::uint64_t context_address = 0x720000;
-    constexpr std::uint64_t status_address = 0x730000;
-    constexpr std::uint64_t physics_address = 0x740000;
-    std::array<std::uint8_t, 0x68> movement{};
+struct CorrectionGateFixture {
+    static constexpr std::uint64_t movement_address = 0x710000;
+    static constexpr std::uint64_t context_address = 0x720000;
+    static constexpr std::uint64_t status_address = 0x730000;
+    static constexpr std::uint64_t physics_address = 0x740000;
+    std::array<std::uint8_t, 0x13d> movement{};
     std::array<std::uint8_t, 0x148> context{};
     std::array<std::uint8_t, 0xf91> status{};
     std::array<std::uint8_t, 0x459> physics{};
-    put(movement, 0x60, context_address);
-    put(context, 0xd8, status_address);
-    put(context, 0x140, physics_address);
-    status[0x160] = 1;
-    physics[0x2ee] = 2;
-    NativeWaterCorrectionGateCopy copy{
-        0x98cb5e, movement_address, 1, {movement_address, movement}, {context_address, context},
-        {status_address, status}, {physics_address, physics}
-    };
+
+    CorrectionGateFixture()
+    {
+        put(movement, 0x60, context_address);
+        put(context, 0xd8, status_address);
+        put(context, 0x140, physics_address);
+        status[0x160] = 1;
+        physics[0x2ee] = 2;
+    }
+
+    NativeWaterCorrectionGateCopy copy() const
+    {
+        return {0x98cb5e, movement_address, 1, {movement_address, movement}, {context_address, context},
+                {status_address, status}, {physics_address, physics}};
+    }
+};
+
+void verify_native_water_correction_gate()
+{
+    CorrectionGateFixture fixture;
+    auto& [movement, context, status, physics] = fixture;
+    auto copy = fixture.copy();
+    copy.movement.bytes = std::span{movement}.first(0x68);
     require(match_native_water_correction_gate(copy) == true, "the cached correction gate was refused");
     copy.returned_al = 0;
     require(!match_native_water_correction_gate(copy), "a conflicting native result was admitted");
@@ -97,12 +110,72 @@ void verify_native_water_correction_gate()
     require(!match_native_water_correction_gate(copy), "early refusal was accepted as a cached read");
     put(status, 0xf70, UINT32_MAX);
     require(match_native_water_correction_gate(copy) == true, "native early gate ignored its sentinel");
-    put(context, 0x140, physics_address + 1);
+    put(context, 0x140, fixture.physics_address + 1);
     require(!match_native_water_correction_gate(copy), "unrelated physics snapshot was admitted");
-    put(context, 0x140, physics_address);
+    put(context, 0x140, fixture.physics_address);
     copy.predicate_return_rva = 0x7f39c1;
     require(!match_native_water_correction_gate(copy), "an animation consumer was admitted as position correction");
 }
+void verify_native_water_correction_hit(const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+                                        const NativePhysicsWorldCopy& world, const NativeWaterSurfaceHitCopy& surface,
+                                        const ObservedWaterSurfaceHit& expected)
+{
+    const auto image = token.token.attachment.image_base;
+    constexpr std::uint64_t session_address = 0x760000;
+    constexpr std::uint64_t owner_address = 0x770000;
+    std::array<std::uint8_t, 1> enabled{1};
+    std::array<std::uint8_t, 8> session_slot{};
+    std::array<std::uint8_t, 0xe0> session{};
+    std::array<std::uint8_t, 0x18> owner{};
+    put(session_slot, 0, session_address);
+    put(session, 0xd8, owner_address);
+    put(owner, 0x10, surface.query_receiver);
+    CorrectionGateFixture gate;
+    auto hit = surface;
+    hit.query_return_rva = 0x98ccf4;
+    hit.converter_return_rva = 0x3cfbce0;
+    hit.classification_return_rva = 0x98cd1b;
+    NativeWaterCorrectionHitCopy copy{
+        gate.copy(), hit, {image + 0x7109c48, enabled}, {image + 0x71c0100, session_slot},
+        {session_address, session}, {owner_address, owner}
+    };
+    const auto match = [&] { return match_native_water_correction_hit(token, active, copy, world); };
+    for (const auto classification : {0x38u, 0x39u}) {
+        copy.hit.classification = classification;
+        const auto result = match();
+        require(result && result->body == expected.body && result->handle == expected.handle
+                && result->top_shape == expected.top_shape && result->world_position == expected.world_position,
+                "a correction hit did not resolve the active body and converted position");
+    }
+    const auto reject = [&](auto alter, const char* failure) {
+        const auto before = copy;
+        alter(copy);
+        require(!match(), failure);
+        copy = before;
+    };
+    require(!match_native_water_surface_hit(token, active, copy.hit, world),
+            "a correction hit was accepted as the class-8 fallback");
+    reject([&](auto& c) { c.hit = surface; }, "the class-8 fallback was accepted as a correction hit");
+    reject([](auto& c) { c.hit.classification = 8; }, "wrong correction hit class admitted");
+    reject([&](auto& c) { c.hit.converter_return_rva = surface.converter_return_rva; },
+           "the fallback converter caller was accepted for position correction");
+    reject([](auto& c) { ++c.hit.classification_receiver; }, "another classification receiver admitted");
+    reject([](auto& c) { ++c.session_slot.address; }, "another session slot admitted");
+    reject([](auto& c) { ++c.query_owner.address; }, "an unrelated query owner admitted");
+    reject([](auto& c) { ++c.hit.returned_body; }, "an unrelated body admitted");
+    require(copy.hit.body_resolution.has_value(), "correction replay requires an indirect hit fixture");
+    reject([](auto& c) { ++c.hit.body_resolution->handle; }, "stale handle admitted");
+    enabled[0] = 0;
+    require(!match(), "a disabled correction route admitted");
+    enabled[0] = 1;
+    gate.movement[0x13c] = 5;
+    require(!match(), "unsupported correction movement type admitted");
+    gate.movement[0x13c] = 4;
+    gate.physics[0x458] = 1;
+    copy.gate.returned_al = 0;
+    require(!match(), "a blocked cached correction admitted");
+}
+
 void verify_native_actor_physics_mode_write()
 {
     constexpr std::uint64_t image_base = 0x140000000;
@@ -911,6 +984,7 @@ struct WaterSourceFixture {
                 && surface->world_position[1] != translation[1],
                 "classified water hit did not yield its converted position");
         verify_surface_binding(source, asset, delivery, *pose, *surface);
+        verify_native_water_correction_hit(*bound, active, copied_world, surface_hit, *surface);
         constexpr std::uint64_t status_address = 0x510000;
         constexpr std::uint64_t player_context_address = 0x520000;
         constexpr std::uint64_t player_address = 0x530000;

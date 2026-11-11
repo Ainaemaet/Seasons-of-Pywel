@@ -566,10 +566,22 @@ at 0x7f39bc forwards the result to a boolean variant event, and the
 branch at 0xe4f5f8 belongs to AbyssGlideEffectUpdaterScriptComponent.
 The store at 0xe4f6f4 belongs to that effect component.
 
-The position correction supplies a concrete movement observation.
-The authoritative swim and footing transition and the protected
-lifetime of the first water hit still need evidence. The native
-water gate stays closed.
+The offline correction-hit replay checks the movement type and global
+enable byte, then qualifies the cached predicate and the query receiver
+from the active session at +0xd8 and its query owner at +0x10.
+The query returns at 0x98ccf4. Its last collector entry is converted by
+the common hit converter at 0x3cfbce0. The classification at 0x98cd1b
+reads the same packet key. The replay matches that key, its resolved
+handle and top shape against the active world and water body. The
+class-8 fallback and the correction query require their own caller
+sites even though their raw packets share a converter.
+
+Separately, the contact handler at 0x397f710 can publish the key at
+packet +0x78 and subkey at +0x80 into the support object reached from
+physics +0x2c0. Its discriminator and eligibility branches can clear
+both fields. The correction hit does not establish that this support
+packet uses the same key, that the movement receiver belongs to the
+selected player, or that a swim or footing transition has completed.
 
 The actor movement update reaches the mode selection at returns
 0x96063d and 0x960e75. The typed actor's virtual slot +0x370

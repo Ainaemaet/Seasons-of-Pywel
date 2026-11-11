@@ -39,6 +39,10 @@ constexpr std::uint32_t water_status_fallback_return = 0x7d62f4;
 constexpr std::uint32_t water_clearance_return = 0x7d816f;
 constexpr std::uint32_t water_fallback_after_outputs = 0x7d8192;
 constexpr std::uint32_t water_correction_gate_return = 0x98cb5e;
+constexpr std::uint64_t water_correction_enabled = 0x7109c48;
+constexpr std::uint32_t water_correction_query_return = 0x98ccf4;
+constexpr std::uint32_t water_correction_converter_return = 0x3cfbce0;
+constexpr std::uint32_t water_correction_classification_return = 0x98cd1b;
 constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
 constexpr std::uint64_t actor_session_slot = 0x71c0100;
 constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
@@ -569,15 +573,14 @@ std::optional<ObservedWaterBodyPose> match_native_water_body_pose(
     return pose;
 }
 
-std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
+namespace {
+
+std::optional<ObservedWaterSurfaceHit> match_converted_water_hit(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
 {
     const auto image = token.token.attachment.image_base;
-    if (copy.query_return_rva != water_query_return || !copy.hit
-        || copy.converter_return_rva != water_hit_converter_return
-        || copy.classification_return_rva != water_classification_return || copy.classification != 8
-        || copy.query_receiver == 0 || copy.classification_receiver != copy.query_receiver
+    if (!copy.hit || copy.query_receiver == 0 || copy.classification_receiver != copy.query_receiver
         || copy.shape_return_rva != water_hit_shape_return || copy.body_return_rva != top_shape_body_return
         || match_native_water_membership(token, active, world) != NativeWaterMembership::active
         || copy.body_receiver != active.receiver || copy.returned_body != active.body.address
@@ -616,6 +619,19 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
 
     return ObservedWaterSurfaceHit{token, value_at<std::uint32_t>(active.body.bytes, 0x50),
                                    copy.returned_body, copy.returned_top_shape, position};
+}
+
+} // namespace
+
+std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterSurfaceHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    if (copy.query_return_rva != water_query_return || copy.converter_return_rva != water_hit_converter_return
+        || copy.classification_return_rva != water_classification_return || copy.classification != 8) {
+        return std::nullopt;
+    }
+    return match_converted_water_hit(token, active, copy, world);
 }
 
 std::optional<ObservedWaterSurfaceHit> match_native_player_water_surface_hit(
@@ -702,6 +718,32 @@ std::optional<bool> match_native_water_correction_gate(const NativeWaterCorrecti
     const bool permits = status[0x108 + 0x50] == 0
         && copy.physics.bytes[0x2ee] != 0 && copy.physics.bytes[0x458] == 0;
     return copy.returned_al == static_cast<std::uint8_t>(permits) ? std::optional<bool>{permits} : std::nullopt;
+}
+
+std::optional<ObservedWaterSurfaceHit> match_native_water_correction_hit(
+    const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
+    const NativeWaterCorrectionHitCopy& copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto image = token.token.attachment.image_base;
+    const auto& hit = copy.hit;
+    if (hit.query_return_rva != water_correction_query_return
+        || hit.converter_return_rva != water_correction_converter_return
+        || hit.classification_return_rva != water_correction_classification_return
+        || (hit.classification != 0x38 && hit.classification != 0x39)
+        || image == 0 || image > max_address - actor_session_slot - 7
+        || !present(copy.enabled_flag, 1) || copy.enabled_flag.address != image + water_correction_enabled
+        || copy.enabled_flag.bytes[0] == 0
+        || !present(copy.gate.movement, 0x13d) || copy.gate.movement.bytes[0x13c] > 4
+        || match_native_water_correction_gate(copy.gate) != true
+        || !present(copy.session_slot, 8) || copy.session_slot.address != image + actor_session_slot
+        || !present(copy.session, 0xe0) || !present(copy.query_owner, 0x18)
+        || value_at<std::uint64_t>(copy.session_slot.bytes, 0) != copy.session.address
+        || value_at<std::uint64_t>(copy.session.bytes, 0xd8) != copy.query_owner.address
+        || value_at<std::uint64_t>(copy.query_owner.bytes, 0x10) != hit.query_receiver) {
+        return std::nullopt;
+    }
+
+    return match_converted_water_hit(token, active, hit, world);
 }
 
 std::optional<std::uint8_t> match_native_actor_physics_mode_write(
