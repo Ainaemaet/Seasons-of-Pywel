@@ -65,11 +65,13 @@ AlmanacWindowInput& NativeAlmanac::input() noexcept
 
 bool NativeAlmanac::accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     return frames_.accept_creation(creation, buffer_count);
 }
 
 bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode& bytecode) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     if (!profile_module || retirement_ != Retirement::none || !frames_.prepare()) {
         return false;
     }
@@ -97,6 +99,7 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
 
 bool NativeAlmanac::maintain() noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     if (!drawing_) {
         return false;
     }
@@ -107,7 +110,9 @@ bool NativeAlmanac::maintain() noexcept
 
 AlmanacFrameResult NativeAlmanac::draw(const NativeAlmanacPresent& present, std::uint32_t buffer_index) noexcept
 {
-    if (!drawing_ || !input_.visible()) {
+    // The overlay must not stall game Present behind maintenance or another callback.
+    const std::unique_lock lock{render_mutex_, std::try_to_lock};
+    if (!lock.owns_lock() || !drawing_ || !input_.visible()) {
         return AlmanacFrameResult::skipped;
     }
     const auto result = frames_.draw(present, buffer_index);
@@ -124,6 +129,7 @@ AlmanacRecordResult NativeAlmanac::record(void* context, const AlmanacD3D12Targe
 
 bool NativeAlmanac::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     if (!frames_.begin_resize(resize)) {
         return false;
     }
@@ -135,16 +141,19 @@ bool NativeAlmanac::begin_resize(const NativeAlmanacResizeBegin& resize) noexcep
 
 bool NativeAlmanac::observe_resize_call(const NativeAlmanacResizeDispatch& resize) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     return frames_.observe_resize_call(resize);
 }
 
 bool NativeAlmanac::accept_resize(const NativeAlmanacResizeEnd& resize, std::uint32_t buffer_count) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     return frames_.accept_resize(resize, buffer_count);
 }
 
 bool NativeAlmanac::begin_teardown(const NativeAlmanacTeardown& teardown) noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     if (!frames_.begin_teardown(teardown)) {
         return false;
     }
@@ -156,6 +165,7 @@ bool NativeAlmanac::begin_teardown(const NativeAlmanacTeardown& teardown) noexce
 
 bool NativeAlmanac::try_release_retired() noexcept
 {
+    const std::lock_guard lock{render_mutex_};
     if (retirement_ == Retirement::none
         || (retirement_ == Retirement::teardown && renderer_ && !renderer_->atlas.try_shutdown())
         || !frames_.try_release_retired()) {

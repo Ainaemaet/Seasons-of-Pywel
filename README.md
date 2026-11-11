@@ -187,8 +187,10 @@ at 0x3bd52f2: manager +0x578 selects the creation-bound graphics owner,
 whose +0x338 array selects the same first swap-chain wrapper. It rejects
 initialization mode, replaced owners and stale generations. This proves
 receiver identity only. The earlier drain helper waits on CPU tasks and
-a pending counter, then calls an unresolved owner virtual method. It is
-not yet evidence that drawing is excluded or that our GPU fence retired.
+a pending counter, then dispatches graphics-owner table 0x6122fa8 slot
++0x108 to 0x4100760. That method waits on engine progress from global
+0x71a13d0 and can return true after a failed event wait. It does not
+establish that our separate GPU fence retired or exclude future draws.
 No callback has been attached at this dispatch.
 The base wrapper dispatch at 0x3bac830 calls Present and increments its
 CPU frame counter. The direct Present tail signals through the typed
@@ -285,6 +287,14 @@ that a captured press activates an ImGui control exactly once. The
 composed Almanac owns both copied-input adapters for its window. A
 private mutex protects input state and its transfer into ImGui. Drawing,
 native calls and profile access happen after that lock is released.
+The composed renderer has its own mutex. A busy Present callback skips
+the overlay instead of waiting on maintenance. A resize callback waits until
+an in-flight overlay draw has finished submitting and signaling, then
+stops later drawing and maintenance. The CPU concurrency replay verifies
+this ordering, while separately refusing buffer release until the
+overlay's own fence completes. The source must still arrange that
+completion and release before forwarding the actual ResizeBuffers call.
+The engine's wait return cannot replace that requirement.
 Controller changes preserve held keyboard modifiers. Native input capture, the ordinary resize interval, and pixel output still
 need verification.
 

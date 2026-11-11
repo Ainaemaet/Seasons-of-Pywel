@@ -13,8 +13,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <fstream>
+#include <future>
+#include <latch>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -1016,6 +1019,10 @@ void check_geometry_prepare_failure(const AlmanacGeometryBytecode& bytecode)
 // The outward queue and device are shared by all production components.
 // The mock delegates font and geometry allocation to their focused fixtures.
 struct ComposedGraphics : GeometryDouble {
+    // A test-only CPU handoff; no native command queue is created or invoked.
+    std::latch* submit_entered = nullptr;
+    std::latch* submit_release = nullptr;
+
     ID3D12DeviceVtbl frame_device_api = device_api;
     ID3D12CommandQueueVtbl frame_queue_api = queue_api;
     FontDouble font;
@@ -1093,6 +1100,10 @@ struct ComposedGraphics : GeometryDouble {
                 ++d.atlas_executes;
                 d.font.queue_api.ExecuteCommandLists(&d.font.queue.api, count, lists);
             } else {
+                if (d.submit_entered && d.submit_release) {
+                    d.submit_entered->count_down();
+                    d.submit_release->wait();
+                }
                 ++d.frame_executes;
                 d.frame_queue_api.ExecuteCommandLists(self, count, lists);
             }
@@ -1240,6 +1251,60 @@ void check_composed_recording_failure(const AlmanacGeometryBytecode& bytecode)
             "failed command recording did not retire");
 }
 
+void check_composed_resize_serialization(const AlmanacGeometryBytecode& bytecode)
+{
+    ComposedGraphics d;
+    ComposedEvents events{d};
+    NativeAlmanac menu{events.window};
+    using Result = AlmanacFrameResult;
+    require(menu.accept_creation(events.creation, 2)
+            && menu.prepare(GetModuleHandleW(nullptr), bytecode)
+            && menu.input().set_focus(events.window, true) && menu.input().set_open(events.window, true)
+            && menu.draw(events.present, 0) == Result::skipped && d.advance_fonts(menu),
+            "concurrent resize fixture could not prepare");
+    d.font.completed = 1;
+    require(d.advance_fonts(menu), "concurrent resize atlas did not complete");
+
+    std::latch submitted{1}, release_submission{1};
+    d.submit_entered = &submitted;
+    d.submit_release = &release_submission;
+    auto draw = std::async(std::launch::async, [&] { return menu.draw(events.present, 0); });
+    submitted.wait();
+    const auto busy_draw = menu.draw(events.present, 1);
+    const NativeAlmanacResizeBegin begin{events.creation.frame, 0x40f5ad0, 1, 1};
+    std::promise<void> resize_entered;
+    auto entered = resize_entered.get_future();
+    auto resize = std::async(std::launch::async, [&] {
+        resize_entered.set_value();
+        return menu.begin_resize(begin);
+    });
+    entered.wait();
+    const bool blocked = resize.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout;
+    // Always release/join before asserting, including when the regression returns early.
+    release_submission.count_down();
+    const auto drawn = draw.get();
+    const auto resizing = resize.get();
+    d.submit_entered = nullptr;
+    d.submit_release = nullptr;
+    require(busy_draw == Result::skipped && blocked && drawn == Result::submitted && resizing,
+            "resize overlapped an unfinished overlay submission");
+    require(menu.draw(events.present, 1) == Result::skipped && !d.advance_fonts(menu)
+            && !menu.prepare(GetModuleHandleW(nullptr), bytecode) && d.frame_executes == 1,
+            "a later renderer callback submitted work after resize began");
+    require(!d.retire(menu) && d.buffers[0].references == 3,
+            "CPU serialization was mistaken for GPU completion");
+    d.completed = 1;
+    const NativeAlmanacResizeDispatch call{0x40f5bb0, events.present.receiver, 1};
+    require(d.retire(menu) && menu.observe_resize_call(call)
+            && d.buffers[0].references == 1 && d.buffers[1].references == 1,
+            "serialized resize did not release old buffers after its own fence");
+    require(menu.begin_teardown(events.teardown) && !d.retire(menu),
+            "serialized fixture lost atlas retirement");
+    d.font.completed = 2;
+    require(d.retire(menu) && d.valid && d.font.valid && d.all_released() && d.font.all_released(),
+            "serialized fixture left live resources");
+}
+
 void check_composed_resize(const AlmanacGeometryBytecode& bytecode)
 {
     ComposedGraphics d;
@@ -1305,6 +1370,7 @@ try {
     check_composed_menu(bytecode, true);
     check_composed_recording_failure(bytecode);
     check_composed_resize(bytecode);
+    check_composed_resize_serialization(bytecode);
     std::cout << "Verified Almanac D3D12 resources, command recording, atlas updates, per-buffer geometry, composed frame submission and retirement with CPU doubles\n";
     return 0;
 } catch (const std::exception& error) {

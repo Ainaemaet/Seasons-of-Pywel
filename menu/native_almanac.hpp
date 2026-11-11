@@ -3,11 +3,14 @@
 #include "almanac_window_input.hpp"
 #include "d3d12_almanac_geometry.hpp"
 
+#include <mutex>
+
 namespace pywel::menu {
 
-// The event source must serialize these calls and keep the game objects valid
-// through accept_creation and prepare. Input has its own synchronization.
-// The caller controls menu visibility.
+// Renderer calls serialize on a private mutex. The event source must still
+// keep game objects valid through accept_creation and prepare, and finish
+// retirement before the native resize call. Input has separate synchronization.
+// Destruction requires all callbacks retired and all GPU resources released.
 class NativeAlmanac {
 public:
     explicit NativeAlmanac(std::uint64_t window) noexcept;
@@ -33,6 +36,7 @@ private:
     struct Renderer;
     static AlmanacRecordResult record(void* context, const AlmanacD3D12Target& target) noexcept;
 
+    std::mutex render_mutex_;
     AlmanacD3D12Backend backend_;
     NativeAlmanacFrameResources frames_;
     AlmanacWindowInput input_;
