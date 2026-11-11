@@ -26,6 +26,8 @@ constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
 constexpr std::uint32_t world_active_after_prologue = 0x3ccff9c;
 constexpr std::uint32_t world_active_positive = 0x3cd0020;
+constexpr std::uint32_t queued_removal_dispatch_call = 0x452a11b;
+constexpr std::uint64_t default_world_remove_bodies = 0x453db40;
 constexpr std::uint32_t world_deactivation_handle_read = 0x453e873;
 constexpr std::uint32_t world_deactivation_active_store = 0x453e8d5;
 constexpr auto world_body_index_mask = std::uint32_t{0xffffff};
@@ -624,6 +626,23 @@ std::optional<NativeWaterMembership> read_copied_native_water_membership(
         return std::nullopt;
     }
     return read_water_body_row(*handle, true, world.world, snapshot.page_pointer, snapshot.body);
+}
+
+bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
+                                         const NativePhysicsWorldCopy& world,
+                                         const NativeWaterQueuedRemovalCopy& copy) noexcept
+{
+    return copy.dispatch_call_rva == queued_removal_dispatch_call
+        && matches_bound_physics_world(token, world)
+        && token.world <= max_address - 0x18 && copy.receiver == token.world + 0x18
+        && copy.target == token.token.attachment.image_base + default_world_remove_bodies
+        && copy.token_count == 1 && copy.lane <= 1
+        && present(copy.record, 0x20) && copy.record.address <= max_address - 0x1f
+        && copy.token_argument == copy.record.address + 8 && token.token.token != max_address
+        && value_at<std::uint32_t>(copy.record.bytes, 0) == 0x02000020
+        && value_at<std::uint16_t>(copy.record.bytes, 4) == 3
+        && value_at<std::uint64_t>(copy.record.bytes, 8) == token.token.token
+        && copy.record.bytes[0x10] == copy.lane;
 }
 
 bool NativeWaterActiveBodyTrace::begin(

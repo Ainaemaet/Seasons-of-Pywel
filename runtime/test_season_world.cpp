@@ -1143,6 +1143,54 @@ struct WaterSourceFixture {
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
+    void verify_queued_removal(const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world) const
+    {
+        constexpr std::uint64_t record_address = 0x370000;
+        std::array<std::uint8_t, 0x20> record{};
+        put(record, 0, std::uint32_t{0x02000020});
+        put(record, 4, std::uint16_t{3});
+        put(record, 8, token.token.token);
+        NativeWaterQueuedRemovalCopy command{
+            0x452a11b, token.world + 0x18, token.token.attachment.image_base + 0x453db40,
+            record_address + 8, 1, 0, {record_address, record}
+        };
+        const auto matches = [&](const auto& candidate) {
+            return matches_native_water_queued_removal(token, world, candidate);
+        };
+        require(matches(command), "exact native queued removal was refused");
+        command.lane = record[0x10] = 1;
+        require(matches(command), "second native queued removal lane was refused");
+        record[0x10] = 0;
+        require(!matches(command), "unrelated native lane was accepted");
+        command.lane = 0;
+
+        auto wrong = command;
+        wrong.target = token.token.attachment.image_base + 0x452aec0;
+        require(!matches(wrong), "command-buffer writer was accepted as world removal");
+        wrong = command;
+        wrong.receiver += 0x8;
+        require(!matches(wrong), "different world interface was accepted");
+        wrong = command;
+        ++wrong.token_count;
+        require(!matches(wrong), "queued removal accepted a batch count other than one");
+        wrong = command;
+        wrong.token_argument -= 8;
+        require(!matches(wrong), "queued removal accepted an unrelated token argument");
+        wrong = command;
+        wrong.record.bytes = wrong.record.bytes.first(0x1f);
+        require(!matches(wrong), "incomplete queued removal record was accepted");
+        put(record, 4, std::uint16_t{2});
+        require(!matches(command), "other native command opcode was accepted");
+        put(record, 4, std::uint16_t{3});
+        put(record, 8, token.token.token ^ (std::uint64_t{1} << 45));
+        require(!matches(command), "queued removal accepted a different full token");
+        put(record, 8, token.token.token);
+        auto recycled = world;
+        ++recycled.generation;
+        require(!matches_native_water_queued_removal(token, recycled, command),
+                "queued removal was associated with a recycled world");
+    }
+
     void verify_copied_membership(const BoundNativeWaterToken& indirect, const BoundNativeWaterToken& direct,
                                   const NativePhysicsWorldCopy& world, const NativeWaterMembershipCopy& active,
                                   std::array<std::uint8_t, 0xb8>& body, std::uint32_t handle) const
@@ -1805,6 +1853,8 @@ struct WaterSourceFixture {
         body[0x8c] = 1;
         require(match_native_water_membership(*direct_bound, direct_copy, copied_world) == NativeWaterMembership::active,
                 "direct token did not match active row");
+        verify_queued_removal(*bound, copied_world);
+        verify_queued_removal(*direct_bound, copied_world);
         verify_copied_membership(*bound, *direct_bound, copied_world, active, body, handle);
         NativeWaterActiveBodyTrace native_active;
         constexpr std::uint64_t predicate_stack = 0x8ff000;

@@ -711,10 +711,20 @@ returns that same address. A collector can check these links again
 for the current observation. The earlier owner drain precedes this
 scope. When image +0x7174b28 is zero, the removal wrapper also
 reaches the default world via 0x34f2916 and the removal slot at
-0x34f2934 without constructing its own local scope. Whether that
-branch requires an enclosing phase or guard remains unresolved.
-Scene streaming and the actor's completed support record still need
-their own ownership evidence.
+0x34f2934 without constructing its own local scope. The known
+owner drain acquires an enclosing scope at 0x3cd9bd2 before both
+lane dispatches. For zero mode, this helper enters a lock scope
+or selects a thread-local command buffer. In the buffer branch,
+the wrapper uses TLS +0x98 while the scope depth at +0xd4 is
+positive. The concrete buffer interface has table 0x5fa4748.
+Its slot +0x80 writes opcode 3 and one token and lane per 0x20-byte
+record. The mode-zero manager queue interprets that record under
+its own scope. At 0x452a11b the default world receives a one-token
+removal. The copied matcher checks the exact call, world, target,
+record, token and lane. That observation supplies request identity.
+The later body-row store supplies the deactivation event. Other
+callers, Scene streaming and the actor's completed support record
+still need separate ownership evidence.
 
 The indirect membership predicate calls 0x443bcd0 with the resolver
 at world +0x10e8. Its table address, mask and shift live at offsets

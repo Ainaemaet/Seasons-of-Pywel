@@ -179,6 +179,22 @@ std::optional<NativeWaterMembership> read_copied_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipSnapshot& snapshot,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterQueuedRemovalCopy {
+    std::uint32_t dispatch_call_rva;
+    std::uint64_t receiver;
+    std::uint64_t target;
+    std::uint64_t token_argument;
+    std::uint32_t token_count;
+    std::uint32_t lane;
+    CopiedNativeBytes record;
+};
+
+// Identify one opcode-3 command dispatched by the game to the bound world.
+// The record supplies request identity. An actual row change is separate.
+bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
+                                         const NativePhysicsWorldCopy& world,
+                                         const NativeWaterQueuedRemovalCopy& copy) noexcept;
+
 struct NativeWaterActivePredicateEntry {
     std::uint32_t rva;
     std::uint64_t stack;
