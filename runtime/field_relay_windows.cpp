@@ -26,28 +26,32 @@ void WindowsFieldGatewayBinding::observe(const GatewaySnapshot* snapshot, void* 
     }
 }
 
-std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
+namespace {
+
+template<std::size_t Count>
+std::optional<std::array<WindowsFieldRelay, Count>> generate_relay_plan(
+    std::optional<std::array<FieldRelayCode, Count>> (*planner)(
+        std::uint64_t, std::span<const FieldRelayPlacement>, NativeRangeReader, void*) noexcept,
     std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
-    WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept
+    FieldGatewayTarget target, NativeRangeReader read, void* context) noexcept
 {
     const auto replay_offset = windows_field_gateway_replay_offset();
-    const auto target = binding.target();
-    if (placements.size() != field_relay_count || !target.observe || replay_offset == 0) {
+    if (placements.size() != Count || !target.observe || replay_offset == 0) {
         return std::nullopt;
     }
 
-    std::array<FieldRelayPlacement, field_relay_count> layout{};
+    std::array<FieldRelayPlacement, Count> layout{};
     for (std::size_t i = 0; i < layout.size(); ++i) {
         const auto& place = placements[i];
         layout[i] = {place.site_rva, place.gateway, place.capacity, replay_offset};
     }
-    const auto code = plan_field_relays(image_base, layout, read, context);
+    const auto code = planner(image_base, layout, read, context);
     if (!code) {
         return std::nullopt;
     }
 
-    WindowsFieldRelayPlan plan(binding);
-    for (std::size_t i = 0; i < plan.relays_.size(); ++i) {
+    std::array<WindowsFieldRelay, Count> plan{};
+    for (std::size_t i = 0; i < plan.size(); ++i) {
         const auto& relay = (*code)[i];
         const auto& place = placements[i];
         const auto image = generate_windows_field_gateway(relay.site, target,
@@ -55,9 +59,58 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
         if (!image || image->used > place.capacity || image->ranges.back().begin != replay_offset) {
             return std::nullopt;
         }
-        plan.relays_[i] = {relay, place.gateway, *image};
+        plan[i] = {relay, place.gateway, *image};
     }
     return plan;
+}
+
+}  // namespace
+
+std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
+    std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
+    WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept
+{
+    const auto relays = generate_relay_plan(plan_field_relays, image_base, placements, binding.target(), read, context);
+    if (!relays) {
+        return std::nullopt;
+    }
+    WindowsFieldRelayPlan plan(binding);
+    plan.relays_ = *relays;
+    return plan;
+}
+
+FieldGatewayTarget WindowsSelectedActorGatewayBinding::target() noexcept
+{
+    return image_ && thread_ && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsSelectedActorGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
+{
+    auto& binding = *static_cast<WindowsSelectedActorGatewayBinding*>(context);
+    if (GetCurrentThreadId() != binding.thread_) {
+        return;
+    }
+    const auto rva = snapshot && snapshot->rip >= binding.image_ ? snapshot->rip - binding.image_ : 0;
+    if (rva == selected_player_guard_call) {
+        // The gateway supplies the original RSP. Its GPR order starts with RAX, RBX, RCX and RDX.
+        binding.trace_.begin({selected_player_guard_call, snapshot->rsp,
+                              snapshot->gpr[2], snapshot->gpr[0], snapshot->gpr[3]});
+    } else if (rva == selected_player_guard_return) {
+        const auto actor = binding.trace_.finish(binding.image_,
+            {selected_player_guard_return, snapshot->rsp, snapshot->gpr[0]}, binding.read_, binding.context_);
+        if (actor) {
+            binding.deliver_(binding.context_, *actor);
+        }
+    } else {
+        binding.trace_.report_loss();
+    }
+}
+
+std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_windows_selected_actor_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsSelectedActorGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_selected_actor_relays, binding.image(), placements, binding.target(), read, context);
 }
 
 bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept

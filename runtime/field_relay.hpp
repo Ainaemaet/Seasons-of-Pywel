@@ -10,6 +10,7 @@
 namespace pywel {
 
 inline constexpr std::size_t field_relay_count = 12;
+inline constexpr std::size_t selected_actor_relay_count = 2;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
@@ -33,6 +34,11 @@ struct FieldRelayCode {
 // Plans bytes only. Placements use the audited site order. No image or
 // executable memory is changed, and the caller supplies the gateway body.
 std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+// Plans the selected-actor guard call and its adjacent return as one pair.
+std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selected_actor_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

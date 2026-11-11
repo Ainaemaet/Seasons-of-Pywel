@@ -367,6 +367,113 @@ bool standalone_avx_enabled() noexcept
     return avx && dynamic_known && !dynamic.ProhibitDynamicCode;
 }
 
+void verify_selected_actor_gateway()
+{
+    constexpr std::uint64_t base = 0x140000000, stack = 0xa83000, actor = 0x420000, user = 0x430000;
+    constexpr auto guard = stack + 0xf8;
+    static constexpr std::array<std::uint8_t, 5> call_bytes{0xe8, 0x75, 0xb6, 0x34, 0x01};
+    static constexpr std::array<std::uint8_t, 5> return_bytes{0x90, 0x80, 0x7d, 0x08, 0x00};
+    constexpr std::array<pywel::WindowsFieldRelayPlacement, 2> placements{{
+        {pywel::selected_player_guard_call, base - 0x2000, 1024},
+        {pywel::selected_player_guard_return, base - 0x1000, 1024},
+    }};
+    struct Capture {
+        std::array<std::uint8_t, 0x31> guards{};
+        std::array<std::uint8_t, 0xa8> actor_bytes{};
+        pywel::ObservedNativeSelectedActor selected{};
+        unsigned reads = 0;
+        unsigned deliveries = 0;
+        bool changed_return_site = false;
+    } capture;
+    const auto put = [](auto& bytes, std::size_t at, std::uint64_t value) {
+        std::memcpy(bytes.data() + at, &value, sizeof(value));
+    };
+    put(capture.guards, 0, base + 0x5900468);
+    put(capture.guards, 8, actor);
+    capture.guards[0x10] = 1;
+    put(capture.guards, 0x20, base + 0x5900448);
+    put(capture.guards, 0x28, actor);
+    capture.guards[0x30] = 1;
+    put(capture.actor_bytes, 0, base + 0x5914848);
+    capture.actor_bytes[0x94] = 1;
+    put(capture.actor_bytes, 0xa0, user);
+
+    const auto read_code = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        if (out.size() != call_bytes.size()) {
+            return 0;
+        }
+        if (at == base + pywel::selected_player_guard_call) {
+            std::ranges::copy(call_bytes, out.begin());
+        } else if (at == base + pywel::selected_player_guard_return) {
+            std::ranges::copy(return_bytes, out.begin());
+            if (static_cast<Capture*>(context)->changed_return_site) {
+                out[0] = 0xcc;
+            }
+        } else {
+            return 0;
+        }
+        return out.size();
+    };
+    const auto read_guard = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& state = *static_cast<Capture*>(context);
+        ++state.reads;
+        if (at == guard && out.size() == state.guards.size()) {
+            std::ranges::copy(state.guards, out.begin());
+        } else if (at == actor && out.size() == state.actor_bytes.size()) {
+            std::ranges::copy(state.actor_bytes, out.begin());
+        } else {
+            return 0;
+        }
+        return out.size();
+    };
+    const auto deliver = [](void* context, pywel::ObservedNativeSelectedActor selected) noexcept {
+        auto& state = *static_cast<Capture*>(context);
+        state.selected = selected;
+        ++state.deliveries;
+    };
+    pywel::WindowsSelectedActorGatewayBinding binding(base, GetCurrentThreadId(), read_guard, deliver, &capture);
+    const auto plan = pywel::plan_windows_selected_actor_relays(placements, binding, read_code, &capture);
+    require(plan && capture.reads == 0, "selected actor gateway could not plan the original site pair");
+    const auto& [before, after] = *plan;
+    std::int32_t displacement = 0;
+    std::memcpy(&displacement, before.code.resume.data() + 1, sizeof(displacement));
+    require(before.code.site_size == 5 && before.code.resume[0] == 0xe9
+                && static_cast<std::int64_t>(before.code.replay + 5) + displacement == 0x14192d830
+                && after.code.site == before.code.site + 5 && after.code.site_size == 5
+                && after.code.replay_size == 6 && after.code.resume[5] == 0xc3
+                && std::ranges::equal(return_bytes, std::span(after.code.resume).first(5)),
+            "selected actor gateway changed the native callee, return address or inline replay");
+    capture.changed_return_site = true;
+    require(!pywel::plan_windows_selected_actor_relays(placements, binding, read_code, &capture),
+            "selected actor gateway planned a partial pair after the return instruction changed");
+
+    const auto target = binding.target();
+    GatewaySnapshot call{}, result{};
+    call.rip = before.code.site;
+    call.rsp = stack;
+    call.gpr[0] = user;
+    call.gpr[2] = actor;
+    call.gpr[3] = guard;
+    result.rip = after.code.site;
+    result.rsp = stack;
+    result.gpr[0] = guard;
+    const auto observe = [&](const GatewaySnapshot* snapshot) { target.observe(snapshot, target.context); };
+    observe(&result);
+    observe(&call);
+    std::jthread foreign([&] { observe(&result); });
+    foreign.join();
+    require(capture.reads == 0, "an unpaired or foreign return read the actor");
+    observe(&result);
+    observe(&result);
+    require(capture.reads == 2 && capture.deliveries == 1
+                && capture.selected.actor == actor && capture.selected.selected_user == user,
+            "selected actor callback did not use the captured registers and guarded stack");
+    observe(&call);
+    observe(nullptr);
+    observe(&result);
+    require(capture.reads == 2 && capture.deliveries == 1, "selected actor callback reused a lost call");
+}
+
 void verify_bound_gateway()
 {
     constexpr std::uint64_t base = 0x140000000;
@@ -436,6 +543,7 @@ try {
     verify_generated_gateway(true);
     verify_generated_gateway(false);
     verify_bound_gateway();
+    verify_selected_actor_gateway();
     verify_exception_delivery();
     verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';

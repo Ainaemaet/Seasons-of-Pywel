@@ -2,6 +2,7 @@
 
 #include "field_gateway_windows.hpp"
 #include "field_relay.hpp"
+#include "native_water_source.hpp"
 #include "season_world.hpp"
 
 namespace pywel {
@@ -69,6 +70,38 @@ private:
 std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
     WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept;
+
+using SelectedActorSink = void (*)(void*, ObservedNativeSelectedActor) noexcept;
+
+// One owner thread receives the selected actor synchronously while the native
+// guards are live. The sink must not use the actor pointer after delivery.
+// Keep the binding and its context alive until both relay paths are drained.
+class WindowsSelectedActorGatewayBinding {
+public:
+    WindowsSelectedActorGatewayBinding(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
+                                       SelectedActorSink deliver, void* context) noexcept
+        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context) {}
+    WindowsSelectedActorGatewayBinding(const WindowsSelectedActorGatewayBinding&) = delete;
+    WindowsSelectedActorGatewayBinding& operator=(const WindowsSelectedActorGatewayBinding&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+    std::uint64_t image() const noexcept { return image_; }
+
+private:
+    static void observe(const GatewaySnapshot* snapshot, void* context) noexcept;
+
+    const std::uint64_t image_;
+    const std::uint32_t thread_;
+    const NativeRangeReader read_;
+    const SelectedActorSink deliver_;
+    void* const context_;
+    NativeSelectedActorTrace trace_;
+};
+
+// Builds paired gateway images and unwind data. No registration or redirect is published.
+std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_windows_selected_actor_relays(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsSelectedActorGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept;
 
 struct FieldGatewayRegistry {
     void* context;

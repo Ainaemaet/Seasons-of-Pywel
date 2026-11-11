@@ -371,6 +371,9 @@ struct NativeSelectedPlayerCopy {
     CopiedNativeBytes selected_user;
 };
 
+inline constexpr std::uint32_t selected_player_guard_call = 0x5e21b6;
+inline constexpr std::uint32_t selected_player_guard_return = 0x5e21bb;
+
 struct NativeSelectedActorGuardCall {
     std::uint32_t rva;
     std::uint64_t stack;

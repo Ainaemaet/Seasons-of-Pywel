@@ -1,5 +1,6 @@
 #include "field_relay.hpp"
 #include "native_clock.hpp"
+#include "native_water_source.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -37,13 +38,21 @@ constexpr std::array<Site, field_relay_count> sites{{
     {native_field_clock_store, 7, {0xc5, 0xfc, 0x11, 0x07, 0x48, 0x8b, 0xc7}},
 }};
 
+constexpr std::array<Site, selected_actor_relay_count> selected_actor_sites{{
+    {selected_player_guard_call, 5, {0xe8, 0x75, 0xb6, 0x34, 0x01}, ReplayKind::call, 0x192d830},
+    {selected_player_guard_return, 5, {0x90, 0x80, 0x7d, 0x08, 0x00}},
+}};
+static_assert(selected_player_guard_call + branch_size == selected_player_guard_return);
+
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
                         std::uint64_t other_begin, std::uint64_t other_end) noexcept
 {
     return begin < other_end && other_begin < end;
 }
 
-static_assert([] {
+template<std::size_t Count>
+constexpr bool valid_sites(const std::array<Site, Count>& sites) noexcept
+{
     for (std::size_t i = 0; i < sites.size(); ++i) {
         const auto& site = sites[i];
         if (site.size < branch_size || site.size > site.bytes.size()
@@ -57,7 +66,9 @@ static_assert([] {
         }
     }
     return true;
-}());
+}
+static_assert(valid_sites(sites));
+static_assert(valid_sites(selected_actor_sites));
 
 bool put_relative(std::span<std::uint8_t, 4> bytes, std::uint64_t next, std::uint64_t target) noexcept
 {
@@ -118,17 +129,16 @@ bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldR
     return true;
 }
 
-}  // namespace
-
-std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
-    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
-    NativeRangeReader read, void* context) noexcept
+template<std::size_t Count>
+std::optional<std::array<FieldRelayCode, Count>> plan_relays(
+    const std::array<Site, Count>& sites, std::uint64_t image_base,
+    std::span<const FieldRelayPlacement> placements, NativeRangeReader read, void* context) noexcept
 {
     if (image_base != image_base_pinned || placements.size() != sites.size() || !read) {
         return std::nullopt;
     }
 
-    std::array<FieldRelayCode, field_relay_count> plan{};
+    std::array<FieldRelayCode, Count> plan{};
     for (std::size_t i = 0; i < sites.size(); ++i) {
         const auto& place = placements[i];
         if (place.gateway == 0 || place.gateway > std::numeric_limits<std::uint64_t>::max() - place.capacity) {
@@ -157,6 +167,22 @@ std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
         }
     }
     return plan;
+}
+
+}  // namespace
+
+std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    return plan_relays(sites, image_base, placements, read, context);
+}
+
+std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selected_actor_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    return plan_relays(selected_actor_sites, image_base, placements, read, context);
 }
 
 }  // namespace pywel
