@@ -594,6 +594,11 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         support_presence_entry, key_read.stack - 0x220, token.world + 0x20, key_read.key
     };
     NativeWaterSupportPresenceReturn presence_result{support_presence_return, key_read.stack - 0x1f0, 1};
+    const auto offset = std::uint64_t{(expected.handle & 0xffffff) % 42} * 0xc0;
+    const NativeWaterSupportPresenceRow presence_row{
+        support_presence_row, presence_entry.stack, presence_entry.receiver,
+        expected.body - offset, offset, expected.handle
+    };
     struct PresenceStack {
         std::array<std::uint64_t, 4> slots;
         std::array<std::uint64_t, 4> returns;
@@ -633,9 +638,26 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     other_presence.stack -= 8;
     require(!enter_presence(other_presence) && presence_stack.reads == 0 && enter_presence(presence_entry),
             "an unrelated predicate disturbed the pending lookup");
+    require(trace.capture_presence_row(presence_row), "the presence predicate did not confirm the support row");
     const auto present = finish_presence();
-    require(present && present->present && present->token == token && present->query_key == key_read.key
-                && presence_stack.reads == 5 && !finish_presence(), "positive presence was not tied to the lookup");
+    require(present && present->present && present->support.support.hit.token == token
+                && present->support.support.hit.body == expected.body && present->support.support.hit.handle == expected.handle
+                && present->support.actor == player.actor.address && present->support.support.key == key_read.key
+                && presence_stack.reads == 5 && !finish_presence(), "positive presence was not tied to the completed support");
+    start_presence();
+    require(enter_presence(presence_entry) && !finish_presence() && presence_stack.reads == 4,
+            "a positive result without the body row confirmed the support");
+    const auto reject_presence_row = [&](auto change) {
+        start_presence();
+        require(enter_presence(presence_entry), "the exact presence entry was refused");
+        auto wrong_row = presence_row;
+        change(wrong_row);
+        require(!trace.capture_presence_row(wrong_row) && !finish_presence() && presence_stack.reads == 4,
+                "another body's row confirmed the support");
+    };
+    reject_presence_row([](auto& row) { row.page += 0x1000; });
+    reject_presence_row([](auto& row) { row.handle ^= 0x01000000; });
+    reject_presence_row([](auto& row) { row.row_offset += 0xc0; });
     start_presence();
     presence_stack.returns[0] = token.token.attachment.image_base + 0x3509a55;
     presence_result.al = 0;
@@ -660,7 +682,8 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
             "the wrong consumer return reached the bound presence result");
     presence_stack.returns[3] = exact_consumer;
     start_presence();
-    require(enter_presence(presence_entry), "the original membership world was refused");
+    require(enter_presence(presence_entry) && trace.capture_presence_row(presence_row),
+            "the original membership world and row were refused");
     ++current->world_generation;
     require(!finish_presence() && presence_stack.reads == 4, "a recycled world inherited presence");
     current = token;

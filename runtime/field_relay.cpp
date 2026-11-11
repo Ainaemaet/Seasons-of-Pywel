@@ -58,6 +58,7 @@ constexpr std::array<Site, water_update_relay_count> water_update_sites{{
 
 constexpr std::array<Site, water_presence_relay_count> water_presence_sites{{
     {support_presence_entry, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
+    {support_presence_row, 5, {0x44, 0x39, 0x4c, 0x0a, 0x50}},
     {support_presence_return, 8, {0x49, 0x8b, 0x5b, 0x20, 0x49, 0x8b, 0x73, 0x28}},
 }};
 
@@ -276,7 +277,11 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
     constexpr std::array<std::uint8_t, 8> proxy_tail{0x4c, 0x8d, 0x9c, 0x24, 0x40, 0x01, 0, 0};
     constexpr std::array<std::uint8_t, 3> virtual_call{0xff, 0x50, 0x70};
     constexpr std::array<std::uint8_t, 5> wrapper_call{0xe8, 0x16, 0x9f, 0x74, 0x03};
+    constexpr std::array<std::uint8_t, 7> row_present_branch{0xf6, 0x44, 0x0a, 0x54, 0x03, 0x74, 0x0f};
+    constexpr std::array<std::uint8_t, 4> row_handle_branch{0x75, 0x08, 0xb0, 0x01};
     if (!relays || !match_original(0x3ccfef0, predicate_stack, read, context)
+        || !match_original(0x3ccff6b, row_present_branch, read, context)
+        || !match_original(0x3ccff77, row_handle_branch, read, context)
         || !match_original(0x3d0c940, proxy_caller_stack, read, context)
         || !match_original(0x5c29df, wrapper_stack, read, context)
         || !match_original(0x350979f, proxy_stack, read, context)

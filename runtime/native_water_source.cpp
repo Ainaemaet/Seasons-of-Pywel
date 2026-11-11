@@ -1436,7 +1436,7 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
         expected_key_read_ = PendingPrimaryKey{{
             support_primary_key_read, support_consumer_return, movement->stack - support_consumer_frame_bytes,
             movement->movement_owner, published.physics, published.record, published.key
-        }, published.hit.token};
+        }, *sample};
     }
     return sample;
 }
@@ -1472,7 +1472,7 @@ bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read
         return false;
     }
     if (dispatch && read.stack > presence_concrete_frame) {
-        pending_presence_ = PendingSupportPresence{pending->token, read.stack, read.key};
+        pending_presence_ = PendingSupportPresence{pending->support, read.stack};
     }
     return true;
 }
@@ -1484,10 +1484,11 @@ bool NativeWaterSupportTrace::capture_presence_entry(
         return false;
     }
     auto& pending = *pending_presence_;
-    const auto image = pending.token.token.attachment.image_base;
-    const auto world = pending.token.world;
-    if (pending.entered || entry.rva != support_presence_entry || world > max_address - 0x20
-        || entry.receiver != world + 0x20 || entry.key != pending.key
+    const auto& support = pending.support.support;
+    const auto& token = support.hit.token;
+    const auto image = token.token.attachment.image_base;
+    if (pending.entered || entry.rva != support_presence_entry || token.world > max_address - 0x20
+        || entry.receiver != token.world + 0x20 || entry.key != support.key
         || !matches_stack_return(image, entry.stack + 0x28, presence_default_return, presence_guarded_return, read, context)
         || !matches_stack_return(image, entry.stack + 0x188, presence_proxy_caller_return, 0, read, context)
         || !matches_stack_return(image, entry.stack + 0x1d8, presence_wrapper_caller_return, 0, read, context)
@@ -1499,6 +1500,26 @@ bool NativeWaterSupportTrace::capture_presence_entry(
     return true;
 }
 
+bool NativeWaterSupportTrace::capture_presence_row(NativeWaterSupportPresenceRow row) noexcept
+{
+    if (!pending_presence_ || !pending_presence_->entered
+        || row.stack != pending_presence_->consumer_stack - presence_concrete_frame) {
+        return false;
+    }
+    auto& pending = *pending_presence_;
+    const auto& hit = pending.support.support.hit;
+    const auto index = hit.handle & world_body_index_mask;
+    const auto offset = (index % world_bodies_per_page) * world_body_stride;
+    if (pending.matched_row || row.rva != support_presence_row || row.receiver != hit.token.world + 0x20
+        || row.handle != hit.handle || row.row_offset != offset
+        || row.page == 0 || row.page > max_address - offset || row.page + offset != hit.body) {
+        pending_presence_.reset();
+        return false;
+    }
+    pending.matched_row = true;
+    return true;
+}
+
 std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::capture_presence_return(
     NativeWaterSupportPresenceReturn result, const std::optional<BoundNativeWaterToken>& current,
     NativeRangeReader read, void* context) noexcept
@@ -1507,13 +1528,13 @@ std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::captu
         return std::nullopt;
     }
     const auto pending = *std::exchange(pending_presence_, std::nullopt);
-    if (!pending.entered || result.rva != support_presence_return || result.al > 1 || !current
-        || *current != pending.token
+    if (!pending.entered || result.rva != support_presence_return || result.al > 1
+        || (result.al == 1 && !pending.matched_row) || !current || *current != pending.support.support.hit.token
         || !matches_stack_return(current->token.attachment.image_base, result.stack + 0x158,
                                  presence_proxy_caller_return, 0, read, context)) {
         return std::nullopt;
     }
-    return ObservedNativeWaterSupportPresence{*current, pending.key, result.al == 1};
+    return ObservedNativeWaterSupportPresence{pending.support, result.al == 1};
 }
 
 void NativeWaterSupportTrace::report_loss() noexcept

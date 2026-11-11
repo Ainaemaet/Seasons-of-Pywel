@@ -692,6 +692,7 @@ struct NativeWaterPrimaryKeyRead {
 };
 
 inline constexpr std::uint32_t support_presence_entry = 0x3ccfef6;
+inline constexpr std::uint32_t support_presence_row = 0x3ccff72;
 inline constexpr std::uint32_t support_presence_return = 0x3509a9a;
 
 struct NativeWaterSupportPresenceEntry {
@@ -701,6 +702,15 @@ struct NativeWaterSupportPresenceEntry {
     std::uint64_t key;
 };
 
+struct NativeWaterSupportPresenceRow {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t page;
+    std::uint64_t row_offset;
+    std::uint32_t handle;
+};
+
 struct NativeWaterSupportPresenceReturn {
     std::uint32_t rva;
     std::uint64_t stack;
@@ -708,8 +718,7 @@ struct NativeWaterSupportPresenceReturn {
 };
 
 struct ObservedNativeWaterSupportPresence {
-    BoundNativeWaterToken token;
-    std::uint64_t query_key;
+    ObservedPlayerWaterSupport support;
     bool present;
 };
 
@@ -751,6 +760,7 @@ public:
     // This does not revalidate body membership or the selected player.
     bool confirm_primary_key(NativeWaterPrimaryKeyRead read) noexcept;
     bool capture_presence_entry(NativeWaterSupportPresenceEntry entry, NativeRangeReader read, void* context) noexcept;
+    bool capture_presence_row(NativeWaterSupportPresenceRow row) noexcept;
     // Presence is the game's result in the consumer call. Active membership
     // must be observed separately before treating the body as active.
     std::optional<ObservedNativeWaterSupportPresence> capture_presence_return(
@@ -763,14 +773,14 @@ private:
     std::optional<NativeWaterPhysicsBoundary> entry_;
     struct PendingPrimaryKey {
         NativeWaterPrimaryKeyRead expected;
-        BoundNativeWaterToken token;
+        ObservedPlayerWaterSupport support;
         bool loaded_primary = false;
     };
     struct PendingSupportPresence {
-        BoundNativeWaterToken token;
+        ObservedPlayerWaterSupport support;
         std::uint64_t consumer_stack;
-        std::uint64_t key;
         bool entered = false;
+        bool matched_row = false;
     };
     std::optional<PendingPrimaryKey> expected_key_read_;
     std::optional<PendingSupportPresence> pending_presence_;

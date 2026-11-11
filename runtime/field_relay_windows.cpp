@@ -192,6 +192,9 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
     }
     case support_presence_entry:
         return NativeWaterSupportPresenceEntry{support_presence_entry, snapshot.rsp, snapshot.gpr[2], snapshot.gpr[3]};
+    case support_presence_row:
+        return NativeWaterSupportPresenceRow{support_presence_row, snapshot.rsp, snapshot.gpr[1],
+            snapshot.gpr[2], snapshot.gpr[3], static_cast<std::uint32_t>(snapshot.gpr[8])};
     case support_presence_return:
         return NativeWaterSupportPresenceReturn{support_presence_return, snapshot.rsp,
                                                 static_cast<std::uint8_t>(snapshot.gpr[0])};

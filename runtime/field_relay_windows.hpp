@@ -110,7 +110,8 @@ using WaterUpdateEvent = std::variant<std::monostate, NativeWaterMovementCall,
                                      NativeWaterPhysicsBoundary, NativeWaterPublisherEntry,
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
-                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceReturn,
+                                     NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
+                                     NativeWaterSupportPresenceReturn,
                                      NativeWaterActivePredicateEntry, NativeWaterActivePredicateResult,
                                      NativeWaterActiveShapeReturn>;
 using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
