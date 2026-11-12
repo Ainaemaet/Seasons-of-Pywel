@@ -140,7 +140,7 @@ using namespace pywel;
 using Placements = std::array<WindowsFieldRelayPlacement, water_diagnostic_relay_count>;
 using Plan = std::array<WindowsFieldRelay, water_diagnostic_relay_count>;
 
-constexpr auto no_failure = water_diagnostic_relay_count;
+constexpr auto no_failure = water_transport_relay_count;
 constexpr std::uint64_t actor_slot = 0x430000;
 constexpr std::uint64_t actor = 0x420000;
 
@@ -180,9 +180,9 @@ struct Observations {
 
 class DetachedHost {
 public:
-    explicit DetachedHost(const Plan& plan) noexcept : plan_(plan)
+    explicit DetachedHost(std::span<const WindowsFieldRelay> plan) noexcept : plan_(plan)
     {
-        for (std::size_t i = 0; i < bytes.size(); ++i) {
+        for (std::size_t i = 0; i < plan_.size(); ++i) {
             bytes[i] = plan[i].code.original;
         }
     }
@@ -193,7 +193,7 @@ public:
 
     bool exact(bool redirected) const noexcept
     {
-        for (std::size_t i = 0; i < bytes.size(); ++i) {
+        for (std::size_t i = 0; i < plan_.size(); ++i) {
             const auto& code = plan_[i].code;
             if (bytes[i] != (redirected ? code.redirect : code.original)) {
                 return false;
@@ -202,7 +202,7 @@ public:
         return true;
     }
 
-    std::array<std::array<std::uint8_t, 9>, water_diagnostic_relay_count> bytes{};
+    std::array<std::array<std::uint8_t, 9>, water_transport_relay_count> bytes{};
     std::size_t registered = 0;
     std::size_t writes = 0;
     std::size_t drain_checks = 0;
@@ -319,7 +319,7 @@ private:
             });
     }
 
-    const Plan& plan_;
+    const std::span<const WindowsFieldRelay> plan_;
 };
 
 bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
@@ -1797,20 +1797,21 @@ bool verify_actor_retention_observation()
     return !observe(call);
 }
 
-bool registered_ranges_match(const Plan& plan, bool registered)
+bool registered_ranges_match(std::span<const WindowsFieldRelay> plan, bool registered)
 {
     for (const auto& relay : plan) {
-        for (const auto& expected : relay.image.ranges) {
+        const auto matches_range = [&](const GatewayUnwindRange& expected) {
             DWORD64 base = 0;
             const auto* entry = RtlLookupFunctionEntry(relay.gateway + expected.begin, &base, nullptr);
             if (registered) {
-                if (!entry || base != relay.gateway || entry->BeginAddress != expected.begin
-                    || entry->EndAddress != expected.end || entry->UnwindData != expected.unwind) {
-                    return false;
-                }
-            } else if (entry) {
-                return false;
+                return entry && base == relay.gateway && entry->BeginAddress == expected.begin
+                    && entry->EndAddress == expected.end && entry->UnwindData == expected.unwind;
             }
+            return !entry;
+        };
+        if (!std::ranges::all_of(relay.image.ranges, matches_range)
+            || (relay.image.prefix && !matches_range(*relay.image.prefix))) {
+            return false;
         }
         MEMORY_BASIC_INFORMATION page{};
         if (!VirtualQuery(reinterpret_cast<void*>(relay.gateway), &page, sizeof(page))
@@ -1955,6 +1956,123 @@ bool verify_failed_install(ImageFile& image, const Placements& placements, const
     return session.retire() && host.exact(false) && !host.registered && !host.published;
 }
 
+bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
+                              std::span<const std::uint32_t, water_diagnostic_relay_count> diagnostic_sites)
+{
+    constexpr std::array lifetime_sites{
+        water_world_init_capture, water_world_ready_capture, water_world_teardown_call,
+        water_world_context_delete_call, water_pami_construct_capture, water_pami_destroy_capture,
+        water_scene_owner_release, water_scene_owner_retained, water_scene_remove_capture,
+        water_scene_destroy_capture, water_mesh_init_selector_capture, water_mesh_update_selector_return,
+        water_mesh_release_primary, water_mesh_release_companion, water_mesh_destroy_capture,
+        water_cold_cleanup_capture, water_summer_cleanup_capture, water_cold_destroy_capture, water_summer_destroy_capture,
+        water_scene_attachment_registration,
+    };
+    constexpr std::array factory_sites{
+        water_cold_factory_call, water_cold_alternate_factory_call, water_summer_factory_call,
+        water_factory_proxy_capture, water_factory_world_capture, water_factory_world_return, water_factory_proxy_return,
+        water_cold_token_store, water_cold_alternate_token_store, water_summer_token_store,
+    };
+    static_assert(lifetime_sites.size() == water_lifetime_relay_count && factory_sites.size() == water_factory_relay_count);
+    constexpr auto factory_begin = water_diagnostic_relay_count + water_lifetime_relay_count;
+    std::array<std::uint32_t, water_transport_relay_count> sites{};
+    std::ranges::copy(diagnostic_sites, sites.begin());
+    std::ranges::copy(lifetime_sites, sites.begin() + water_diagnostic_relay_count);
+    std::ranges::copy(factory_sites, sites.begin() + factory_begin);
+
+    WindowsFieldGatewayPages pages;
+    if (pages.reserve(image_base, image.image_bytes(), sites.size() + 1)
+        || !pages.reserve(image_base, image.image_bytes(), sites.size())) {
+        return false;
+    }
+    std::array<WindowsFieldRelayPlacement, water_transport_relay_count> placements{};
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto placement = pages.placement(i, sites[i]);
+        if (!placement) {
+            return false;
+        }
+        placements[i] = *placement;
+    }
+
+    Observations observed;
+    std::array<PamiResourceLifetime, 1> pami{};
+    std::array<NativeWaterSceneLifetimeTrace::Slot, 1> scenes{};
+    std::array<std::optional<BoundNativeWaterToken>, 2> candidates{};
+    WindowsWaterLifetimeSource lifetime(image_base, {WaterArchiveRoot::base, "leveldata/hda/test.pami", {}},
+        pami, scenes, Observations::read, &observed, WindowsWaterLifetimeSource::WorldEntry::inline_relay, nullptr,
+        candidates);
+    WindowsWaterFactoryGatewayBinding factory(image_base, GetCurrentThreadId(), lifetime.factory_source());
+    WindowsWaterDiagnosticBindings binding(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+    const auto plan = binding.plan_transport(placements, factory, ImageFile::read_image, &image);
+    const auto mapped_plan = binding.plan_transport(placements, factory, NonExecutingImage::read_image, &mapped);
+    if (!plan || !mapped_plan || !std::ranges::equal(*plan, *mapped_plan, [](const auto& disk, const auto& memory) {
+            return disk.code.site == memory.code.site && disk.gateway == memory.gateway
+                && disk.code.original == memory.code.original && disk.code.redirect == memory.code.redirect
+                && disk.code.resume == memory.code.resume;
+        })) {
+        return false;
+    }
+
+    auto bad_placements = placements;
+    bad_placements[factory_begin].gateway = bad_placements[0].gateway;
+    WindowsWaterFactoryGatewayBinding wrong_source(image_base, GetCurrentThreadId(), {});
+    if (binding.plan_transport(bad_placements, factory, ImageFile::read_image, &image)
+        || binding.plan_transport(placements, wrong_source, ImageFile::read_image, &image)) {
+        return false;
+    }
+    bad_placements[factory_begin] = placements[factory_begin];
+    bad_placements[factory_begin].gateway = image_base + sites[0];
+    if (binding.plan_transport(bad_placements, factory, ImageFile::read_image, &image)) {
+        return false;
+    }
+    image.alter(water_scene_attachment_registration);
+    const auto altered_refused = !binding.plan_transport(placements, factory, ImageFile::read_image, &image);
+    image.alter(0);
+    if (!altered_refused) {
+        return false;
+    }
+
+    for (const auto failed_site : {std::size_t{0}, water_diagnostic_relay_count, factory_begin, sites.size() - 1}) {
+        WindowsWaterDiagnosticBindings failing(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(*plan);
+        host.fail_redirect = failed_site;
+        host.fail_restore = failed_site == sites.size() - 1;
+        WindowsWaterDiagnosticSession session(failing, placements, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory);
+        if (session.install()) {
+            return false;
+        }
+        if (host.fail_restore) {
+            if (!host.held || host.registered != sites.size() || session.retire() || host.drain_checks) {
+                return false;
+            }
+            host.fail_restore = false;
+        }
+        if (!session.retire() || !host.exact(false) || host.registered || host.published || host.mixed_release) {
+            return false;
+        }
+    }
+
+    DetachedHost host(*plan);
+    host.windows_registry = pages.registry();
+    host.staged_probe = binding.update_target();
+    WindowsWaterDiagnosticSession session(binding, placements, ImageFile::read_image, &image,
+        host.registry(), host.sites(), host.paths(), &factory);
+    if (!session.install() || !host.exact(true) || host.registered != sites.size() || observed.reads
+        || !registered_ranges_match(*plan, true) || session.retire() || !host.exact(false)
+        || host.registered != sites.size() || host.drain_checks != 1 || pages.release()) {
+        return false;
+    }
+    host.allow_drain = true;
+    host.fail_remove = factory_begin;
+    if (session.retire() || host.registered != factory_begin + 1 || host.drain_checks != 2) {
+        return false;
+    }
+    host.fail_remove = no_failure;
+    return session.retire() && host.exact(false) && !host.mixed_release && !host.registered
+        && registered_ranges_match(*plan, false) && pages.release();
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -2074,6 +2192,10 @@ int wmain(int argc, wchar_t** argv)
         std::puts("The non-executing mapped image did not match the disk relay plan.");
         return 10;
     }
+    if (!verify_transport_session(image, mapped, sites)) {
+        std::puts("Combined diagnostic, lifecycle and factory transaction failed.");
+        return 23;
+    }
     if (!verify_session(image, placements, *plan, pages)
         || !verify_failed_install(image, placements, *plan) || !pages.release() || pages.placement(0, sites[0])) {
         std::puts("Detached water session ownership or rollback failed.");
@@ -2083,6 +2205,7 @@ int wmain(int argc, wchar_t** argv)
     std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
     std::puts("Verified the native removal slot, opcode and scoped call chain against disk and mapped bytes.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
+    std::printf("Verified the %zu-relay transport transaction across all three site groups.\n", water_transport_relay_count);
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
     std::printf("Verified all %zu gateways against disk bytes and a non-executing Windows image mapping. Changed code refused the complete plan.\n", sites.size());

@@ -104,7 +104,7 @@ WindowsFieldGatewayPages::~WindowsFieldGatewayPages()
 bool WindowsFieldGatewayPages::reserve(std::uint64_t image, std::uint32_t image_bytes, std::size_t slots) noexcept
 {
     if (allocation_ || image_bytes == 0 || image_bytes > relative_limit || slots == 0
-        || slots > water_diagnostic_relay_count) {
+        || slots > water_transport_relay_count) {
         return false;
     }
     SYSTEM_INFO system{};

@@ -39,7 +39,7 @@ private:
     bool matches(const FieldRelayCode& relay, const std::array<std::uint8_t, 9>& bytes) const noexcept;
     bool restore_held() noexcept;
 
-    std::array<FieldRelayCode, water_diagnostic_relay_count> storage_{};
+    std::array<FieldRelayCode, water_transport_relay_count> storage_{};
     const std::span<const FieldRelayCode> plan_;
     const FieldRedirectBackend backend_;
     std::size_t pending_sites_ = 0;

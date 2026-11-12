@@ -46,8 +46,8 @@ private:
     const std::uint64_t image_;
     const std::uint32_t image_bytes_;
     const FieldSiteExclusion exclusion_;
-    std::array<FieldRelayCode, water_diagnostic_relay_count> sites_{};
-    std::array<Page, 2 * water_diagnostic_relay_count> pages_{};
+    std::array<FieldRelayCode, water_transport_relay_count> sites_{};
+    std::array<Page, 2 * water_transport_relay_count> pages_{};
     const std::size_t site_count_;
     std::size_t page_count_ = 0;
     std::uint32_t page_bytes_ = 0;

@@ -9,12 +9,33 @@
 #include <windows.h>
 
 namespace pywel {
+namespace {
+
+bool valid_gateway_placements(std::span<const WindowsFieldRelayPlacement> placements) noexcept
+{
+    constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
+    for (std::size_t i = 0; i < placements.size(); ++i) {
+        const auto& place = placements[i];
+        if (place.gateway > max_address - place.capacity) {
+            return false;
+        }
+        for (const auto& previous : placements.first(i)) {
+            if (place.gateway < previous.gateway + previous.capacity
+                && previous.gateway < place.gateway + place.capacity) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace
 
 WindowsWaterDiagnosticBindings::WindowsWaterDiagnosticBindings(
     std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
     WaterDiagnosticCopySource copies, void* context, WindowsWaterLifetimeSource* lifetime) noexcept
     : image_(image), thread_(thread), admission_(thread ? Admission::open : Admission::dormant),
-      read_(read), copies_(copies), context_(context),
+      read_(read), copies_(copies), context_(context), lifetime_(lifetime),
       diagnostic_(image, read, context, lifetime ? WaterDiagnosticBodySource{
           lifetime,
           [](void* source, std::uint64_t key) noexcept {
@@ -147,21 +168,8 @@ std::optional<WaterDiagnosticCounts> WindowsWaterDiagnosticBindings::counts() co
 std::optional<std::array<WindowsFieldRelay, water_diagnostic_relay_count>> WindowsWaterDiagnosticBindings::plan(
     std::span<const WindowsFieldRelayPlacement> placements, NativeRangeReader read_code, void* code_context) noexcept
 {
-    if (placements.size() != water_diagnostic_relay_count) {
+    if (placements.size() != water_diagnostic_relay_count || !valid_gateway_placements(placements)) {
         return std::nullopt;
-    }
-    constexpr auto max_address = std::numeric_limits<std::uint64_t>::max();
-    for (std::size_t i = 0; i < placements.size(); ++i) {
-        const auto& place = placements[i];
-        if (place.gateway > max_address - place.capacity) {
-            return std::nullopt;
-        }
-        for (const auto& previous : placements.first(i)) {
-            if (place.gateway < previous.gateway + previous.capacity
-                && previous.gateway < place.gateway + place.capacity) {
-                return std::nullopt;
-            }
-        }
     }
 
     constexpr auto update_begin = selected_actor_relay_count;
@@ -185,6 +193,47 @@ std::optional<std::array<WindowsFieldRelay, water_diagnostic_relay_count>> Windo
     std::ranges::copy(*presence, result.begin() + presence_begin);
     std::ranges::copy(*active, result.begin() + active_begin);
     result.back() = body->front();
+    return result;
+}
+
+std::optional<std::array<WindowsFieldRelay, water_transport_relay_count>> WindowsWaterDiagnosticBindings::plan_transport(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
+    NativeRangeReader read_code, void* code_context) noexcept
+{
+    if (placements.size() != water_transport_relay_count || !lifetime_
+        || factory.image_ != image_ || factory.source_ != lifetime_->factory_source() || !valid_gateway_placements(placements)) {
+        return std::nullopt;
+    }
+    constexpr auto factory_begin = water_diagnostic_relay_count + water_lifetime_relay_count;
+    const auto diagnostic = plan(placements.first<water_diagnostic_relay_count>(), read_code, code_context);
+    const auto lifetime = plan_windows_water_lifetime_relays(image_,
+        placements.subspan<water_diagnostic_relay_count, water_lifetime_relay_count>(), lifetime_->target(),
+        read_code, code_context);
+    const auto tokens = plan_windows_water_factory_relays(image_,
+        placements.subspan<factory_begin, water_factory_relay_count>(), factory.target(), read_code, code_context);
+    if (!diagnostic || !lifetime || !tokens) {
+        return std::nullopt;
+    }
+
+    std::array<WindowsFieldRelay, water_transport_relay_count> result{};
+    std::ranges::copy(*diagnostic, result.begin());
+    std::ranges::copy(*lifetime, result.begin() + water_diagnostic_relay_count);
+    std::ranges::copy(*tokens, result.begin() + factory_begin);
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto& site = result[i].code;
+        const auto end = site.site + site.site_size;
+        for (const auto& previous : std::span(result).first(i)) {
+            const auto& other = previous.code;
+            if (site.site < other.site + other.site_size && other.site < end) {
+                return std::nullopt;
+            }
+        }
+        for (const auto& place : placements) {
+            if (site.site < place.gateway + place.capacity && place.gateway < end) {
+                return std::nullopt;
+            }
+        }
+    }
     return result;
 }
 

@@ -36,6 +36,11 @@ public:
     std::optional<std::array<WindowsFieldRelay, water_diagnostic_relay_count>> plan(
         std::span<const WindowsFieldRelayPlacement> placements, NativeRangeReader read_code,
         void* code_context) noexcept;
+    // Diagnostic sites, lifecycle sites, then factory sites. Both native
+    // sources must belong to this binding's lifetime provider.
+    std::optional<std::array<WindowsFieldRelay, water_transport_relay_count>> plan_transport(
+        std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
+        NativeRangeReader read_code, void* code_context) noexcept;
 
 private:
     friend class WindowsWaterDiagnosticSession;
@@ -57,6 +62,7 @@ private:
     const NativeRangeReader read_;
     const WaterDiagnosticCopySource copies_;
     void* const context_;
+    WindowsWaterLifetimeSource* const lifetime_;
     WaterDiagnostic diagnostic_;
     WindowsWaterUpdateGatewayBinding update_;
     WindowsSelectedActorGatewayBinding selection_;

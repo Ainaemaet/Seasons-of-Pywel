@@ -163,6 +163,8 @@ struct WaterFactoryGatewaySource {
     std::optional<ObservedWaterAttachment> (*attachment)(void*, NativeWaterFactoryAttachmentScope) noexcept;
     std::optional<NativeWaterWorldIdentity> (*world)(void*, std::uint64_t) noexcept;
     WaterFactoryTokenSink deliver;
+
+    bool operator==(const WaterFactoryGatewaySource&) const = default;
 };
 
 class WindowsWaterFactoryGatewayBinding {
@@ -176,6 +178,7 @@ public:
     void report_loss() noexcept;
 
 private:
+    friend class WindowsWaterDiagnosticBindings;
     static void observe(const GatewaySnapshot*, void*) noexcept;
     bool dispatch(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
     bool receive(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;

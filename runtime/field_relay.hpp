@@ -32,6 +32,8 @@ inline constexpr std::uint32_t water_cold_destroy_capture = 0x1090878f;
 inline constexpr std::uint32_t water_summer_destroy_capture = 0x1098ef7a;
 inline constexpr auto water_diagnostic_relay_count =
     selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count + 1;
+inline constexpr auto water_transport_relay_count =
+    water_diagnostic_relay_count + water_lifetime_relay_count + water_factory_relay_count;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
