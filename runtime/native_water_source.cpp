@@ -628,6 +628,29 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
     constexpr std::uint8_t presence_dispatch[]{
         0x48, 0x83, 0xc1, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd3, 0xff, 0x50, 0x70
     };
+    constexpr std::uint8_t guarded_frame[]{
+        0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0xc0, 0x48, 0x81, 0xec, 0x40, 0x01, 0, 0,
+        0x48, 0x8b, 0xda, 0x65, 0x48, 0x8b, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8b, 0x38
+    };
+    constexpr std::uint8_t guarded_request[]{
+        0xc6, 0x45, 0x70, 0x42, 0xc6, 0x45, 0x70, 0x42, 0xc6, 0x45, 0x70, 0x42
+    };
+    constexpr std::uint8_t guarded_scope[]{
+        0x48, 0x8d, 0x55, 0x70, 0x49, 0x8b, 0xce, 0xe8, 0x73, 0x10, 0xfe, 0xff,
+        0x0f, 0xb6, 0x4d, 0x70, 0x80, 0xe1, 0xfe, 0x0a, 0xc8, 0x88, 0x4d, 0x70
+    };
+    constexpr std::uint8_t guarded_world[]{
+        0x48, 0x8b, 0x05, 0xbc, 0x28, 0xbd, 0x03, 0x41, 0x83, 0xbe, 0xd0, 0, 0, 0, 0, 0x75, 0x06,
+        0x48, 0x8b, 0x48, 0x60, 0xeb, 0x04, 0x48, 0x8b, 0x48, 0x78, 0x48, 0x83, 0xc1, 0x20
+    };
+    constexpr std::uint8_t guarded_release[]{0x48, 0x8d, 0x55, 0x70, 0x48, 0x8b, 0xce, 0xe8, 0x91, 0x13, 0xfe, 0xff};
+    constexpr std::uint8_t guarded_primary[]{
+        0x0f, 0xb6, 0x07, 0xa8, 0x04, 0x74, 0x4b, 0x0f, 0xb6, 0xd0, 0xd0, 0xea, 0x80, 0xe2, 0x01,
+        0x45, 0x0f, 0xb6, 0xc6, 0x48, 0x8d, 0x0d, 0x6e, 0xa5, 0xc8, 0x03, 0xa8, 0x10, 0x74, 0x0f,
+        0xe8, 0x3d, 0x9c, 0x06, 0xfe, 0x84, 0xc0, 0x0f, 0x84, 0x44, 0x01, 0, 0, 0xeb, 0x05,
+        0xe8, 0x5e, 0x9b, 0x06, 0xfe, 0x45, 0x84, 0xff, 0x74, 0x1b
+    };
+    constexpr std::uint8_t shared_lock_import[]{0x48, 0x8b, 0xcb, 0xff, 0x15, 0x11, 0x2a, 0x04, 0x04};
     constexpr std::uint8_t active_dispatch[]{
         0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48, 0x8b, 0xce,
         0xff, 0x50, 0x78, 0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0x00, 0x00
@@ -654,6 +677,10 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         return matches_native_window(image, rva, expected, read, context);
     };
     if (!matches(0x452fe1d, publish_alternate) || !matches(0x3cf0160, publish_default)
+        || !matches(0x350979f, guarded_frame) || !matches(0x35099ae, guarded_request)
+        || !matches(0x35099f1, guarded_scope)
+        || !matches(0x3509a2d, guarded_world) || !matches(0x3509a83, guarded_release)
+        || !matches(0x34eac40, guarded_primary) || !matches(0x155481e, shared_lock_import)
         || !matches(0x3cbcd60, active_dispatch) || !matches(active_shape_return_positive, body_dispatch)
         || !matches(world_presence_entry, predicate_entry) || !matches(world_active_entry, predicate_entry)
         || !matches(world_body_entry, predicate_entry) || !matches(0x3ccfec0, body_entry_tail)
@@ -685,6 +712,37 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         }
     }
     return route;
+}
+
+bool matches_native_water_guarded_presence(
+    std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint64_t descriptor_offset = 0x178;
+    constexpr std::uint64_t default_mode_offset = 0xfa3e0 + 0xd0;
+    constexpr std::uint8_t fresh_primary_shared = 0x47;
+    if (image != pinned_water_image || !read || !call.return_slot || !call.tls_vector || call.receiver <= 0x20) {
+        return false;
+    }
+
+    const auto copy = [&]<typename Value>(std::uint64_t base, std::uint64_t offset = 0) -> std::optional<Value> {
+        std::array<std::uint8_t, sizeof(Value)> bytes{};
+        if (!base || base > max_address - offset - (bytes.size() - 1)
+            || read(context, base + offset, bytes) != bytes.size()) {
+            return std::nullopt;
+        }
+        return value_at<Value>(bytes, 0);
+    };
+
+    if (copy.operator()<std::uint64_t>(call.return_slot) != image + presence_guarded_return
+        || copy.operator()<std::uint8_t>(call.return_slot, descriptor_offset) != fresh_primary_shared) {
+        return false;
+    }
+    const auto tls = copy.operator()<std::uint64_t>(call.tls_vector);
+    if (!tls || copy.operator()<std::uint32_t>(*tls, default_mode_offset) != 0u) {
+        return false;
+    }
+    const auto owner = copy.operator()<std::uint64_t>(image + physics_context_slot);
+    return owner && copy.operator()<std::uint64_t>(*owner, 0x60) == call.receiver - 0x20;
 }
 
 std::optional<NativeWaterMembership> match_native_water_membership(

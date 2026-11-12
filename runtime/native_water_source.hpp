@@ -177,6 +177,17 @@ struct NativeWaterMembershipRoute {
 std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
+struct NativeWaterGuardedPresenceCall {
+    std::uint64_t return_slot;
+    std::uint64_t tls_vector;
+    std::uint64_t receiver;
+};
+
+// Verify the default world's fresh shared gate at this specific native
+// presence call. This identifies the guard and receiver, not body lifetime.
+bool matches_native_water_guarded_presence(
+    std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept;
+
 // Decode the verified concrete predicates from a single owned observation.
 // An absent result describes membership at this observation.
 std::optional<NativeWaterMembership> match_native_water_membership(

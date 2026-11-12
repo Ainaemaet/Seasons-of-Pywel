@@ -2,6 +2,9 @@
 
 #include "image_dispatch_slots_windows.hpp"
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include <intrin.h>
 
 #include <algorithm>
@@ -116,12 +119,20 @@ struct Capture {
     std::array<InvocationCounts, 3> presence_counts;
     InvocationCounts active_counts;
     std::atomic<std::uint32_t> shape_body_pairs{};
+    std::atomic<std::uint32_t> guarded_default_shared{};
 };
 
 static_assert(std::is_trivially_destructible_v<Capture>);
 std::optional<Capture> capture;
 constinit std::atomic<Capture*> published = nullptr;
 std::mutex control;
+
+std::size_t copy_current_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
+{
+    SIZE_T copied = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), bytes.data(), bytes.size(),
+                             &copied) ? copied : 0;
+}
 
 template<bool active>
 std::uint8_t forward_membership(void* receiver, std::uint64_t token)
@@ -141,6 +152,15 @@ std::uint8_t forward_membership(void* receiver, std::uint64_t token)
             && state.shape_body_pairs.load(std::memory_order_relaxed) < water_membership_count_limit) {
             active_shape_call = ShapeCall{reinterpret_cast<std::uintptr_t>(receiver), token,
                                           reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress())};
+        }
+    } else if (sampling && answer == 1 && caller == state.image + state.route.presence_returns.back()
+               && state.guarded_default_shared.load(std::memory_order_relaxed) < water_membership_count_limit) {
+        const NativeWaterGuardedPresenceCall call{
+            reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress()), __readgsqword(0x58),
+            reinterpret_cast<std::uintptr_t>(receiver)
+        };
+        if (matches_native_water_guarded_presence(state.image, call, copy_current_process_bytes, nullptr)) {
+            record_count(state.guarded_default_shared);
         }
     }
     return answer;
@@ -193,6 +213,7 @@ bool stop_windows_water_membership_capture()
     }
     capture->active_counts.stop();
     capture->shape_body_pairs.fetch_or(sealed, std::memory_order_relaxed);
+    capture->guarded_default_shared.fetch_or(sealed, std::memory_order_relaxed);
     return capture->slots.restore();
 }
 
@@ -208,6 +229,7 @@ std::optional<WaterMembershipCaptureCounts> windows_water_membership_counts() no
     }
     counts.active = state->active_counts.copy();
     counts.shape_body_pairs = state->shape_body_pairs.load(std::memory_order_relaxed) & ~sealed;
+    counts.guarded_default_shared = state->guarded_default_shared.load(std::memory_order_relaxed) & ~sealed;
     return counts;
 }
 

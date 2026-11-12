@@ -15,6 +15,7 @@ struct WaterMembershipCaptureCounts {
     std::array<WaterMembershipInvocationCounts, 3> presence;
     WaterMembershipInvocationCounts active;
     std::uint32_t shape_body_pairs = 0;
+    std::uint32_t guarded_default_shared = 0;
 
     bool operator==(const WaterMembershipCaptureCounts&) const = default;
 };

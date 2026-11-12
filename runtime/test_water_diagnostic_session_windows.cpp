@@ -339,7 +339,8 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     }
     for (const auto rva : {0x60df000u, 0x60df008u, 0x56b9ce8u, 0x56b9cf0u, 0x452fe24u, 0x3cf0167u,
                            0x3509872u, 0x3509888u, 0x3509a52u, 0x3cbcd6eu, 0x3ccff6bu, 0x3cd0016u,
-                           0x60df010u, 0x56b9cf8u, 0x3cbcd87u, 0x3ccfe70u, 0x3ccfed2u}) {
+                           0x60df010u, 0x56b9cf8u, 0x3cbcd87u, 0x3ccfe70u, 0x3ccfed2u,
+                           0x35097a9u, 0x35099b1u, 0x35099f8u, 0x3509a34u, 0x3509a8au, 0x34eac53u, 0x1554821u}) {
         image.alter(rva);
         if (inspect_native_water_membership_route(image_base, ImageFile::read_image, &image)) {
             return false;
@@ -347,6 +348,74 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     }
     image.alter(0);
     return true;
+}
+
+bool verify_guarded_presence()
+{
+    constexpr std::uint64_t stack = 0xa20000, vector = 0xa40000, tls = 0xb20000;
+    constexpr std::uint64_t owner = 0x420000, world = 0x450000;
+    struct Fixture {
+        std::uint64_t caller = image_base + 0x3509a55;
+        std::uint8_t descriptor = 0x47;
+        std::uint32_t mode = 0;
+        std::uint64_t owner_value = owner;
+        unsigned world_reads = 0;
+    } fixture;
+    const auto read = [](void* context, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        auto& f = *static_cast<Fixture*>(context);
+        const auto copy = [&](auto value) -> std::size_t {
+            if (bytes.size() != sizeof(value)) {
+                return 0;
+            }
+            std::memcpy(bytes.data(), &value, sizeof(value));
+            return sizeof(value);
+        };
+        if (at == stack) {
+            return copy(f.caller);
+        }
+        if (at == stack + 0x178) {
+            return copy(f.descriptor);
+        }
+        if (at == vector) {
+            return copy(tls);
+        }
+        if (at == tls + 0xfa4b0) {
+            return copy(f.mode);
+        }
+        if (at == image_base + 0x70dc2f0) {
+            ++f.world_reads;
+            return copy(f.owner_value);
+        }
+        return at == owner + 0x60 ? copy(world) : 0;
+    };
+    constexpr NativeWaterGuardedPresenceCall call{stack, vector, world + 0x20};
+    if (!matches_native_water_guarded_presence(image_base, call, read, &fixture) || fixture.world_reads != 1) {
+        return false;
+    }
+    for (const auto flags : {0x42, 0x43, 0x46, 0x4f, 0xc7}) {
+        fixture.descriptor = static_cast<std::uint8_t>(flags);
+        if (matches_native_water_guarded_presence(image_base, call, read, &fixture)) {
+            return false;
+        }
+    }
+    fixture.descriptor = 0x47;
+    fixture.mode = 1;
+    if (matches_native_water_guarded_presence(image_base, call, read, &fixture) || fixture.world_reads != 1) {
+        return false;
+    }
+    fixture.mode = 0;
+    ++fixture.caller;
+    if (matches_native_water_guarded_presence(image_base, call, read, &fixture) || fixture.world_reads != 1) {
+        return false;
+    }
+    --fixture.caller;
+    if (matches_native_water_guarded_presence(image_base, {stack, vector + 8, world + 0x20}, read, &fixture)
+        || fixture.world_reads != 1
+        || matches_native_water_guarded_presence(image_base, {stack, vector, world + 0x28}, read, &fixture)) {
+        return false;
+    }
+    fixture.owner_value = 0;
+    return !matches_native_water_guarded_presence(image_base, call, read, &fixture);
 }
 
 bool verify_actor_retention_route(ImageFile& image, NonExecutingImage& mapped)
@@ -681,8 +750,8 @@ int wmain(int argc, wchar_t** argv)
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
     }
-    if (!verify_membership_route(image, mapped)) {
-        std::puts("The native membership callback table did not match the pinned image.");
+    if (!verify_membership_route(image, mapped) || !verify_guarded_presence()) {
+        std::puts("The native membership table or default-world shared guard did not match.");
         return 11;
     }
     if (!verify_actor_retention_route(image, mapped) || !verify_actor_retention_observation()) {
@@ -702,7 +771,8 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Detached water session ownership or rollback failed.");
         return 6;
     }
-    std::puts("Verified both native membership tables and four callers against disk and non-executing mapped bytes.");
+    std::puts("Verified both native membership tables, body getter and shared guard against disk and mapped bytes.");
+    std::puts("Verified fresh default-world guarded presence and refusal of failed, inherited and alternate guards.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
