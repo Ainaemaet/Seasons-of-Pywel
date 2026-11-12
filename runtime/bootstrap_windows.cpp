@@ -7,6 +7,10 @@
 #include "calendar_profile_windows.hpp"
 #include "water_profile_windows.hpp"
 
+#ifdef PYWEL_WATER_MEMBERSHIP_DIAGNOSTIC
+#include "water_membership_capture_windows.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -492,6 +496,17 @@ LoadedImageStatus inspect_current_field_image()
 {
     return inspect_current_image(field_capture_windows, field_capture_profile);
 }
+
+#ifdef PYWEL_WATER_MEMBERSHIP_DIAGNOSTIC
+std::optional<NativeWaterMembershipRoute> inspect_current_water_membership_route()
+{
+    if (inspect_current_field_image() != LoadedImageStatus::matching_profile) {
+        return std::nullopt;
+    }
+    const auto module = GetModuleHandleW(nullptr);
+    return inspect_native_water_membership_route(reinterpret_cast<std::uintptr_t>(module), read_current_image, module);
+}
+#endif
 
 LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context)
 {

@@ -20,6 +20,9 @@ struct WaterMembershipCaptureCounts {
 
 inline constexpr std::uint32_t water_membership_count_limit = 1024;
 
+// Available in the private probe build. Reads bounded ranges in the current main image.
+std::optional<NativeWaterMembershipRoute> inspect_current_water_membership_route();
+
 // The caller qualifies the mapped-image route first. One diagnostic can be
 // installed per process. Sampling retains no native receiver or token.
 bool install_windows_water_membership_capture(std::uint64_t image, const NativeWaterMembershipRoute& route);
