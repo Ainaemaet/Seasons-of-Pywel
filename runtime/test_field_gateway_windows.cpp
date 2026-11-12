@@ -40,6 +40,7 @@ void run_generated_inline();
 void run_generated_wide();
 std::uint64_t run_factory_store_fixture(std::uint64_t gateway, std::uint64_t attachment,
                                         std::uint64_t token, std::uint64_t index);
+std::uint64_t run_support_subkey_store_fixture(std::uint64_t gateway, std::uint64_t record, std::uint32_t value);
 void fixture_wide_observer(const GatewaySnapshot*, void*) noexcept;
 extern const std::uint8_t generated_call_site[];
 extern const std::uint8_t generated_inline_site[];
@@ -730,7 +731,7 @@ void verify_water_update_gateway()
         {support_physics_return_capture, base - 0x7000, 1024},
         {support_publisher_capture, base - 0x6000, 1024},
         {support_after_key_store, base - 0x5000, 1024},
-        {support_subkey_tail_capture, base - 0x4000, 1024},
+        {support_subkey_store, base - 0x4000, 1024},
         {support_primary_key_load, base - 0x3000, 1024},
         {support_primary_key_fallback, base - 0x2000, 1024},
         {support_primary_key_dispatch, base - 0x1000, 1024},
@@ -751,8 +752,7 @@ void verify_water_update_gateway()
         Code{0x397f9c1, 3, {0x48, 0x89, 0x01}},
         Code{0x397f9c4, 7, {0x48, 0x8b, 0x8b, 0xc0, 0x02, 0, 0}},
         Code{0x397f9cb, 17, {0x8b, 0x87, 0x80, 0, 0, 0, 0x89, 0x81, 0xd0, 1, 0, 0, 0xe9, 0x86, 0, 0, 0}},
-        Code{0x397fa62, 8, {0x8b, 0x47, 0x54, 0x48, 0x8b, 0x74, 0x24, 0x60}},
-        Code{0x397fa6a, 6, {0x89, 0x83, 0x24, 0x05, 0, 0}},
+        Code{support_subkey_store, 6, {0x89, 0x81, 0xd0, 1, 0, 0}},
         Code{0xb0267f, 9, {0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x60}},
         Code{0xb02754, 7, {0x49, 0x8b, 0x80, 0xc0, 0x02, 0, 0}},
         Code{0xb0275b, 7, {0x4c, 0x8b, 0xb0, 0xc0, 0x01, 0, 0}},
@@ -848,11 +848,12 @@ void verify_water_update_gateway()
     const auto plan = plan_windows_water_update_relays(placements, binding, read, &capture);
     require(plan && capture.stack_reads == 0 && (*plan)[2].code.resume[8] == 0xc3
                 && (*plan)[3].code.resume[7] == 0xc3 && (*plan)[4].code.resume[7] == 0xc3
-                && (*plan)[5].code.resume[6] == 0xc3 && (*plan)[8].code.resume[0] == 0xe9
+                && (*plan)[5].code.prefix_size == 6 && (*plan)[5].code.resume[0] == 0xc3
+                && (*plan)[8].code.resume[0] == 0xe9
                 && (*plan)[12].code.resume[0] == 0xe9 && (*plan)[13].code.resume[8] == 0xc3,
             "could not plan the support and consumer capture sites");
     for (const auto rva : {support_physics_update_return, support_publisher_entry,
-                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u, 0xb0878du, 0x9664c1u,
+                           0x397f9c1u, 0x397f9cbu, support_subkey_store, 0xb02762u, 0xb0878du, 0x9664c1u,
                            0x1311854u, 0x1311bc9u, 0x9993eau, 0x9a0703u, 0x9a0738u, 0x9a0833u}) {
         capture.altered_rva = rva;
         require(!plan_windows_water_update_relays(placements, binding, read, &capture),
@@ -932,13 +933,42 @@ void verify_water_update_gateway()
                 && key->boundary.physics == physics && key->packet == packet
                 && key->record_register == record + 0x1c0 && key->value == key_value,
             "positive key capture did not preserve RBX, RDI, RCX and RAX");
-    snapshot.gpr[0] = 0;
+    constexpr std::uint32_t subkey_value = 0xd2c3b4a5;
+    snapshot.gpr[0] = subkey_value;
     snapshot.gpr[2] = record;
-    observe(support_subkey_tail_capture, publisher_stack);
-    const auto* tail = std::get_if<NativeWaterSupportStoreTail>(&capture.last);
-    require(tail && tail->boundary.rva == support_subkey_tail_capture && tail->boundary.stack == publisher_stack
-                && tail->boundary.physics == physics && tail->packet == packet && tail->record == record,
-            "shared-tail capture lost the record or incorrectly treated EAX as the stored subkey");
+    observe(support_subkey_store, publisher_stack);
+    const auto* subkey = std::get_if<NativeWaterSupportStoreResult>(&capture.last);
+    require(subkey && subkey->boundary.rva == support_after_subkey_store && subkey->boundary.stack == publisher_stack
+                && subkey->boundary.physics == physics && subkey->packet == packet
+                && subkey->record_register == record && subkey->value == subkey_value,
+            "post-store capture lost the actual record or subkey");
+
+    struct ReplayedStore {
+        std::array<std::uint8_t, 0x1d4> record{};
+        std::uint32_t stored = 0;
+        std::uint64_t rax = 0;
+        std::uint64_t flags = 0;
+        unsigned callbacks = 0;
+    } replayed;
+    const auto observe_store = [](const GatewaySnapshot* saved, void* context) noexcept {
+        auto& observed_store = *static_cast<ReplayedStore*>(context);
+        std::memcpy(&observed_store.stored, observed_store.record.data() + 0x1d0, sizeof(observed_store.stored));
+        observed_store.rax = saved->gpr[0];
+        observed_store.flags = saved->flags;
+        ++observed_store.callbacks;
+    };
+    const auto& subkey_relay = (*plan)[5].code;
+    const auto replay_image = generate_windows_field_gateway(subkey_relay.site, {observe_store, &replayed},
+        std::span(subkey_relay.resume).first(subkey_relay.replay_size),
+        std::span(subkey_relay.original).first(subkey_relay.prefix_size));
+    require(replay_image.has_value(), "could not materialize the executable subkey relay");
+    SyntheticGateway store_memory;
+    const auto entry = store_memory.install(*replay_image);
+    const auto flags = run_support_subkey_store_fixture(
+        entry, reinterpret_cast<std::uintptr_t>(replayed.record.data()), subkey_value);
+    require(replayed.callbacks == 1 && replayed.stored == subkey_value && replayed.rax == subkey_value
+                && (replayed.flags & 1) && (flags & 1) && store_memory.unregister(),
+            "subkey store did not execute before its callback or changed native flags");
 
     snapshot.gpr[2] = 0;
     snapshot.gpr[5] = physics;

@@ -2578,7 +2578,7 @@ int wmain(int argc, wchar_t** argv)
     constexpr std::array sites{
         selected_player_guard_call, selected_player_guard_return,
         support_movement_call, support_physics_update_call, support_physics_return_capture,
-        support_publisher_capture, support_after_key_store, support_subkey_tail_capture,
+        support_publisher_capture, support_after_key_store, support_subkey_store,
         support_primary_key_load, support_primary_key_fallback, support_primary_key_dispatch,
         support_movement_guard_return, support_scheduled_call, support_scheduled_return,
         support_contact_call, support_selected_hit,

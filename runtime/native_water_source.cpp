@@ -94,8 +94,6 @@ constexpr std::uint32_t support_converter_return = 0x3cfca3b;
 constexpr std::uint32_t support_classification_return = 0x1311bf8;
 constexpr std::uint32_t support_publication_return = 0x397f112;
 constexpr std::uint32_t support_key_store = 0x397f9c1;
-constexpr std::uint32_t support_subkey_store = 0x397f9d1;
-constexpr std::uint32_t support_after_subkey_store = 0x397f9d7;
 constexpr std::uint32_t support_consumer_return = 0xb08795;
 constexpr std::uint32_t support_primary_key_read = 0xb02762;
 constexpr std::uint64_t support_consumer_frame_bytes = support_consumer_local_bytes + sizeof(std::uint64_t);
@@ -3685,7 +3683,7 @@ bool NativeWaterSupportTrace::capture_key(NativeWaterSupportStoreResult key) noe
 }
 
 std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
-    NativeWaterSupportStoreTail tail, NativeRangeReader read, void* context) noexcept
+    NativeWaterSupportStoreResult subkey) noexcept
 {
     const auto key = std::exchange(pending_key_, std::nullopt);
     const auto hit = std::exchange(published_contact_, std::nullopt);
@@ -3696,26 +3694,20 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
         support_publisher_.reset();
         return std::nullopt;
     }
-    if (tail.boundary.rva != support_subkey_tail_capture
-        || !matches_support_publisher_frame(*support_publisher_, tail.boundary, tail.packet)
-        || tail.record != key->record_register - 0x1c0 || !read) {
+    if (subkey.boundary.rva != support_after_subkey_store
+        || !matches_support_publisher_frame(*support_publisher_, subkey.boundary, subkey.packet)
+        || subkey.record_register != key->record_register - 0x1c0
+        || subkey.value > std::numeric_limits<std::uint32_t>::max()) {
         report_loss();
         return std::nullopt;
     }
 
-    std::array<std::uint8_t, sizeof(std::uint32_t)> subkey{};
-    if (read(context, tail.record + 0x1d0, subkey) != subkey.size()) {
-        report_loss();
-        return std::nullopt;
-    }
-    const auto value = value_at<std::uint32_t>(subkey, 0);
+    const auto value = static_cast<std::uint32_t>(subkey.value);
     const bool selected_hit_matched = hit && hit->key == key->value && hit->subkey == value;
     if (selected_hit_matched) {
-        stored_contact_ = StoredContact{tail.record, key->value, value};
+        stored_contact_ = StoredContact{subkey.record_register, key->value, value};
     }
-    return NativeWaterSupportStores{
-        *key, {tail.boundary, tail.packet, tail.record, value}, selected_hit_matched
-    };
+    return NativeWaterSupportStores{*key, subkey, selected_hit_matched};
 }
 
 bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
@@ -3731,8 +3723,7 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
     if (copy.support.publication_packet != publisher.packet || copy.physics_receiver != entry_->physics
         || stores.key.boundary.rva != support_after_key_store
         || !matches_support_publisher_frame(publisher, stores.key.boundary, stores.key.packet)
-        || (stores.subkey.boundary.rva != support_after_subkey_store
-            && stores.subkey.boundary.rva != support_subkey_tail_capture)
+        || stores.subkey.boundary.rva != support_after_subkey_store
         || !matches_support_publisher_frame(publisher, stores.subkey.boundary, stores.subkey.packet)) {
         return false;
     }

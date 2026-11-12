@@ -196,20 +196,17 @@ void WaterDiagnostic::on(NativeWaterPublisherEntry event, const WaterDiagnosticC
     }
 }
 
-void WaterDiagnostic::on(NativeWaterSupportStoreResult event, const WaterDiagnosticCopies&) noexcept
-{
-    if (call_ && publication_) {
-        support_.capture_key(event);
-    }
-}
-
-void WaterDiagnostic::on(NativeWaterSupportStoreTail event, const WaterDiagnosticCopies& copies) noexcept
+void WaterDiagnostic::on(NativeWaterSupportStoreResult event, const WaterDiagnosticCopies& copies) noexcept
 {
     if (!call_ || !publication_) {
         return;
     }
+    if (event.boundary.rva == support_after_key_store) {
+        support_.capture_key(event);
+        return;
+    }
     const auto stamp = *std::exchange(publication_, std::nullopt);
-    const auto pair = support_.capture_subkey(event, read_, context_);
+    const auto pair = support_.capture_subkey(event);
     if (!pair) {
         return;
     }

@@ -37,6 +37,7 @@ PUBLIC generated_inline_site
 PUBLIC generated_wide_site
 PUBLIC run_generated_wide
 PUBLIC run_factory_store_fixture
+PUBLIC run_support_subkey_store_fixture
 PUBLIC fixture_wide_observer
 
 .code
@@ -475,6 +476,21 @@ factory_store_fixture_call:
     pop rbx
     ret
 run_factory_store_fixture ENDP
+
+run_support_subkey_store_fixture PROC FRAME
+    sub rsp, 28h
+    .allocstack 28h
+    .endprolog
+    mov r10, rcx
+    mov rcx, rdx
+    mov eax, r8d
+    stc
+    call r10
+    pushfq
+    pop rax
+    add rsp, 28h
+    ret
+run_support_subkey_store_fixture ENDP
 
 generated_gateway_entry PROC
     jmp qword ptr [gateway_dynamic_entry]

@@ -11,7 +11,7 @@ using WaterUpdateEvent = std::variant<std::monostate, NativeWaterSchedulerBounda
                                      NativeWaterMovementCall, NativeWaterMovementGuardReturn,
                                      NativeWaterPhysicsBoundary, NativeWaterContactCall, NativeWaterSelectedHit,
                                      NativeWaterPublisherEntry,
-                                     NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
+                                     NativeWaterSupportStoreResult,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
                                      NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
                                      NativeWaterSupportPresenceReturn, NativeWaterGuardedBodyReturn,
@@ -128,7 +128,6 @@ private:
     void on(NativeWaterSelectedHit, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterPublisherEntry, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportStoreResult, const WaterDiagnosticCopies&) noexcept;
-    void on(NativeWaterSupportStoreTail, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterPrimaryKeyLoad, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterPrimaryKeyRead, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportPresenceEntry, const WaterDiagnosticCopies&) noexcept;

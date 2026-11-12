@@ -541,25 +541,6 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     reject_store([](auto& result) { ++result.key.value; }, "stored key disagreed with the selected hit");
     reject_store([](auto& result) { ++result.subkey.value; }, "stored subkey disagreed with the selected hit");
 
-    struct TailRead {
-        std::uint64_t at;
-        std::uint32_t value;
-        unsigned calls = 0;
-        bool short_read = false;
-    } read_subkey{support_address + 0x1d0, subkey};
-    const auto read_tail = [](void* context, std::uint64_t address,
-                              std::span<std::uint8_t> out) noexcept -> std::size_t {
-        auto& copy = *static_cast<TailRead*>(context);
-        ++copy.calls;
-        if (copy.short_read || address != copy.at || out.size() != sizeof(copy.value)) {
-            return 0;
-        }
-        std::memcpy(out.data(), &copy.value, out.size());
-        return out.size();
-    };
-    const NativeWaterSupportStoreTail tail{
-        {support_subkey_tail_capture, primary.entry.stack - 0x58, physics_address}, contact_address, support_address
-    };
     const auto start_publisher = [&] {
         require(trace.movement_call(movement_call) && trace.begin(call),
                 "trace could not start the native publisher capture");
@@ -568,32 +549,32 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         return *stamp;
     };
     start_publisher();
-    require(!trace.capture_subkey(tail, read_tail, &read_subkey) && read_subkey.calls == 0
-                && !trace.capture_key(stores.key) && !finish(after),
-            "the shared tail without a positive store kept its publisher active");
-    const auto tail_stamp = start_publisher();
+    require(!trace.capture_subkey(stores.subkey) && !trace.capture_key(stores.key) && !finish(after),
+            "a subkey observation without a positive key kept its publisher active");
+    const auto store_stamp = start_publisher();
     require(trace.capture_key(stores.key), "trace did not latch the actual primary store");
-    const auto paired = trace.capture_subkey(tail, read_tail, &read_subkey);
-    require(paired && paired->subkey.value == subkey && read_subkey.calls == 1
-                && trace.observe(tail_stamp, token, active, player_copy, *paired, world)
-                && !trace.capture_subkey(tail, read_tail, &read_subkey) && finish(after),
-            "the paired store capture did not yield the completed support");
+    const auto paired = trace.capture_subkey(stores.subkey);
+    require(paired && paired->subkey.value == subkey
+                && trace.observe(store_stamp, token, active, player_copy, *paired, world)
+                && !trace.capture_subkey(stores.subkey) && finish(after),
+            "the paired native stores did not yield completed support");
 
     start_publisher();
-    auto crossed_tail = tail;
-    ++crossed_tail.record;
-    require(trace.capture_key(stores.key) && !trace.capture_subkey(crossed_tail, read_tail, &read_subkey)
-                && read_subkey.calls == 1 && !finish(after), "a crossed record was read or completed");
+    auto crossed_subkey = stores.subkey;
+    ++crossed_subkey.record_register;
+    require(trace.capture_key(stores.key) && !trace.capture_subkey(crossed_subkey) && !finish(after),
+            "a different record supplied the observed subkey");
     start_publisher();
     auto reset_publication = primary;
     reset_publication.caller_return_rva = 0x3977d55;
     require(trace.capture_key(stores.key) && !trace.publisher(reset_publication)
-                && !trace.capture_subkey(tail, read_tail, &read_subkey)
-                && read_subkey.calls == 1 && !finish(after), "a reset publisher reused an older key");
+                && !trace.capture_subkey(stores.subkey) && !finish(after),
+            "a reset publisher reused an older key");
     start_publisher();
-    read_subkey.short_read = true;
-    require(trace.capture_key(stores.key) && !trace.capture_subkey(tail, read_tail, &read_subkey)
-                && read_subkey.calls == 2 && !finish(after), "a short subkey read completed support");
+    auto invalid_subkey = stores.subkey;
+    invalid_subkey.value = std::uint64_t{UINT32_MAX} + 1;
+    require(trace.capture_key(stores.key) && !trace.capture_subkey(invalid_subkey) && !finish(after),
+            "an invalid EAX value completed support");
 
     constexpr std::uint64_t lock = 0xab5000;
     auto guarded_actor = actor;
@@ -804,27 +785,27 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     auto diagnostic_key = stores.key;
     diagnostic_key.boundary.stack = diagnostic_publisher.entry.stack - support_publisher_frame_bytes;
     diagnostic_key.packet = diagnostic_packet;
-    auto diagnostic_tail = tail;
-    diagnostic_tail.boundary.stack = diagnostic_key.boundary.stack;
-    diagnostic_tail.packet = diagnostic_packet;
+    auto diagnostic_subkey = stores.subkey;
+    diagnostic_subkey.boundary.stack = diagnostic_key.boundary.stack;
+    diagnostic_subkey.packet = diagnostic_packet;
 
     struct DiagnosticMemory {
-        std::array<CopiedNativeBytes, 29> ranges;
+        std::array<CopiedNativeBytes, 28> ranges;
         unsigned hit_reads = 0;
         unsigned record_reads = 0;
         bool release_hit = false;
     };
-    std::array<std::array<std::uint8_t, 8>, 17> diagnostic_words{};
+    std::array<std::array<std::uint8_t, 8>, 16> diagnostic_words{};
     const auto active_stack = call.stack - 0x480;
-    const std::array<std::uint64_t, 17> diagnostic_addresses{
+    const std::array<std::uint64_t, 16> diagnostic_addresses{
         actor_slot, guarded.slots[0], guarded.slots[1], guarded.slots[2], guarded.slots[3],
-        read_subkey.at, presence_stack.slots[0], presence_stack.slots[1], presence_stack.slots[2],
+        presence_stack.slots[0], presence_stack.slots[1], presence_stack.slots[2],
         presence_stack.slots[3], active_stack + 0x28, contact_stack + 0x338,
         call.stack - 0x808, call.stack - 8, hit_stack + 0xd68, hit_stack + 0xda8, contact_stack - 8
     };
-    const std::array<std::uint64_t, 17> diagnostic_values{
+    const std::array<std::uint64_t, 16> diagnostic_values{
         player.actor.address, guarded.values[0], guarded.values[1], guarded.values[2], guarded.values[3],
-        subkey, presence_stack.returns[0], presence_stack.returns[1], presence_stack.returns[2],
+        presence_stack.returns[0], presence_stack.returns[1], presence_stack.returns[2],
         presence_stack.returns[3], image + 0x3cbcd71, image + 0x397b01c, image + 0x3983475,
         image + support_physics_update_return, image + 0x1311831, image + 0x398809d, image + 0x397f0e0
     };
@@ -838,12 +819,12 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(diagnostic_descriptor, 8, std::uint32_t{2});
     put(diagnostic_hit_keys, 0, surface.body_key);
     put(diagnostic_hit_keys, 8, subkey);
-    diagnostic_memory.ranges[17] = {hit_stack + 0x170, diagnostic_descriptor};
-    diagnostic_memory.ranges[18] = {result_entries + selected_offset + 0x40, diagnostic_hit_keys};
-    diagnostic_memory.ranges[19] = guarded.actor;
-    diagnostic_memory.ranges[20] = {physics_address, completed_physics};
-    diagnostic_memory.ranges[21] = {support_address + 0x1c0, std::span(completed_support).subspan(0x1c0, 0x14)};
-    diagnostic_memory.ranges[22] = {support_address, std::span(completed_support).first(0x18)};
+    diagnostic_memory.ranges[16] = {hit_stack + 0x170, diagnostic_descriptor};
+    diagnostic_memory.ranges[17] = {result_entries + selected_offset + 0x40, diagnostic_hit_keys};
+    diagnostic_memory.ranges[18] = guarded.actor;
+    diagnostic_memory.ranges[19] = {physics_address, completed_physics};
+    diagnostic_memory.ranges[20] = {support_address + 0x1c0, std::span(completed_support).subspan(0x1c0, 0x14)};
+    diagnostic_memory.ranges[21] = {support_address, std::span(completed_support).first(0x18)};
     const auto diagnostic_read = [](void* context, std::uint64_t at,
                                     std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& memory = *static_cast<DiagnosticMemory*>(context);
@@ -912,7 +893,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         // The same stack slot now holds the native publisher return.
         emit(diagnostic_publisher);
         emit(diagnostic_key);
-        emit(diagnostic_tail);
+        emit(diagnostic_subkey);
     };
     const auto emit_support = [&] {
         emit_worker();
@@ -957,7 +938,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit(call);
     emit(primary);
     emit(stores.key);
-    diagnostic.observe(tail, {});
+    diagnostic.observe(stores.subkey, {});
     diagnostic.observe(after, {});
     emit(scheduled_return);
     require(diagnostic.counts().missing_publication == 1 && diagnostic.counts().missing_completion == 1
@@ -997,7 +978,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
             "a result that disagreed with the stored key confirmed the publication");
 
     put(diagnostic_hit_keys, 0, surface.body_key);
-    put(diagnostic_words[6], 0, image + 0x350988b);
+    put(diagnostic_words[5], 0, image + 0x350988b);
     const auto before_raw = diagnostic.counts();
     const auto emit_raw = [&](const WaterUpdateEvent& event) { observer->observe(event, {}); };
     const auto raw_update = [&] {
@@ -1006,7 +987,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         diagnostic_memory.release_hit = true;
         emit_raw(diagnostic_publisher);
         emit_raw(diagnostic_key);
-        emit_raw(diagnostic_tail);
+        emit_raw(diagnostic_subkey);
     };
     const auto emit_primary_presence = [&] {
         emit_raw(primary_load);
@@ -1188,9 +1169,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     reject_completed_record([&] { put(completed_support, 0x10, std::uint64_t{0}); }, 0,
                             "a released support record led to a payload read");
     put(completed_support, 0x10, std::uint64_t{1});
-    reject_completed_record([&] { diagnostic_memory.ranges[22].bytes = std::span(completed_support).first(0x17); },
+    reject_completed_record([&] { diagnostic_memory.ranges[21].bytes = std::span(completed_support).first(0x17); },
                             0, "a partial support header led to a payload read");
-    diagnostic_memory.ranges[22].bytes = std::span(completed_support).first(0x18);
+    diagnostic_memory.ranges[21].bytes = std::span(completed_support).first(0x18);
     reject_completed_record([&] { put(completed_support, 0x1d0, subkey + 1); }, 1,
                             "a different subkey reused the earlier native publication");
     put(completed_support, 0x1d0, subkey);
@@ -1206,23 +1187,23 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     std::array<std::uint8_t, 4> body_tls_mode{};
     std::array<std::uint8_t, 0x8d> guarded_body_bytes{};
     std::ranges::copy(active.body.bytes.first(guarded_body_bytes.size()), guarded_body_bytes.begin());
-    require(body_stack + 0x188 == diagnostic_addresses[7]
-                && body_stack + 0x1d8 == diagnostic_addresses[8]
-                && body_stack + 0x218 == diagnostic_addresses[9],
+    require(body_stack + 0x188 == diagnostic_addresses[6]
+                && body_stack + 0x1d8 == diagnostic_addresses[7]
+                && body_stack + 0x218 == diagnostic_addresses[8],
             "the guarded lookup did not reuse the native presence return slots");
-    diagnostic_memory.ranges[23] = {body_stack + 0x1b0, body_guard};
-    diagnostic_memory.ranges[24] = {body_tls + 0xfa4b0, body_tls_mode};
-    diagnostic_memory.ranges[25] = world.context_slot;
-    diagnostic_memory.ranges[26] = {world.context.address + 0x60, world.context.bytes.subspan(0x60, 8)};
-    diagnostic_memory.ranges[27] = active.page_pointer;
-    diagnostic_memory.ranges[28] = {active.body.address, guarded_body_bytes};
+    diagnostic_memory.ranges[22] = {body_stack + 0x1b0, body_guard};
+    diagnostic_memory.ranges[23] = {body_tls + 0xfa4b0, body_tls_mode};
+    diagnostic_memory.ranges[24] = world.context_slot;
+    diagnostic_memory.ranges[25] = {world.context.address + 0x60, world.context.bytes.subspan(0x60, 8)};
+    diagnostic_memory.ranges[26] = active.page_pointer;
+    diagnostic_memory.ranges[27] = {active.body.address, guarded_body_bytes};
     auto body_copies = diagnostic_copies;
     body_copies.guarded_body_world = &world;
     const auto emit_body = [&](NativeWaterGuardedBodyReturn body_event, const WaterDiagnosticCopies& copies) {
         // The second native call reuses the first call's return slot.
-        put(diagnostic_words[7], 0, image + 0x3d0c987);
+        put(diagnostic_words[6], 0, image + 0x3d0c987);
         observer->observe(body_event, copies);
-        put(diagnostic_words[7], 0, diagnostic_values[7]);
+        put(diagnostic_words[6], 0, diagnostic_values[6]);
     };
     const auto guarded_baseline = diagnostic.counts();
     emit_support();

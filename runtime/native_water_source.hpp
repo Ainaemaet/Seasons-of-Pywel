@@ -1319,7 +1319,8 @@ inline constexpr std::uint32_t support_selected_hit = 0x1311bd7;
 inline constexpr std::uint32_t support_publisher_entry = 0x397f710;
 inline constexpr std::uint32_t support_publisher_capture = 0x397f719;
 inline constexpr std::uint32_t support_after_key_store = 0x397f9c4;
-inline constexpr std::uint32_t support_subkey_tail_capture = 0x397fa6a;
+inline constexpr std::uint32_t support_subkey_store = 0x397f9d1;
+inline constexpr std::uint32_t support_after_subkey_store = support_subkey_store + 6;
 inline constexpr std::uint32_t support_primary_key_load = 0xb0275b;
 inline constexpr std::uint32_t support_primary_key_fallback = 0xb02768;
 inline constexpr std::uint32_t support_primary_key_dispatch = 0xb02777;
@@ -1357,17 +1358,10 @@ struct NativeWaterPublisherEntry {
 
 struct NativeWaterSupportStoreResult {
     NativeWaterPhysicsBoundary boundary;
-    // RDI, RCX and the stored value. The subkey tail reads the value from
-    // the record because the intervening instructions overwrite EAX.
+    // RDI, RCX and the stored value observed after the native write.
     std::uint64_t packet;
     std::uint64_t record_register;
     std::uint64_t value;
-};
-
-struct NativeWaterSupportStoreTail {
-    NativeWaterPhysicsBoundary boundary;
-    std::uint64_t packet;
-    std::uint64_t record;
 };
 
 // Both results are captured in order inside the pending publisher invocation.
@@ -1487,8 +1481,7 @@ public:
                               NativeRangeReader read, void* context) noexcept;
     std::optional<WaterSupportPublicationStamp> publisher(NativeWaterPublisherEntry entry) noexcept;
     bool capture_key(NativeWaterSupportStoreResult key) noexcept;
-    std::optional<NativeWaterSupportStores> capture_subkey(
-        NativeWaterSupportStoreTail tail, NativeRangeReader read, void* context) noexcept;
+    std::optional<NativeWaterSupportStores> capture_subkey(NativeWaterSupportStoreResult subkey) noexcept;
     bool observe(WaterSupportPublicationStamp stamp, const BoundNativeWaterToken& token,
                  const NativeWaterMembershipCopy& active, NativePlayerWaterSupportCopy copy,
                  const NativeWaterSupportStores& stores, const NativePhysicsWorldCopy& world) noexcept;
