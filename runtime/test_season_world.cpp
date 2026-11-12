@@ -330,14 +330,12 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     constexpr std::uint64_t owner_address = 0x8a0000;
     constexpr std::uint64_t root_address = 0x8b0000;
     constexpr std::uint64_t movement_address = 0x8c0000;
-    constexpr std::uint64_t context_address = 0x8d0000;
     std::array<std::uint8_t, 0x2a4> scheduler{};
     std::array<std::uint8_t, 8> scheduled_actor{};
     std::array<std::uint8_t, 0x1a8> component{};
     std::array<std::uint8_t, 0x10> owner{};
-    std::array<std::uint8_t, 0xd0> root{};
+    std::array<std::uint8_t, 0x148> root{};
     std::array<std::uint8_t, 0x70> movement{};
-    std::array<std::uint8_t, 0x148> context{};
     std::array<std::uint8_t, 0xa8> actor{};
     std::memcpy(actor.data(), player.actor.bytes.data(), actor.size());
     put(actor, 0x68, component_address);
@@ -347,10 +345,11 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(component, 0x1a0, owner_address);
     put(owner, 8, player.actor.address);
     put(component, 0x40, root_address);
+    put(root, 0, image + 0x59459f0);
     put(root, 0xc8, movement_address);
     put(movement, 0x68, player.actor.address);
-    put(movement, 0x60, context_address);
-    put(context, 0x140, physics_address);
+    put(movement, 0x60, root_address);
+    put(root, 0x140, physics_address);
     constexpr std::uint64_t update_invocation = 31;
     constexpr std::uint64_t publication_sequence = 2;
     NativePlayerWaterSupportCopy player_copy{
@@ -358,7 +357,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         scheduler_address, owner_address, movement_address, physics_address,
         player, {scheduler_address, scheduler}, {actor_slot, scheduled_actor},
         {component_address, component}, {owner_address, owner}, {root_address, root},
-        {movement_address, movement}, {context_address, context}, copy
+        {movement_address, movement}, copy
     };
     player_copy.player.actor.bytes = actor;
     const auto match_player = [&](const NativePlayerWaterSupportCopy& candidate) {
@@ -389,10 +388,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     auto completed_component = component;
     auto completed_root = root;
     auto completed_movement = movement;
-    auto completed_context = context;
     const NativeWaterMovementPhysicsCopy completed_movement_chain{
         {component_address, completed_component}, {root_address, completed_root},
-        {movement_address, completed_movement}, {context_address, completed_context}
+        {movement_address, completed_movement}
     };
     NativeWaterSupportCompletionCopy completion{
         update_invocation, publication_sequence, 0x9667c0, physics_address,
@@ -410,9 +408,15 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(completed_root, 0xc8, movement_address + 0x1000);
     require(!completed(), "a new actor movement still admitted the old physics completion");
     put(completed_root, 0xc8, movement_address);
-    put(completed_context, 0x140, physics_address + 0x1000);
+    put(completed_movement, 0x60, root_address + 0x1000);
+    require(!completed(), "a different movement context admitted completion");
+    put(completed_movement, 0x60, root_address);
+    put(completed_root, 0, image + 0x59459f8);
+    require(!completed(), "an unknown actor root type admitted completion");
+    put(completed_root, 0, image + 0x59459f0);
+    put(completed_root, 0x140, physics_address + 0x1000);
     require(!completed(), "a retargeted movement context still admitted old physics");
-    put(completed_context, 0x140, physics_address);
+    put(completed_root, 0x140, physics_address);
     put(completed_physics, 0x10, std::uint32_t{0});
     require(!completed(), "an unreferenced physics object was accepted");
     put(completed_physics, 0x10, std::uint32_t{1});

@@ -89,6 +89,7 @@ constexpr std::array<std::uint32_t, 2> actor_movement_update_returns{0x96063d, 0
 constexpr std::uint32_t actor_physics_mode_selector_return = 0x9755ec;
 constexpr std::uint32_t actor_physics_mode_setter_return = 0x975603;
 constexpr std::uint32_t physics_mode_store = 0x397cdbf;
+constexpr std::uint64_t actor_root_vtable = 0x59459f0;
 constexpr std::uint64_t actor_physics_vtable = 0x608bd18;
 constexpr std::uint64_t support_controller_vtable = 0x5a9ae70;
 constexpr std::uint64_t support_query_slot = 0x70dd0f8;
@@ -1758,16 +1759,18 @@ std::optional<ObservedWaterSupport> match_native_water_support(
 namespace {
 
 bool matches_movement_physics_link(NativeWaterMovementPhysicsCopy copy, CopiedNativeBytes actor,
-                                   std::uint64_t physics) noexcept
+                                   std::uint64_t image, std::uint64_t physics) noexcept
 {
-    return present(actor, 0x70) && present(copy.actor_component, 0x48) && present(copy.actor_root, 0xd0)
-        && present(copy.movement, 0x70) && present(copy.context, 0x148)
+    return image && image <= max_address - actor_root_vtable
+        && present(actor, 0x70) && present(copy.actor_component, 0x48) && present(copy.actor_root, 0x148)
+        && present(copy.movement, 0x70)
+        && value_at<std::uint64_t>(copy.actor_root.bytes, 0) == image + actor_root_vtable
         && value_at<std::uint64_t>(actor.bytes, 0x68) == copy.actor_component.address
         && value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) == copy.actor_root.address
         && value_at<std::uint64_t>(copy.actor_root.bytes, 0xc8) == copy.movement.address
         && value_at<std::uint64_t>(copy.movement.bytes, 0x68) == actor.address
-        && value_at<std::uint64_t>(copy.movement.bytes, 0x60) == copy.context.address
-        && value_at<std::uint64_t>(copy.context.bytes, 0x140) == physics;
+        && value_at<std::uint64_t>(copy.movement.bytes, 0x60) == copy.actor_root.address
+        && value_at<std::uint64_t>(copy.actor_root.bytes, 0x140) == physics;
 }
 
 }  // namespace
@@ -1800,8 +1803,8 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
         || copy.movement_owner_receiver != copy.movement_owner.address
         || value_at<std::uint64_t>(copy.movement_owner.bytes, 8) != actor
         || copy.movement_receiver != copy.movement.address
-        || !matches_movement_physics_link({copy.actor_component, copy.actor_root, copy.movement, copy.movement_context},
-                                          copy.player.actor, copy.physics_receiver)
+        || !matches_movement_physics_link({copy.actor_component, copy.actor_root, copy.movement},
+                                          copy.player.actor, token.token.attachment.image_base, copy.physics_receiver)
         || copy.physics_receiver != copy.support.publication_receiver) {
         return std::nullopt;
     }
@@ -1812,7 +1815,7 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     }
     return ObservedPlayerWaterSupport{
         *support, actor, copy.player.session.address, copy.player.selected_user.address,
-        copy.movement_owner_receiver, copy.movement.address, copy.movement_context.address,
+        copy.movement_owner_receiver, copy.movement.address, copy.actor_root.address,
         copy.update_invocation, copy.publication_sequence
     };
 }
@@ -1865,9 +1868,10 @@ bool matches_completed_native_player_water_support(
         || !present(completion.support, support_key_offset + completed_record_bytes)
         || completion.support.address != published.record
         || completion.movement.movement.address != sample.movement
-        || completion.movement.context.address != sample.movement_context
-        || !matches_movement_physics_link(completion.movement, completion.player.actor, completion.physics_receiver)
+        || completion.movement.actor_root.address != sample.actor_root
         || !current || *current != hit.token
+        || !matches_movement_physics_link(completion.movement, completion.player.actor,
+                                          current->token.attachment.image_base, completion.physics_receiver)
         || completion.player.actor.address != sample.actor
         || completion.player.session.address != sample.session
         || completion.player.selected_user.address != sample.selected_user

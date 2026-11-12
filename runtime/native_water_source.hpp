@@ -769,7 +769,6 @@ struct NativePlayerWaterSupportCopy {
     CopiedNativeBytes movement_owner;
     CopiedNativeBytes actor_root;
     CopiedNativeBytes movement;
-    CopiedNativeBytes movement_context;
     NativeWaterSupportCopy support;
 };
 
@@ -780,7 +779,7 @@ struct ObservedPlayerWaterSupport {
     std::uint64_t selected_user;
     std::uint64_t movement_owner;
     std::uint64_t movement;
-    std::uint64_t movement_context;
+    std::uint64_t actor_root;
     std::uint64_t update_invocation;
     std::uint64_t publication_sequence;
     bool movement_actor_verified = false;
@@ -795,9 +794,9 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
 
 struct NativeWaterMovementPhysicsCopy {
     CopiedNativeBytes actor_component;
+    // The native constructor installs this same root as the movement context.
     CopiedNativeBytes actor_root;
     CopiedNativeBytes movement;
-    CopiedNativeBytes context;
 };
 
 struct NativeWaterSupportCompletionCopy {
