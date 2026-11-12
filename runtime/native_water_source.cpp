@@ -1011,6 +1011,38 @@ std::optional<ObservedNativeWaterRow> NativeWaterQueuedRemovalTrace::finish(
     return pending->row;
 }
 
+std::optional<ObservedNativeWaterRow> forward_native_water_removal(
+    NativeWaterRemovalMethod& original, NativeWaterRemovalArguments arguments, NativeWaterQueuedRemovalScope scope,
+    NativeWaterRemovalCopySource copies, NativeRangeReader read, void* context)
+{
+    NativeWaterQueuedRemovalTrace trace;
+    const auto observation = [&](NativeWaterRemovalPhase phase) -> std::optional<NativeWaterRemovalObservation> {
+        auto copy = copies(context, phase, arguments, scope);
+        if (!copy || copy->command.receiver != reinterpret_cast<std::uintptr_t>(arguments.receiver)
+            || copy->command.token_argument != reinterpret_cast<std::uintptr_t>(arguments.tokens)
+            || copy->command.token_count != static_cast<std::uint32_t>(arguments.count)
+            || copy->command.lane != arguments.lane) {
+            return std::nullopt;
+        }
+        return copy;
+    };
+
+    bool started = false;
+    if (copies && read && arguments.receiver && arguments.tokens && arguments.count == 1 && arguments.lane <= 1) {
+        if (const auto entry = observation(NativeWaterRemovalPhase::entry)) {
+            started = trace.begin(entry->token, entry->world, entry->command, scope, entry->membership, read, context);
+        }
+    }
+    original(arguments.receiver, arguments.tokens, arguments.count, arguments.lane);
+    if (started) {
+        if (const auto returned = observation(NativeWaterRemovalPhase::returned)) {
+            return trace.finish(returned->token, returned->world, returned->command, scope, returned->membership,
+                                read, context);
+        }
+    }
+    return std::nullopt;
+}
+
 bool NativeWaterActiveBodyTrace::begin(
     NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept
 {

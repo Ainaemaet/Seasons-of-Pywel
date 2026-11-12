@@ -320,6 +320,33 @@ private:
     std::optional<Pending> pending_;
 };
 
+struct NativeWaterRemovalArguments {
+    void* receiver;
+    const std::uint64_t* tokens;
+    std::int32_t count;
+    std::uint32_t lane;
+};
+
+enum class NativeWaterRemovalPhase { entry, returned };
+
+struct NativeWaterRemovalObservation {
+    const BoundNativeWaterToken& token;
+    const NativePhysicsWorldCopy& world;
+    const NativeWaterQueuedRemovalCopy& command;
+    const NativeWaterMembershipSnapshot& membership;
+};
+
+using NativeWaterRemovalMethod = void(void*, const std::uint64_t*, std::int32_t, std::uint32_t);
+using NativeWaterRemovalCopySource = std::optional<NativeWaterRemovalObservation> (*)(
+    void*, NativeWaterRemovalPhase, NativeWaterRemovalArguments, NativeWaterQueuedRemovalScope) noexcept;
+
+// The native slot owner supplies the original method and protected copies.
+// Always forward the original four arguments once. A missing observation
+// suppresses the replay only. This function does not install a slot.
+std::optional<ObservedNativeWaterRow> forward_native_water_removal(
+    NativeWaterRemovalMethod& original, NativeWaterRemovalArguments arguments, NativeWaterQueuedRemovalScope scope,
+    NativeWaterRemovalCopySource copies, NativeRangeReader read, void* context);
+
 struct ObservedNativeWaterActiveCheck {
     std::uint64_t receiver;
     std::uint64_t key;

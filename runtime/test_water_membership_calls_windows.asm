@@ -48,4 +48,48 @@ active_only:
     ret
 fixture_active ENDP
 
+PUBLIC fixture_removal
+PUBLIC fixture_removal_return
+PUBLIC fixture_removal_interpreter_return
+PUBLIC fixture_removal_manager_return
+
+; Use the pinned aggregate frame sizes so the verifier sees real return slots
+; and the saved owner at the same offsets as in the native chain.
+fixture_removal PROC FRAME
+    sub rsp, 288h
+    .allocstack 288h
+    mov [rsp+40h], r14
+    .savereg r14, 40h
+    .endprolog
+    mov rax, [rsp+2b0h]
+    mov r14, [rsp+2b8h]
+    mov BYTE PTR [rsp+278h], 0e5h
+    call fixture_removal_manager
+fixture_removal_manager_return LABEL BYTE
+    mov r14, [rsp+40h]
+    add rsp, 288h
+    ret
+fixture_removal ENDP
+
+fixture_removal_manager PROC FRAME
+    sub rsp, 378h
+    .allocstack 378h
+    .endprolog
+    mov [rsp+348h], r14
+    call fixture_removal_interpreter
+fixture_removal_interpreter_return LABEL BYTE
+    add rsp, 378h
+    ret
+fixture_removal_manager ENDP
+
+fixture_removal_interpreter PROC FRAME
+    sub rsp, 0d8h
+    .allocstack 0d8h
+    .endprolog
+    call QWORD PTR [rax+80h]
+fixture_removal_return LABEL BYTE
+    add rsp, 0d8h
+    ret
+fixture_removal_interpreter ENDP
+
 END
