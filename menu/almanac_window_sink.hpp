@@ -12,13 +12,14 @@ public:
     virtual ~AlmanacWindowFocusApi() = default;
     virtual bool focused(HWND window) noexcept = 0;
     virtual bool keyboard_idle() noexcept = 0;
+    virtual bool opener_modifiers() noexcept = 0;
 };
 
 std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api();
 
 // Construct with a shared input lifetime, including an aliasing shared_ptr
 // when the renderer owns that input. Source callbacks run on the window
-// thread. F8 toggles on release. Focus arms after an idle keyboard snapshot.
+// thread. The opener toggles on release after a focused Ctrl+Shift press.
 class AlmanacWindowInputSink final : public AlmanacWindowSink {
 public:
     AlmanacWindowInputSink(HWND window, std::shared_ptr<AlmanacWindowInput> input,
@@ -34,7 +35,7 @@ private:
     mutable std::mutex mutex_;
     bool stopped_ = false;
     bool armed_ = false;
-    bool opener_held_ = false;
+    std::uint16_t opener_scan_ = 0;
 };
 
 }  // namespace pywel::menu

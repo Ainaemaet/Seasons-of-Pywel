@@ -200,6 +200,17 @@ extern "C" MH_STATUS WINAPI MH_RemoveHook(void*)
 int main(int argc, char** argv)
 {
     using State = AlmanacNativeHookState;
+    constexpr std::wstring_view game = LR"(H:\Game\bin64\CrimsonDesert.exe)";
+    constexpr std::wstring_view proxy = LR"(H:\Game\bin64\dxgi.dll)";
+    constexpr std::wstring_view interposer = LR"(h:\game\BIN64\SL.INTERPOSER.DLL)";
+    if (!matches_almanac_dxgi_interposer(game, proxy, interposer)
+        || matches_almanac_dxgi_interposer(game, interposer, proxy)
+        || matches_almanac_dxgi_interposer(game, LR"(C:\Windows\System32\dxgi.dll)", interposer)
+        || matches_almanac_dxgi_interposer(game, proxy, LR"(H:\Game\other\sl.interposer.dll)")
+        || matches_almanac_dxgi_interposer(game, proxy, LR"(H:\Game\bin64\sl.interposer.dll.extra)")
+        || matches_almanac_dxgi_interposer(L"CrimsonDesert.exe", proxy, interposer)) {
+        return 3;
+    }
     if (argc != 2) {
         return 2;
     }

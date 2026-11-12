@@ -12,6 +12,12 @@ public:
         return GetFocus() == window && GetForegroundWindow() == window;
     }
 
+    bool opener_modifiers() noexcept override
+    {
+        return (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000)
+            && !(GetKeyState(VK_MENU) & 0x8000);
+    }
+
     bool keyboard_idle() noexcept override
     {
         std::array<BYTE, 256> keys{};
@@ -66,27 +72,30 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
     if (event) {
         consumed = input_->keyboard(window, *event);
     }
+    const bool owns_event = event && opener_scan_ && event->scan == opener_scan_;
+    const bool was_armed = armed_;
     if (!armed_ && focused && api_->keyboard_idle()) {
         armed_ = input_->set_keyboard_idle_focus(window, true);
-        if (message.word != VK_F8 || (message.message != WM_KEYUP && message.message != WM_SYSKEYUP)) {
-            opener_held_ = false;
+        if (!owns_event || event->down) {
+            opener_scan_ = 0;
         }
     }
 
-    if ((message.message == WM_KEYDOWN || message.message == WM_KEYUP || message.message == WM_SYSKEYUP)
-        && message.word == VK_F8 && event) {
-        if (event->down) {
-            if (!opener_held_ && !event->repeat && focused && !stopped_ && input_->renderer_ready()) {
-                opener_held_ = true;
-            }
-            return opener_held_ || consumed;
-        }
-        const bool owned = opener_held_;
-        opener_held_ = false;
-        if (owned && message.message == WM_KEYUP && armed_ && focused && !stopped_) {
+    if (owns_event && !event->down) {
+        opener_scan_ = 0;
+        if (message.message == WM_KEYUP && was_armed && focused && !stopped_) {
             input_->set_open(window, !input_->visible());
         }
-        return owned || consumed;
+        return true;
+    }
+    if (owns_event) {
+        return true;
+    }
+    if (event && event->down && !event->repeat && armed_ && focused && !stopped_ && !opener_scan_
+        && (message.word == 'L' || message.word == VK_F6) && api_->opener_modifiers()
+        && input_->renderer_ready()) {
+        opener_scan_ = event->scan;
+        return true;
     }
     return consumed;
 }
@@ -103,7 +112,7 @@ void AlmanacWindowInputSink::stop() noexcept
 bool AlmanacWindowInputSink::drained() const noexcept
 {
     const std::lock_guard lock{mutex_};
-    return !opener_held_ && (!input_ || !input_->keyboard_capture_pending());
+    return !opener_scan_ && (!input_ || !input_->keyboard_capture_pending());
 }
 
 }  // namespace pywel::menu

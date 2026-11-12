@@ -19,6 +19,7 @@ private:
     std::uint64_t window_;
     std::uint16_t previous_ = 0;
     bool connected_ = false;
+    bool opener_held_ = false;
 };
 
 }  // namespace pywel::menu

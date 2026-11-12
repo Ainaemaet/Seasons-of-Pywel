@@ -50,6 +50,20 @@ HMODULE image_region(const void* address, DWORD protection) noexcept
     return static_cast<HMODULE>(region.AllocationBase);
 }
 
+template<std::size_t Size>
+std::wstring_view module_path(HMODULE module, std::array<wchar_t, Size>& buffer) noexcept
+{
+    const auto size = GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+    return size && size < buffer.size() ? std::wstring_view{buffer.data(), size} : std::wstring_view{};
+}
+
+bool game_dxgi_interposer(HMODULE table, HMODULE target) noexcept
+{
+    std::array<wchar_t, 1024> game_name{}, table_name{}, target_name{};
+    return matches_almanac_dxgi_interposer(module_path(nullptr, game_name), module_path(table, table_name),
+                                           module_path(target, target_name));
+}
+
 void* dxgi_target(const void* receiver, std::size_t slot) noexcept
 {
     std::uintptr_t table = 0;
@@ -58,10 +72,13 @@ void* dxgi_target(const void* receiver, std::size_t slot) noexcept
         return nullptr;
     }
     const auto* member = reinterpret_cast<const void*>(table + slot);
-    const auto module = image_region(member, PAGE_READONLY | PAGE_EXECUTE_READ);
-    if (!module || !copy_pointer(member, target)
-        || image_region(target, PAGE_EXECUTE | PAGE_EXECUTE_READ) != module
-        || module == callback_module || module == GetModuleHandleW(nullptr)) {
+    const auto table_module = image_region(member, PAGE_READONLY | PAGE_EXECUTE_READ);
+    if (!table_module || table_module == callback_module || table_module == GetModuleHandleW(nullptr)
+        || !copy_pointer(member, target)) {
+        return nullptr;
+    }
+    const auto target_module = image_region(target, PAGE_EXECUTE | PAGE_EXECUTE_READ);
+    if (!target_module || (target_module != table_module && !game_dxgi_interposer(table_module, target_module))) {
         return nullptr;
     }
     return target;
@@ -92,6 +109,27 @@ AlmanacNativeHookState refuse() noexcept
 }
 
 }  // namespace
+
+bool matches_almanac_dxgi_interposer(
+    std::wstring_view game, std::wstring_view table, std::wstring_view target) noexcept
+{
+    const auto last_separator = game.find_last_of(L"\\/");
+    if (last_separator == std::wstring_view::npos || last_separator >= 1023) {
+        return false;
+    }
+    const auto directory = game.substr(0, last_separator + 1);
+    const auto equal = [](std::wstring_view left, std::wstring_view right) noexcept {
+        return left.size() == right.size() && left.size() <= 1024
+            && CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
+                right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+    };
+    const auto local = [&](std::wstring_view path, std::wstring_view filename) noexcept {
+        return path.size() == directory.size() + filename.size()
+            && equal(path.substr(0, directory.size()), directory)
+            && equal(path.substr(directory.size()), filename);
+    };
+    return local(table, L"dxgi.dll") && local(target, L"sl.interposer.dll");
+}
 
 AlmanacNativeHookState almanac_native_hook_state() noexcept
 {

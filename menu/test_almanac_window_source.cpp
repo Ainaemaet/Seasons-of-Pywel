@@ -117,8 +117,10 @@ struct FocusApi final : AlmanacWindowFocusApi {
     HWND window = reinterpret_cast<HWND>(0x1234);
     bool active = true;
     bool idle = true;
+    bool modifiers = true;
     bool focused(HWND target) noexcept override { return target == window && active; }
     bool keyboard_idle() noexcept override { return idle; }
+    bool opener_modifiers() noexcept override { return modifiers; }
 };
 
 LPARAM key_flags(unsigned scan, bool release = false, bool repeat = false)
@@ -145,12 +147,20 @@ void check_typed_window_sink()
     auto source = AlmanacWindowSource::attach(api->window, sink, api);
     require(source && api->send(WM_NULL) == 77 && !input->visible(), "window input did not arm while closed");
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0 && !input->visible()
-            && api->send(WM_KEYDOWN, VK_F8, key_flags(0x42, false, true)) == 0,
+    focus->modifiers = false;
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 77
+            && api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 77 && !input->visible(),
+            "a letter without Ctrl+Shift was intercepted");
+    focus->modifiers = true;
+    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 77
+            && api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 77,
+            "the obsolete F8 key was intercepted");
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 0 && !input->visible()
+            && api->send(WM_KEYDOWN, 'L', key_flags(0x26, false, true)) == 0,
             "the opener repeated or passed its captured press");
     focus->idle = true;
-    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 0 && input->visible(),
-            "F8 release did not open the focused Almanac");
+    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible(),
+            "Ctrl+Shift+L release did not open the focused Almanac");
     focus->idle = false;
     require(api->send(WM_KEYDOWN, VK_CONTROL, key_flags(0x1d)) == 0 && !sink->drained(),
             "a typed keyboard press did not reach the synchronized input");
@@ -182,6 +192,19 @@ void check_typed_window_sink()
     require(input->visible() && input->controller(window, XINPUT_GAMEPAD_A) == 0,
             "focus regain lost the last copied controller snapshot");
     input->controller(window, 0);
+    require(input->set_open(window, false), "could not reset the menu for the gamepad chord");
+    constexpr auto lb = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    constexpr auto view = XINPUT_GAMEPAD_BACK;
+    require(input->controller(window, view) == view && input->controller(window, lb | view) == (lb | view)
+            && !input->visible(), "View then LB opened the Almanac");
+    require(input->controller(window, lb) == lb && input->controller(window, lb | view) == lb
+            && input->visible() && input->controller(window, lb | view) == lb && input->visible(),
+            "LB then View did not open once");
+    input->controller(window, lb);
+    require(input->controller(window, lb | view) == lb && !input->visible(),
+            "a fresh View press while holding LB did not close the Almanac");
+    input->controller(window, 0);
+    require(input->set_open(window, true), "could not reopen for the retirement check");
 
     focus->idle = false;
     require(api->send(WM_KEYDOWN, VK_SHIFT, key_flags(0x2a)) == 0, "retirement fixture did not capture Shift");
@@ -204,13 +227,13 @@ void check_idle_focus_and_opener()
     auto source = AlmanacWindowSource::attach(api->window, sink, api);
     require(source != nullptr, "idle fixture did not attach");
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42, false, true)) == 77,
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26, false, true)) == 77,
             "an opener held before attachment was captured");
     focus->idle = true;
-    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 77 && !input->visible(),
+    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 77 && !input->visible(),
             "an unseen opener press toggled the menu");
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0, "fresh opener was not captured");
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 0, "fresh opener was not captured");
     focus->active = false;
     api->send(WM_KILLFOCUS);
     focus->active = true;
@@ -218,15 +241,15 @@ void check_idle_focus_and_opener()
     api->send(WM_SETFOCUS);
     require(sink->drained() && !input->visible(), "idle focus regain retained an opener released elsewhere");
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 0, "opener did not rearm after focus");
+    require(api->send(WM_KEYDOWN, VK_F6, key_flags(0x40)) == 0, "configured opener did not rearm after focus");
     focus->idle = true;
-    require(api->send(WM_SYSKEYUP, VK_F8, key_flags(0x42, true)) == 0 && !input->visible(),
+    require(api->send(WM_SYSKEYUP, VK_F6, key_flags(0x40, true)) == 0 && !input->visible(),
             "system completion of an opener toggled the Almanac");
     sink->stop();
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F8, key_flags(0x42)) == 77, "a retired sink captured a new opener");
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 77, "a retired sink captured a new opener");
     focus->idle = true;
-    require(api->send(WM_KEYUP, VK_F8, key_flags(0x42, true)) == 77 && !input->visible(),
+    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 77 && !input->visible(),
             "a retired sink reopened the Almanac");
 }
 

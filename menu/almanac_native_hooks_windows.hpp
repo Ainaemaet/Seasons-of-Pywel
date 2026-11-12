@@ -3,6 +3,8 @@
 #include "almanac_frame_source_windows.hpp"
 #include "almanac_native_bridge_windows.hpp"
 
+#include <string_view>
+
 namespace pywel::menu {
 
 // The second argument is the engine's borrowed two-word fence packet.
@@ -34,6 +36,11 @@ struct AlmanacDxgiEntries {
 };
 
 enum class AlmanacDxgiMethod { create_for_hwnd, query, present, resize_buffers };
+
+// A game-local DXGI proxy may publish a slot targeting the game-local
+// Streamline interposer. Unrelated cross-image dispatch remains outside the route.
+bool matches_almanac_dxgi_interposer(
+    std::wstring_view game, std::wstring_view table, std::wstring_view target) noexcept;
 
 // Call only with a live receiver borrowed from its qualified wrapper or SDK
 // call. Each method can publish one target for the process. The callback must

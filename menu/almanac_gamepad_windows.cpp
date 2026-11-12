@@ -49,6 +49,9 @@ std::uint16_t AlmanacGamepad::route(std::uint64_t window, std::uint16_t buttons)
         return buttons;
     }
 
+    const bool back_down = (buttons & XINPUT_GAMEPAD_BACK) != 0;
+    const bool opening = back_down && !(previous_ & XINPUT_GAMEPAD_BACK)
+        && (buttons & previous_ & XINPUT_GAMEPAD_LEFT_SHOULDER);
     auto game_buttons = buttons;
     for (const auto& button : pad_keys) {
         const bool down = (buttons & button.bit) != 0;
@@ -56,6 +59,13 @@ std::uint16_t AlmanacGamepad::route(std::uint64_t window, std::uint16_t buttons)
         if ((down || was_down) && input_.key(window, button.key, down)) {
             game_buttons = static_cast<std::uint16_t>(game_buttons & ~button.bit);
         }
+    }
+    if (opening) {
+        opener_held_ = input_.set_open(window, !input_.visible());
+    }
+    if (opener_held_) {
+        game_buttons = static_cast<std::uint16_t>(game_buttons & ~XINPUT_GAMEPAD_BACK);
+        opener_held_ = back_down;
     }
     previous_ = buttons;
     return game_buttons;
@@ -66,6 +76,7 @@ void AlmanacGamepad::disconnect(std::uint64_t window) noexcept
     if (connected_ && window == window_ && input_.set_controller(window, false)) {
         previous_ = 0;
         connected_ = false;
+        opener_held_ = false;
     }
 }
 
