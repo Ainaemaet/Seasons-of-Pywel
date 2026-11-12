@@ -79,6 +79,7 @@ bool WindowsWaterDiagnosticBindings::admit_update(
     auto owner = binding.thread_.load(std::memory_order_relaxed);
     if (!owner && event && event->rip >= binding.image_ && event->rip - binding.image_ == support_scheduled_call
         && event->rsp && event->gpr[12] && event->gpr[1] && event->gpr[2]
+        && read_water_scheduler_phase_return(binding.image_, event->rsp, binding.read_, binding.context_)
         && binding.thread_.compare_exchange_strong(owner, thread, std::memory_order_relaxed)) {
         owner = thread;
     }

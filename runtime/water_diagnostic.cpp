@@ -74,7 +74,8 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
     }
     const auto& started = call_->begin;
     if (event.rva != support_scheduled_return || event.stack != started.stack
-        || event.scheduler != started.scheduler || event.actor_slot != started.actor_slot) {
+        || event.scheduler != started.scheduler || event.actor_slot != started.actor_slot
+        || event.phase_return != started.phase_return) {
         report_loss();
         return;
     }

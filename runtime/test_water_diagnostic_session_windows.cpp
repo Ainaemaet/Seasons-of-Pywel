@@ -148,6 +148,11 @@ struct Observations {
     static std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
     {
         auto& fixture = *static_cast<Observations*>(context);
+        if (address == scheduler_stack + support_scheduler_frame_bytes && out.size() == sizeof(std::uint64_t)) {
+            std::memcpy(out.data(), &fixture.phase, out.size());
+            ++fixture.phase_reads;
+            return out.size();
+        }
         ++fixture.reads;
         if (address != actor_slot || out.size() != sizeof(actor)) {
             return 0;
@@ -160,13 +165,16 @@ struct Observations {
     {
         GatewaySnapshot event{};
         event.rip = image_base + support_scheduled_call;
-        event.rsp = 0xa20000;
+        event.rsp = scheduler_stack;
         event.gpr[12] = 0x440000;
         event.gpr[1] = actor_slot;
         event.gpr[2] = 0x450000;
         return event;
     }
 
+    static constexpr std::uint64_t scheduler_stack = 0xa20000;
+    std::uint64_t phase = image_base + support_scheduler_first_phase_return;
+    unsigned phase_reads = 0;
     unsigned reads = 0;
 };
 
@@ -506,6 +514,13 @@ bool verify_session(ImageFile& image, const Placements& placements, const Plan& 
     if (binding.counts() || observed.reads || !binding.request_count_snapshot() || binding.take_count_snapshot()) {
         return false;
     }
+    ++observed.phase;
+    std::jthread wrong_parent([&] { target.observe(&event, target.context); });
+    wrong_parent.join();
+    if (observed.phase_reads != 1 || observed.reads || binding.counts()) {
+        return false;
+    }
+    --observed.phase;
     target.observe(&event, target.context);
     auto count = binding.counts();
     if (!count || count->scheduled != 1 || count->completed_calls || observed.reads != 1
@@ -518,9 +533,9 @@ bool verify_session(ImageFile& image, const Placements& placements, const Plan& 
         return false;
     }
 
-    auto crossed = unrelated;
-    crossed.gpr[1] += sizeof(actor);
-    target.observe(&crossed, target.context);
+    observed.phase = image_base + support_scheduler_second_phase_return;
+    target.observe(&unrelated, target.context);
+    observed.phase = image_base + support_scheduler_first_phase_return;
     target.observe(&unrelated, target.context);
     if (binding.take_count_snapshot()) {
         return false;

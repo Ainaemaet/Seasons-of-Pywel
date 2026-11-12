@@ -107,6 +107,11 @@ std::optional<std::array<WindowsFieldRelay, selected_actor_relay_count>> plan_wi
     std::span<const WindowsFieldRelayPlacement> placements, WindowsSelectedActorGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
+// Read the parent word from the pinned movement scheduler frame. The
+// phase-2 routine tail-dispatches to the scheduler without adding a return.
+std::optional<std::uint32_t> read_water_scheduler_phase_return(
+    std::uint64_t image, std::uint64_t stack, NativeRangeReader read, void* context) noexcept;
+
 // The consumer handles each event synchronously on the observing thread.
 using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
 

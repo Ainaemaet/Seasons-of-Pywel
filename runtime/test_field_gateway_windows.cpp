@@ -542,6 +542,11 @@ void verify_water_update_gateway()
                              0x48, 0x81, 0xec, 0x80, 1, 0, 0}},
         Code{0x9664c1, 12, {0x48, 0x8d, 0x8d, 0xb0, 0, 0, 0, 0xe8, 0x13, 0xdf, 0xa7, 0xff}},
         Code{0x9664cd, 8, {0x90, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x48, 0x68}},
+        Code{0x9993ea, 23, {0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+                             0x41, 0x57, 0x48, 0x8d, 0x68, 0xa1, 0x48, 0x81, 0xec, 0xf8, 0, 0, 0}},
+        Code{0x9a0703, 5, {0xe8, 0x98, 0, 0, 0}},
+        Code{0x9a0738, 5, {0xe8, 0x63, 0, 0, 0}},
+        Code{0x9a0833, 5, {0xe9, 0xa8, 0x8b, 0xff, 0xff}},
         Code{0x999460, 7, {0x48, 0x8b, 0x03, 0x48, 0x8b, 0x48, 0x68}},
         Code{0x99946f, 7, {0x48, 0x8b, 0x89, 0xa0, 0x01, 0, 0}},
         Code{0x999476, 5, {0xe8, 0x15, 0xf2, 0x16, 0}},
@@ -602,7 +607,8 @@ void verify_water_update_gateway()
         ++state.stack_reads;
         static_assert(stack + 0x198 == consumer_stack + 0x78);
         const auto value = address == stack + 0x198 ? state.outer_return
-            : address == publisher_stack + 0x58 ? base + 0x397f112 : 0;
+            : address == publisher_stack + 0x58 ? base + 0x397f112
+            : address == stack + 0x1e0 + support_scheduler_frame_bytes ? base + support_scheduler_first_phase_return : 0;
         if (!value || out.size() != sizeof(value) || state.short_read) {
             return 0;
         }
@@ -623,7 +629,8 @@ void verify_water_update_gateway()
                 && (*plan)[12].code.resume[0] == 0xe9 && (*plan)[13].code.resume[8] == 0xc3,
             "could not plan the support and consumer capture sites");
     for (const auto rva : {support_physics_update_return, support_publisher_entry,
-                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u, 0xb0878du, 0x9664c1u, 0x1311854u, 0x1311bc9u}) {
+                           0x397f9c1u, 0x397f9cbu, 0x397fa62u, 0xb02762u, 0xb0878du, 0x9664c1u,
+                           0x1311854u, 0x1311bc9u, 0x9993eau, 0x9a0703u, 0x9a0738u, 0x9a0833u}) {
         capture.altered_rva = rva;
         require(!plan_windows_water_update_relays(placements, binding, read, &capture),
                 "a changed native stack anchor admitted the update plan");
@@ -658,7 +665,8 @@ void verify_water_update_gateway()
     observe(support_scheduled_call, stack + 0x1e0);
     const auto* scheduled = std::get_if<NativeWaterSchedulerBoundary>(&capture.last);
     require(scheduled && scheduled->scheduler == 0x430000 && scheduled->actor_slot == 0x430020
-                && scheduled->stack == stack + 0x1e0 && scheduled->movement_owner == owner,
+                && scheduled->stack == stack + 0x1e0 && scheduled->movement_owner == owner
+                && scheduled->phase_return == support_scheduler_first_phase_return,
             "scheduler gateway lost the native actor slot or owner");
     snapshot.gpr[6] = owner;
     observe(support_movement_call, stack + 0x1a0);
@@ -673,13 +681,13 @@ void verify_water_update_gateway()
     const auto* guard = std::get_if<NativeWaterMovementGuardReturn>(&capture.last);
     require(guard && guard->rva == support_movement_guard_return && guard->stack == stack
                 && guard->movement == 0x420000 && guard->actor_slot == 0x420068
-                && guard->guard == stack + 0x1b0 && guard->physics == physics && capture.stack_reads == 0,
+                && guard->guard == stack + 0x1b0 && guard->physics == physics && capture.stack_reads == 1,
             "movement guard capture lost the protected actor slot, lock or physics registers");
     snapshot.gpr[2] = physics;
     observe(support_physics_update_call, stack);
     const auto* start = std::get_if<NativeWaterPhysicsBoundary>(&capture.last);
     require(start && start->rva == support_physics_update_call && start->stack == stack
-                && start->physics == physics && capture.stack_reads == 1,
+                && start->physics == physics && capture.stack_reads == 2,
             "physics call did not verify the native movement caller and incoming RCX");
 
     snapshot.gpr[3] = packet;
@@ -714,7 +722,7 @@ void verify_water_update_gateway()
     observe(support_physics_return_capture, stack);
     const auto* finish = std::get_if<NativeWaterPhysicsBoundary>(&capture.last);
     require(finish && finish->rva == support_physics_return_capture && finish->stack == stack
-                && finish->physics == physics && capture.stack_reads == 3,
+                && finish->physics == physics && capture.stack_reads == 4,
             "physics return did not use RSI before the native restore");
     capture.outer_return = base + 0xb08795;
     snapshot.gpr[0] = record;
@@ -747,16 +755,18 @@ void verify_water_update_gateway()
     capture.short_read = true;
     observe(support_publisher_capture, publisher_stack);
     require(std::holds_alternative<std::monostate>(capture.last), "short publisher read was not reported as loss");
+    capture.short_read = false;
     snapshot.gpr[12] = 0x430000;
     snapshot.gpr[1] = 0x430020;
     observe(support_scheduled_return, stack + 0x1e0);
     scheduled = std::get_if<NativeWaterSchedulerBoundary>(&capture.last);
     require(scheduled && scheduled->rva == support_scheduled_return && scheduled->scheduler == 0x430000
-                && scheduled->actor_slot == 0x430020 && scheduled->movement_owner == 0,
+                && scheduled->actor_slot == 0x430020 && scheduled->movement_owner == 0
+                && scheduled->phase_return == support_scheduler_first_phase_return,
             "scheduler return did not preserve the original call identity");
     std::jthread foreign([&] { observe(support_physics_return_capture, stack); });
     foreign.join();
-    require(capture.deliveries == 15 && capture.stack_reads == 7, "a foreign thread reached the support capture sink");
+    require(capture.deliveries == 15 && capture.stack_reads == 9, "a foreign thread reached the support capture sink");
 }
 
 void verify_water_presence_gateway()
@@ -945,6 +955,9 @@ void verify_water_diagnostic_bindings()
         if (at == slot && out.size() == sizeof(std::uint64_t)) {
             constexpr auto actor_pointer = actor;
             std::memcpy(out.data(), &actor_pointer, out.size());
+        } else if (at == stack + support_scheduler_frame_bytes && out.size() == sizeof(std::uint64_t)) {
+            constexpr auto parent = image + support_scheduler_second_phase_return;
+            std::memcpy(out.data(), &parent, out.size());
         } else if (at == stack + 0xf8 && out.size() == data.guards.size()) {
             std::ranges::copy(data.guards, out.begin());
         } else if (at == actor && out.size() == data.actor_bytes.size()) {
@@ -997,7 +1010,7 @@ void verify_water_diagnostic_bindings()
     const auto own_counts = bindings.counts();
     require(own_counts && own_counts->scheduled == 1 && own_counts->selected_actors == 1
                 && own_counts->selected_in_scheduler == 1 && own_counts->active_positive_in_scheduler == 1
-                && own_counts->same_call_overlap == 0 && fixture.reads == 3 && fixture.copies == 3,
+                && own_counts->same_call_overlap == 0 && fixture.reads == 5 && fixture.copies == 3,
             "shared bindings failed to report raw observations separately from qualified overlap");
     bool foreign_counts = true;
     std::jthread foreign([&] {

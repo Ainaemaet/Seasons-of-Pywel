@@ -144,9 +144,13 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
     switch (snapshot.rip - image) {
     case support_scheduled_call:
     case support_scheduled_return: {
+        const auto phase_return = read_water_scheduler_phase_return(image, snapshot.rsp, read, context);
+        if (!phase_return) {
+            return {};
+        }
         const auto rva = static_cast<std::uint32_t>(snapshot.rip - image);
         return NativeWaterSchedulerBoundary{rva, snapshot.rsp, snapshot.gpr[12], snapshot.gpr[1],
-                                            rva == support_scheduled_call ? snapshot.gpr[2] : 0};
+                                            rva == support_scheduled_call ? snapshot.gpr[2] : 0, *phase_return};
     }
     case support_movement_call:
         return NativeWaterMovementCall{support_movement_call, snapshot.rsp, snapshot.gpr[6]};
@@ -230,6 +234,17 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
 }
 
 }  // namespace
+
+std::optional<std::uint32_t> read_water_scheduler_phase_return(
+    std::uint64_t image, std::uint64_t stack, NativeRangeReader read, void* context) noexcept
+{
+    if (!read) {
+        return std::nullopt;
+    }
+    const auto parent = read_stack_return(image, stack, support_scheduler_frame_bytes, read, context);
+    return parent == support_scheduler_first_phase_return || parent == support_scheduler_second_phase_return
+        ? parent : std::nullopt;
+}
 
 FieldGatewayTarget WindowsWaterUpdateGatewayBinding::target() noexcept
 {

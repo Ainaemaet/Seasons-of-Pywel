@@ -269,6 +269,13 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
     constexpr std::array<std::uint8_t, 17> movement_frame{
         0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0x80, 0x48, 0x81, 0xec, 0x80, 0x01, 0, 0
     };
+    constexpr std::array<std::uint8_t, 23> scheduler_frame{
+        0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+        0x41, 0x57, 0x48, 0x8d, 0x68, 0xa1, 0x48, 0x81, 0xec, 0xf8, 0, 0, 0,
+    };
+    constexpr std::array<std::uint8_t, 5> first_phase_call{0xe8, 0x98, 0, 0, 0};
+    constexpr std::array<std::uint8_t, 5> second_phase_call{0xe8, 0x63, 0, 0, 0};
+    constexpr std::array<std::uint8_t, 5> phase_scheduler_tail{0xe9, 0xa8, 0x8b, 0xff, 0xff};
     constexpr std::array<std::uint8_t, 7> scheduler_actor{0x48, 0x8b, 0x03, 0x48, 0x8b, 0x48, 0x68};
     constexpr std::array<std::uint8_t, 7> scheduler_owner{0x48, 0x8b, 0x89, 0xa0, 0x01, 0, 0};
     constexpr std::array<std::uint8_t, 5> scheduled_movement_stack{0x57, 0x48, 0x83, 0xec, 0x30};
@@ -323,6 +330,10 @@ std::optional<std::array<FieldRelayCode, water_update_relay_count>> plan_water_u
         || !match_original(0xb0878d, consumer_call, read, context)
         || !match_original(0x96645f, movement_frame, read, context)
         || !match_original(0x9664c1, movement_guard_call, read, context)
+        || !match_original(0x9993ea, scheduler_frame, read, context)
+        || !match_original(support_scheduler_first_phase_return - branch_size, first_phase_call, read, context)
+        || !match_original(support_scheduler_second_phase_return - branch_size, second_phase_call, read, context)
+        || !match_original(0x9a0833, phase_scheduler_tail, read, context)
         || !match_original(0x999460, scheduler_actor, read, context)
         || !match_original(0x99946f, scheduler_owner, read, context)
         || !match_original(0xb0869a, scheduled_movement_stack, read, context)

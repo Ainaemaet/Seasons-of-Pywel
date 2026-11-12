@@ -686,6 +686,9 @@ bool matches_completed_native_player_water_support(
 
 inline constexpr std::uint32_t support_scheduled_call = 0x999476;
 inline constexpr std::uint32_t support_scheduled_return = 0x99947b;
+inline constexpr std::uint64_t support_scheduler_frame_bytes = 0x138;
+inline constexpr std::uint32_t support_scheduler_first_phase_return = 0x9a0708;
+inline constexpr std::uint32_t support_scheduler_second_phase_return = 0x9a073d;
 inline constexpr std::uint32_t support_movement_call = 0xb08784;
 inline constexpr std::uint32_t support_movement_return = 0xb08789;
 inline constexpr std::uint32_t support_movement_guard_return = 0x9664cd;
@@ -761,6 +764,7 @@ struct NativeWaterSchedulerBoundary {
     std::uint64_t scheduler;
     std::uint64_t actor_slot;
     std::uint64_t movement_owner;
+    std::uint32_t phase_return = 0;
 };
 
 struct NativeWaterMovementCall {
