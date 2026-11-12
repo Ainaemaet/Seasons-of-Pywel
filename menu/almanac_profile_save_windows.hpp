@@ -3,6 +3,10 @@
 #include "calendar_profile_windows.hpp"
 #include "water_profile_windows.hpp"
 
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+#include "nas_water_donors_windows.hpp"
+#endif
+
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -35,7 +39,7 @@ public:
     {
         if (status() != Status::pending) {
             try {
-                submit(module, water_profile_filename, serialize_water_profile(settings));
+                submit(module, water_profile_filename, serialize_water_profile(settings), settings);
             } catch (...) {
                 fail();
             }
@@ -51,6 +55,7 @@ private:
         const char* filename;
         std::string contents;
         std::shared_ptr<std::atomic<Status>> result;
+        std::optional<WaterPreferences> water;
     };
 
     void fail() noexcept
@@ -59,7 +64,8 @@ private:
         immediate_ = Status::failed;
     }
 
-    void submit(HMODULE module, const char* filename, std::optional<std::string> contents)
+    void submit(HMODULE module, const char* filename, std::optional<std::string> contents,
+                std::optional<WaterPreferences> water = std::nullopt)
     {
         result_.reset();
         immediate_ = contents ? Status::failed : Status::invalid;
@@ -67,7 +73,7 @@ private:
             return;
         }
         auto result = std::make_shared<std::atomic<Status>>(Status::pending);
-        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result});
+        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result, water});
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                                 reinterpret_cast<LPCWSTR>(&run), &work->callback_module)) {
             return;
@@ -92,6 +98,11 @@ private:
         } catch (...) {
             // Report the failed save through the copy owned by the view.
         }
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+        if (saved && work->water) {
+            request_nas_water_profile(*work->water);
+        }
+#endif
         work->result->store(saved ? Status::saved : Status::failed, std::memory_order_release);
     }
 

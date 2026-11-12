@@ -199,4 +199,18 @@ bool NativeNasWaterRetirement::finish(const Context& context)
     return true;
 }
 
+bool NativeNasWaterRetirement::release_before_shutdown(const Context& context)
+{
+    // The host has closed publication and drained all plugin observers.
+    // Native World teardown owns the registered attachments from here.
+    if (removal_.quarantined() || (removal_.owned() && !removal_.release(context.phase))) {
+        return false;
+    }
+    if (tracking()) {
+        journal_.Abort(context.world, context.epoch);
+        tracked_scene_.store(0, std::memory_order_release);
+    }
+    return true;
+}
+
 }  // namespace pywel

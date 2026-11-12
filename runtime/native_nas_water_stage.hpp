@@ -72,7 +72,12 @@ public:
     NativeNasWaterRetirement& original_retirement() noexcept { return original_retirement_; }
     NativeNasWaterRetirement& solid_retirement() noexcept { return solid_retirement_; }
     const std::optional<NativeNasWaterBaselineEvidence>& baseline() const noexcept { return baseline_; }
+    water_scene_graph::Owner::Observation observe_collection(
+        const Phase& phase, NativeRangeReader read, void* context) const noexcept;
     bool release(const Phase& phase, NativeRangeReader read, void* context);
+    bool release_before_shutdown(
+        const NativeNasWaterRetirement::Context& context, water_scene_graph::Current pre_world,
+        NativeRangeReader read, void* opaque);
     bool owned() const noexcept;
 
 private:
@@ -94,6 +99,7 @@ private:
     water_pami::Evidence solid_binding_{};
     std::uintptr_t solid_mesh_ = 0, liquid_mesh_ = 0;
     bool original_retired_ = false, liquid_prepare_attempted_ = false, liquid_prepared_ = false, solid_retired_ = false;
+    bool shutdown_released_ = false;
     State state_ = State::waiting;
 };
 

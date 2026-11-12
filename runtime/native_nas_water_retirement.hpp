@@ -48,6 +48,7 @@ public:
     water_retirement::Snapshot status() const { return journal_.Status(); }
     bool complete(const Context& context) const { return journal_.Complete(context); }
     bool finish(const Context& context);
+    bool release_before_shutdown(const Context& context);
 
 private:
     NativeNasWaterRemoval removal_;

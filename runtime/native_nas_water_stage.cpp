@@ -684,6 +684,12 @@ bool NativeNasWaterStage::finish_solid_retirement(const NativeNasWaterRetirement
     return solid_retired_ && phase_.Same(context.phase) && api_.current(context.phase);
 }
 
+water_scene_graph::Owner::Observation NativeNasWaterStage::observe_collection(
+    const Phase& phase, NativeRangeReader read, void* context) const noexcept
+{
+    return owner_.Observe(phase, Read{read, context});
+}
+
 bool NativeNasWaterStage::owned() const noexcept
 {
     return solid_.Owned() || solid_.Quarantined() || keeper_.Owned() || keeper_.Quarantined()
@@ -713,7 +719,7 @@ bool NativeNasWaterStage::release_graphs(NativeRangeReader provider, void* conte
 
 bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, void* context)
 {
-    if (state_ == State::waiting) {
+    if (state_ == State::waiting || shutdown_released_) {
         return true;
     }
     // An attempted native create needs an explicit retirement receipt, even
@@ -736,6 +742,28 @@ bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, vo
     original_retired_ = liquid_prepare_attempted_ = liquid_prepared_ = solid_retired_ = false;
     state_ = State::waiting;
     return true;
+}
+
+bool NativeNasWaterStage::release_before_shutdown(
+    const NativeNasWaterRetirement::Context& context, water_scene_graph::Current pre_world,
+    NativeRangeReader read, void* opaque)
+{
+    if (state_ == State::waiting || shutdown_released_) {
+        return true;
+    }
+    if (!pre_world || !phase_.Same(context.phase) || context.observerThread != phase_.thread
+        || !context.world || !context.physicsOwner || !context.physicsQueue
+        || context.epoch != phase_.generation || !pre_world(context.phase)) {
+        return false;
+    }
+    if (!solid_.Attempted() && !liquid_.Attempted() && !original_retirement_.tracking()
+        && !solid_retirement_.tracking() && release(context.phase, read, opaque)) {
+        return true;
+    }
+    shutdown_released_ = original_retirement_.release_before_shutdown(context)
+        && solid_retirement_.release_before_shutdown(context)
+        && release_graphs(read, opaque);
+    return shutdown_released_;
 }
 
 }  // namespace pywel

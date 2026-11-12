@@ -5,6 +5,7 @@
 #include "native_nas_water_queue.hpp"
 #include "native_nas_water_scene.hpp"
 #include "native_nas_water_stage.hpp"
+#include "water_profile.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -18,6 +19,7 @@ namespace {
 
 using Queue = void (*)(void*);
 using Drain = std::uintptr_t (*)(void*);
+using GuardedConsumer = std::uintptr_t (*)(void*, float, float);
 using SceneInit = void (*)(void*, void*);
 using OwnerSet = void (*)(void*, void*);
 using OwnerRemove = std::uintptr_t (*)(void*, void*);
@@ -26,6 +28,7 @@ using Cleanup = std::uintptr_t (*)(void*);
 using DestroyTokens = void (*)(void*, const std::uint64_t*, std::uint32_t, std::uint32_t);
 Queue previous_queue = nullptr;
 Drain previous_drain = nullptr;
+GuardedConsumer previous_guarded_consumer = nullptr;
 SceneInit previous_scene_init = nullptr;
 OwnerSet previous_owner_set = nullptr;
 OwnerRemove previous_owner_remove = nullptr;
@@ -40,24 +43,45 @@ water_scene_lease::Native scene_api;
 NativeNasWaterSceneCapture scene_capture;
 NativeNasWaterStage stage;
 NativeNasWaterStage::Api stage_api;
+NativeNasWaterRetirement::Api retirement_api{};
+enum class Cycle { idle, registering_ice, canceling_ice, retiring_original, frozen,
+                   registering_liquid, retiring_ice, thawed, canceled, stopped };
+enum class Removal { none, original, solid, rollback };
+enum class WaterChoice { unchanged, solid, off };
+constinit std::atomic<Cycle> cycle{Cycle::idle};
+Removal pending_removal = Removal::none;
+bool enable_changes = false;
+constinit std::atomic<WaterChoice> choice{WaterChoice::unchanged};
 SRWLOCK scene_lock = SRWLOCK_INIT;
 
 struct CaptureWindow {
     water_pami::Phase phase;
     NativeNasWaterLineage lineage;
+    water_scene_graph::Owner::Observation collection{};
+    bool capture_source = true;
+};
+
+struct RetirementObservation {
+    NativeNasWaterRetirement::Context context;
+    water_scene_graph::Owner::Observation collection;
 };
 
 std::optional<CaptureWindow> capture_window;
+std::atomic<unsigned> observers{0};
+thread_local const RetirementObservation* retirement_observation = nullptr;
+thread_local std::uintptr_t removal_consumer = 0;
 constinit std::atomic<std::uintptr_t> captured_scene{0};
 constinit std::atomic<bool> installed{false};
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> foreign_shutdown{false};
 thread_local unsigned callback_depth = 0;
+thread_local unsigned guarded_depth = 0;
 thread_local const NativeNasWaterOwner* inside = nullptr;
 
 struct Callback {
-    Callback() noexcept { ++callback_depth; }
-    ~Callback() { --callback_depth; }
+    unsigned& depth;
+    explicit Callback(unsigned& nesting = callback_depth) noexcept : depth(nesting) { ++depth; }
+    ~Callback() { --depth; }
 };
 
 struct OwnerScope {
@@ -74,9 +98,43 @@ struct SceneLock {
     ~SceneLock() { ReleaseSRWLockExclusive(&scene_lock); }
 };
 
+struct Observer {
+    bool admitted = false;
+
+    explicit Observer(bool candidate = true) noexcept
+    {
+        if (!candidate) {
+            return;
+        }
+        const SceneLock lock;
+        if (capture_window && !foreign_shutdown.load(std::memory_order_acquire)) {
+            observers.fetch_add(1, std::memory_order_relaxed);
+            admitted = true;
+        }
+    }
+    ~Observer()
+    {
+        if (admitted) {
+            observers.fetch_sub(1, std::memory_order_release);
+        }
+    }
+};
+
+struct RetirementScope {
+    const RetirementObservation* previous = retirement_observation;
+    explicit RetirementScope(const RetirementObservation& observation) noexcept
+    {
+        retirement_observation = &observation;
+    }
+    ~RetirementScope() { retirement_observation = previous; }
+};
+
 void set_capture_window(std::optional<CaptureWindow> window) noexcept
 {
     const SceneLock lock;
+    if (window && capture_window && window->phase.Same(capture_window->phase)) {
+        return;
+    }
     capture_window = window;
 }
 
@@ -105,13 +163,16 @@ bool is_main(std::uint32_t thread) noexcept
     return copy_bytes(&main, image + 0x6ea5c78, sizeof(main)) && main == thread;
 }
 
-std::optional<NativeNasWaterLineage> current_lineage(std::uint32_t thread) noexcept
+std::uint64_t current_tls() noexcept
 {
     std::uint64_t tls = 0;
-    if (!copy_bytes(&tls, __readgsqword(0x58), sizeof(tls))) {
-        return std::nullopt;
-    }
-    return inspect_nas_water_lineage(image, thread, tls, read_bytes, nullptr);
+    copy_bytes(&tls, __readgsqword(0x58), sizeof(tls));
+    return tls;
+}
+
+std::optional<NativeNasWaterLineage> current_lineage(std::uint32_t thread) noexcept
+{
+    return inspect_nas_water_lineage(image, thread, current_tls(), read_bytes, nullptr);
 }
 
 bool admit(water_pami::Action action, const water_pami::Phase& phase) noexcept
@@ -141,7 +202,7 @@ bool source_current(std::uintptr_t scene, const water_pami::Phase& phase) noexce
         return false;
     }
     const SceneLock lock;
-    if (!capture_window || !capture_window->phase.Same(phase)
+    if (!capture_window || !capture_window->phase.Same(phase) || !capture_window->capture_source
         || foreign_shutdown.load(std::memory_order_acquire)
         || scene_capture.refresh(phase, read_bytes, nullptr) != NativeNasWaterSceneCapture::State::ready) {
         return false;
@@ -150,26 +211,22 @@ bool source_current(std::uintptr_t scene, const water_pami::Phase& phase) noexce
     return source && source->scene == scene;
 }
 
-void prepare_solid_graph(const water_pami::Phase& phase, const water_pami::Family& family)
+struct ReadySource {
+    NativeNasWaterScene scene;
+    const water_scene_lease::Lease* lease;
+};
+
+std::optional<ReadySource> ready_source(const water_pami::Phase& phase) noexcept
 {
-    const auto* donor = donors.solid_donor(phase);
-    if (!stage_api.current || !donor) {
-        return;
-    }
-    const water_scene_lease::Lease* lease = nullptr;
-    NativeNasWaterScene source{};
-    {
-        const SceneLock lock;
-        if (const auto* ready = scene_capture.ready_scene(phase)) {
-            source = *ready;
-            lease = scene_capture.ready_lease(phase);
+    const SceneLock lock;
+    if (capture_window && capture_window->capture_source && capture_window->phase.Same(phase)) {
+        if (const auto* scene = scene_capture.ready_scene(phase)) {
+            // Workers can revoke the capture. Only the native main thread
+            // releases the lease itself, outside of the lock.
+            return ReadySource{*scene, scene_capture.ready_lease(phase)};
         }
     }
-    // Only this main queue or its qualified drain releases the Scene lease.
-    // Worker callbacks can revoke it through source_current while we stage.
-    if (lease) {
-        stage.prepare(stage_api, phase, source, *lease, *donor, family, read_bytes, nullptr);
-    }
+    return std::nullopt;
 }
 
 std::uint32_t native_error()
@@ -203,11 +260,14 @@ bool completion_current(const NativeNasWaterRegistration::Target& target) noexce
 std::uintptr_t completion_entry(void* owner, void* context, const void* args, std::uint8_t result)
 {
     const auto error = GetLastError();
+    const Observer observer;
     auto& ice = stage.registration();
     auto& liquid = stage.liquid_registration();
     const auto address = reinterpret_cast<std::uintptr_t>(args);
-    const auto ice_observed = ice.completion_enter(address, result, completion_current, read_bytes, nullptr);
-    const auto liquid_observed = liquid.completion_enter(address, result, completion_current, read_bytes, nullptr);
+    const auto ice_observed = observer.admitted
+        ? ice.completion_enter(address, result, completion_current, read_bytes, nullptr) : std::nullopt;
+    const auto liquid_observed = observer.admitted
+        ? liquid.completion_enter(address, result, completion_current, read_bytes, nullptr) : std::nullopt;
     SetLastError(error);
     const auto returned = previous_completion(owner, context, args, result);
     const auto forwarded_error = GetLastError();
@@ -225,18 +285,19 @@ void scene_init_entry(void* scene, void* info)
 {
     previous_scene_init(scene, info);
     const auto error = GetLastError();
+    const Observer observer;
     const auto address = reinterpret_cast<std::uintptr_t>(scene);
-    if (installed.load(std::memory_order_acquire)) {
+    if (observer.admitted && installed.load(std::memory_order_acquire)) {
         stage.registration().initialized(address, completion_current);
         stage.liquid_registration().initialized(address, completion_current);
     }
-    if (installed.load(std::memory_order_acquire) && !inside
+    if (observer.admitted && installed.load(std::memory_order_acquire) && !inside
         && !foreign_shutdown.load(std::memory_order_acquire)
         && !captured_scene.load(std::memory_order_acquire)
         && inspect_nas_water_scene(image, address, read_bytes, nullptr)) {
         const SceneLock lock;
         const auto current = inspect_nas_water_default_lineage(image, read_bytes, nullptr);
-        if (capture_window && current && *current == capture_window->lineage
+        if (capture_window && capture_window->capture_source && current && *current == capture_window->lineage
             && !foreign_shutdown.load(std::memory_order_acquire)
             && scene_capture.capture(capture_window->phase, GetCurrentThreadId(), image,
                                      address, scene_api, read_bytes, nullptr)) {
@@ -252,7 +313,7 @@ void owner_set_entry(void* scene, void* owner)
     const auto address = reinterpret_cast<std::uintptr_t>(scene);
     if (address && captured_scene.load(std::memory_order_acquire) == address) {
         const SceneLock lock;
-        if (capture_window) {
+        if (capture_window && capture_window->capture_source) {
             std::uintptr_t cell = 0;
             if (copy_bytes(&cell, reinterpret_cast<std::uintptr_t>(owner), sizeof(cell))) {
                 scene_capture.owner_changing(address, cell);
@@ -265,23 +326,62 @@ void owner_set_entry(void* scene, void* owner)
     previous_owner_set(scene, owner);
 }
 
-std::optional<NativeNasWaterRetirement::Context> retirement_context() noexcept
+NativeNasWaterRetirement::Context retirement_context(
+    const water_pami::Phase& phase, const NativeNasWaterLineage& lineage) noexcept
 {
-    std::uint64_t tls = 0;
-    if (!installed.load(std::memory_order_acquire) || foreign_shutdown.load(std::memory_order_acquire)
-        || !copy_bytes(&tls, __readgsqword(0x58), sizeof(tls))) {
+    return {phase, lineage.world + 0x18, lineage.physics_owner, lineage.physics_queue,
+            phase.generation, GetCurrentThreadId()};
+}
+
+std::optional<RetirementObservation> observe_retirement() noexcept
+{
+    if (!installed.load(std::memory_order_acquire) || foreign_shutdown.load(std::memory_order_acquire)) {
         return std::nullopt;
     }
-    const auto lineage = inspect_nas_water_observer_lineage(image, tls, read_bytes, nullptr);
+    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr);
     const SceneLock lock;
     if (!lineage || !capture_window || *lineage != capture_window->lineage
-        || foreign_shutdown.load(std::memory_order_acquire)) {
+        || !capture_window->collection.cell) {
         return std::nullopt;
     }
-    return NativeNasWaterRetirement::Context{
-        capture_window->phase, lineage->world + 0x18, lineage->physics_owner, lineage->physics_queue,
-        capture_window->phase.generation, GetCurrentThreadId(),
+    return RetirementObservation{
+        retirement_context(capture_window->phase, *lineage), capture_window->collection,
     };
+}
+
+bool retirement_current(const water_retirement::Lineage& expected,
+                        const NativeNasWaterRetirement::Context& context) noexcept
+{
+    // Journal predicates run under the journal mutex. Recheck the selected
+    // World and weak collection directly, without acquiring the capture lock.
+    if (!retirement_observation || foreign_shutdown.load(std::memory_order_acquire)
+        || !expected.collection || !retirement_observation->context.Same(context)
+        || retirement_observation->context.observerThread != context.observerThread
+        || context.observerThread != GetCurrentThreadId()) {
+        return false;
+    }
+    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr);
+    return lineage && context.Same(retirement_context(context.phase, *lineage))
+        && retirement_observation->collection.Collection(copy_bytes) == expected.collection;
+}
+
+bool removal_eligible(std::uintptr_t scene, std::uintptr_t collection, const water_pami::Phase& phase) noexcept
+{
+    if (!scene || !collection || !retirement_observation || !admit(water_pami::Action::Inspect, phase)) {
+        return false;
+    }
+    const auto& context = retirement_observation->context;
+    return phase.Same(context.phase) && retirement_current({context, scene, collection, scene}, context)
+        && (pending_removal != Removal::original || source_current(scene, phase));
+}
+
+bool removal_guarded(std::uintptr_t scene, std::uintptr_t collection, const water_pami::Phase& phase) noexcept
+{
+    return removal_consumer
+        && (pending_removal != Removal::original || choice.load(std::memory_order_acquire) == WaterChoice::solid)
+        && removal_eligible(scene, collection, phase)
+        && in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return,
+                                       removal_consumer, collection, phase, read_bytes, nullptr);
 }
 
 struct NativeOwnerCall {
@@ -310,11 +410,13 @@ std::uintptr_t owner_remove_entry(void* collection, void* scene)
     }
     auto* retirement = stage.original_retirement().tracks(address) ? &stage.original_retirement()
         : stage.solid_retirement().tracks(address) ? &stage.solid_retirement() : nullptr;
+    const Observer observer(retirement != nullptr);
     NativeOwnerCall call{collection, scene, error};
-    if (retirement) {
-        if (const auto context = retirement_context()) {
-            const auto result = retirement->forward_owner(*context, reinterpret_cast<std::uintptr_t>(collection),
-                                                          address, forward_owner_call, &call);
+    if (observer.admitted && retirement) {
+        if (const auto observation = observe_retirement()) {
+            const RetirementScope scope(*observation);
+            const auto result = retirement->forward_owner(observation->context,
+                reinterpret_cast<std::uintptr_t>(collection), address, forward_owner_call, &call);
             SetLastError(result.error);
             return result.value;
         }
@@ -327,8 +429,10 @@ std::uintptr_t forward_cleanup(void* attachment, std::uintptr_t caller, Cleanup 
 {
     const auto error = GetLastError();
     if (caller == image + water_cold_tokens::CleanupCallerRva && NativeNasWaterRetirement::observing_cleanup()) {
-        if (const auto context = retirement_context()) {
-            NativeNasWaterRetirement::collect_cleanup(*context, reinterpret_cast<std::uintptr_t>(attachment), caller - image);
+        if (const auto observation = observe_retirement()) {
+            const RetirementScope scope(*observation);
+            NativeNasWaterRetirement::collect_cleanup(observation->context,
+                reinterpret_cast<std::uintptr_t>(attachment), caller - image);
         }
     }
     SetLastError(error);
@@ -356,10 +460,10 @@ __declspec(noinline) void forward_observed_destroy(
     previous_destroy_tokens(world, tokens, count, category);
     const auto forwarded_error = GetLastError();
     if (copied) {
-        if (const auto after = retirement_context()) {
+        if (const auto after = observe_retirement()) {
             const auto receiver = reinterpret_cast<std::uintptr_t>(world);
-            stage.original_retirement().destroyed(before, *after, receiver, batch);
-            stage.solid_retirement().destroyed(before, *after, receiver, batch);
+            stage.original_retirement().destroyed(before, after->context, receiver, batch);
+            stage.solid_retirement().destroyed(before, after->context, receiver, batch);
         }
     }
     SetLastError(forwarded_error);
@@ -368,10 +472,12 @@ __declspec(noinline) void forward_observed_destroy(
 void destroy_tokens_entry(void* world, const std::uint64_t* tokens, std::uint32_t count, std::uint32_t category)
 {
     const auto error = GetLastError();
-    if (count && count <= nas_water_retirement_token_limit
-        && (stage.original_retirement().tracking() || stage.solid_retirement().tracking())) {
-        if (const auto before = retirement_context(); before && before->world == reinterpret_cast<std::uintptr_t>(world)) {
-            forward_observed_destroy(world, tokens, count, category, *before, error);
+    const Observer observer(count && count <= nas_water_retirement_token_limit
+        && (stage.original_retirement().tracking() || stage.solid_retirement().tracking()));
+    if (observer.admitted) {
+        if (const auto before = observe_retirement();
+            before && before->context.world == reinterpret_cast<std::uintptr_t>(world)) {
+            forward_observed_destroy(world, tokens, count, category, before->context, error);
             return;
         }
     }
@@ -384,9 +490,18 @@ void refresh_scene(const CaptureWindow& window)
     {
         const SceneLock lock;
         if (!capture_window || !capture_window->phase.Same(window.phase)
+            || !capture_window->capture_source || stage.original_retirement().attempted()
             || foreign_shutdown.load(std::memory_order_acquire)
             || scene_capture.refresh(window.phase, read_bytes, nullptr)
             != NativeNasWaterSceneCapture::State::invalidated) {
+            return;
+        }
+        if (cycle != Cycle::idle) {
+            // A naturally streamed removal cannot serve as our rollback
+            // baseline. Retain any attempted native graph for pre-World drain.
+            capture_window->capture_source = false;
+            cycle = Cycle::stopped;
+            pending_removal = Removal::none;
             return;
         }
         capture_window.reset();
@@ -403,6 +518,189 @@ void refresh_scene(const CaptureWindow& window)
     } else {
         donors.close();
     }
+}
+
+void release_retired_source(const water_pami::Phase& phase)
+{
+    {
+        const SceneLock lock;
+        if (!capture_window || !capture_window->phase.Same(phase)) {
+            return;
+        }
+        capture_window->capture_source = false;
+    }
+    // Keep publishing the collection and World for the liquid graph and its
+    // completion callbacks, even though the original Scene has retired.
+    scene_capture.release(phase);
+}
+
+void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
+                   const water_pami::Family& family)
+{
+    using Add = NativeNasWaterRegistration::Add;
+    using Gate = NativeNasWaterCollisionGate;
+    const auto mode = choice.load(std::memory_order_acquire);
+    const auto& phase = window.phase;
+    pending_removal = Removal::none;
+
+    if (cycle == Cycle::idle) {
+        const auto source = mode == WaterChoice::solid ? ready_source(phase) : std::nullopt;
+        if (!source || stage.prepare(stage_api, phase, source->scene, *source->lease, donor, family,
+                                     read_bytes, nullptr) != NativeNasWaterStage::State::staged) {
+            return;
+        }
+        const auto witness = stage.observe_collection(phase, read_bytes, nullptr);
+        if (!witness.cell || choice.load(std::memory_order_acquire) != WaterChoice::solid) {
+            return;
+        }
+        if (stage.submit(phase, family, read_bytes, nullptr) || stage.registration().receipt().factory_attempted) {
+            const SceneLock lock;
+            if (capture_window && capture_window->phase.Same(phase)) {
+                capture_window->collection = witness;
+            }
+            cycle = Cycle::registering_ice;
+        }
+        return;
+    }
+
+    const auto observation = observe_retirement();
+    if (!observation || !observation->context.phase.Same(phase)) {
+        return;
+    }
+    const RetirementScope scope(*observation);
+    const auto& context = observation->context;
+
+    switch (cycle.load(std::memory_order_relaxed)) {
+    case Cycle::registering_ice: {
+        const auto source = ready_source(phase);
+        const auto receipt = stage.registration().receipt();
+        if (!source) {
+            break;
+        }
+        if (mode != WaterChoice::solid || receipt.add != Add::accepted || !receipt.factory_returned_scene) {
+            cycle = Cycle::canceling_ice;
+        } else if (stage.prepare_original_retirement(retirement_api, context, *source->lease, donor, family,
+                                                     read_bytes, nullptr)) {
+            pending_removal = Removal::original;
+        }
+        break;
+    }
+    case Cycle::canceling_ice: {
+        const auto source = ready_source(phase);
+        if (!source) {
+            break;
+        }
+        if (stage.discard_detached_solid(phase, *source->lease, read_bytes, nullptr)
+            || stage.finish_solid_retirement(context)) {
+            cycle = Cycle::canceled;
+        } else if (stage.prepare_solid_rollback(retirement_api, context, *source->lease, read_bytes, nullptr)) {
+            pending_removal = Removal::rollback;
+        }
+        break;
+    }
+    case Cycle::retiring_original:
+        if (stage.finish_original_retirement(context)
+            && stage.solid_readiness(phase, donor, family, read_bytes, nullptr).gate == Gate::ready) {
+            release_retired_source(phase);
+            cycle = Cycle::frozen;
+        }
+        break;
+    case Cycle::frozen:
+        if (mode == WaterChoice::off && stage.prepare_liquid(phase, read_bytes, nullptr)
+            && (stage.submit_liquid(phase, read_bytes, nullptr)
+                || stage.liquid_registration().receipt().factory_attempted)) {
+            cycle = Cycle::registering_liquid;
+        }
+        break;
+    case Cycle::registering_liquid:
+        if (const auto receipt = stage.liquid_registration().receipt();
+            receipt.add != Add::accepted || !receipt.factory_returned_scene) {
+            cycle = Cycle::stopped;
+        } else if (stage.prepare_solid_retirement(retirement_api, context, read_bytes, nullptr)) {
+            pending_removal = Removal::solid;
+        }
+        break;
+    case Cycle::retiring_ice:
+        if (stage.finish_solid_retirement(context)
+            && stage.liquid_readiness(phase, read_bytes, nullptr).gate == Gate::ready) {
+            cycle = Cycle::thawed;
+        }
+        break;
+    case Cycle::idle:
+    case Cycle::canceled:
+    case Cycle::thawed:
+    case Cycle::stopped:
+        break;
+    }
+}
+
+void consume_removal(std::uintptr_t consumer, std::uintptr_t caller)
+{
+    const auto thread = GetCurrentThreadId();
+    if (!installed.load(std::memory_order_acquire) || !enable_changes || inside || guarded_depth != 1
+        || caller != image + nas_water_guarded_consumer_return || !is_main(thread)
+        || pending_removal == Removal::none) {
+        return;
+    }
+    const auto lineage = current_lineage(thread);
+    const auto observation = observe_retirement();
+    const auto* resources = current_nas_water_resources();
+    if (!lineage || !observation || !resources) {
+        return;
+    }
+    const auto& context = observation->context;
+    const auto collection = observation->collection.Collection(copy_bytes);
+    const NativeNasWaterOwner owner{context.phase.manager, thread, *lineage};
+    if (!in_nas_water_removal_window(image, caller, consumer, collection, context.phase, read_bytes, nullptr)
+        || !donors.enter_guarded(owner, context.phase)) {
+        return;
+    }
+
+    const OwnerScope owner_scope(owner);
+    const RetirementScope observation_scope(*observation);
+    struct GuardedRemoval {
+        explicit GuardedRemoval(std::uintptr_t address) noexcept { removal_consumer = address; }
+        ~GuardedRemoval() { removal_consumer = 0; }
+    };
+    const GuardedRemoval guard(consumer);
+    const auto source = ready_source(context.phase);
+    if (pending_removal == Removal::original && source) {
+        const auto* donor = donors.solid_donor(context.phase);
+        if (donor && stage.submit_original_retirement(context, *source->lease, *donor,
+                *resources->pami_family(3), read_bytes, nullptr)) {
+            cycle = Cycle::retiring_original;
+            pending_removal = Removal::none;
+        }
+    } else if (pending_removal == Removal::solid) {
+        if (stage.submit_solid_retirement(context, read_bytes, nullptr)) {
+            cycle = Cycle::retiring_ice;
+            pending_removal = Removal::none;
+        }
+    } else if (pending_removal == Removal::rollback && source
+               && stage.submit_solid_rollback(context, *source->lease, read_bytes, nullptr)) {
+        pending_removal = Removal::none;
+    }
+}
+
+std::uintptr_t guarded_consumer_entry(void* context, float first, float second)
+{
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto incoming_error = GetLastError();
+    const Callback callback(guarded_depth);
+    SetLastError(incoming_error);
+    const auto result = previous_guarded_consumer(context, first, second);
+    const auto error = GetLastError();
+    try {
+        consume_removal(reinterpret_cast<std::uintptr_t>(context), caller);
+    } catch (...) {
+        // Never dispatch a second native removal after an uncertain attempt.
+        if (is_main(GetCurrentThreadId())) {
+            cycle = Cycle::stopped;
+            pending_removal = Removal::none;
+        }
+    }
+    SetLastError(error);
+    return result;
 }
 
 void queue_entry(void* manager)
@@ -440,9 +738,14 @@ void queue_entry(void* manager)
             try {
                 const auto& solid = *resources->pami_family(3);
                 donors.prepare(api, *resources->pami_family(0), solid);
-                prepare_solid_graph(window->phase, solid);
-                // Submission stays disabled until collision readiness and
-                // native retirement can complete a reversible transaction.
+                if (const auto* donor = donors.solid_donor(window->phase)) {
+                    if (enable_changes) {
+                        advance_cycle(*window, *donor, solid);
+                    } else if (const auto source = ready_source(window->phase); source && stage_api.current) {
+                        stage.prepare(stage_api, window->phase, source->scene, *source->lease,
+                                      *donor, solid, read_bytes, nullptr);
+                    }
+                }
             } catch (...) {
                 // Preserve any explicitly owned partial reference for the native drain.
             }
@@ -473,8 +776,18 @@ std::uintptr_t drain_entry(void* queue)
                     const OwnerScope scope(*donors.draining_owner());
                     captured_scene.store(0, std::memory_order_release);
                     const auto phase = donors.draining_phase();
-                    scene_released = stage.release(phase, read_bytes, nullptr)
-                        && scene_capture.release(phase);
+                    if (cycle != Cycle::idle) {
+                        cycle = Cycle::stopped;
+                        pending_removal = Removal::none;
+                    }
+                    if (!observers.load(std::memory_order_acquire)) {
+                        const auto context = retirement_context(phase, *lineage);
+                        const auto pre_world = +[](const water_pami::Phase& p) {
+                            return admit(water_pami::Action::Release, p);
+                        };
+                        scene_released = stage.release_before_shutdown(context, pre_world, read_bytes, nullptr)
+                            && scene_capture.release(phase);
+                    }
                     if (scene_released) {
                         donors.release();
                     }
@@ -532,7 +845,40 @@ Function target(const Entry& entry) noexcept
 
 }  // namespace
 
-bool install_nas_water_donors(bool prepare_solid) noexcept
+const char* nas_water_profile_status() noexcept
+{
+    if (!installed.load(std::memory_order_acquire) || !enable_changes) {
+        return "Live water changes are unavailable in this session.";
+    }
+    switch (cycle.load(std::memory_order_acquire)) {
+    case Cycle::idle: return "Nas River test. Save Solid at the authored height to freeze the river.";
+    case Cycle::registering_ice: return "Waiting for the Nas River ice surface and collision.";
+    case Cycle::canceling_ice: return "Canceling ice and preserving the original river.";
+    case Cycle::retiring_original: return "Waiting for the original river surface to retire.";
+    case Cycle::frozen: return "Nas River is frozen. Save Off at the authored height to thaw it.";
+    case Cycle::registering_liquid: return "Waiting for the restored Nas River surface and collision.";
+    case Cycle::retiring_ice: return "Waiting for the ice surface to retire.";
+    case Cycle::thawed: return "Nas River thawed at its authored height.";
+    case Cycle::canceled: return "Nas River freeze canceled.";
+    case Cycle::stopped: return "Nas River test stopped.";
+    }
+    return "";
+}
+
+void request_nas_water_profile(const WaterPreferences& preferences) noexcept
+{
+    WaterChoice next = WaterChoice::unchanged;
+    if (preferences.fixed_level_offset.value_or(0) == 0) {
+        if (preferences.fixed_ice == IceCover::solid) {
+            next = WaterChoice::solid;
+        } else if (preferences.fixed_ice == IceCover::open) {
+            next = WaterChoice::off;
+        }
+    }
+    choice.store(next, std::memory_order_release);
+}
+
+bool install_nas_water_donors(bool prepare_solid, bool live_changes) noexcept
 {
     if (attempted.test_and_set(std::memory_order_acq_rel) || !current_nas_water_resources()) {
         return false;
@@ -555,7 +901,7 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         return false;
     }
 
-    if (prepare_solid) {
+    if (prepare_solid || live_changes) {
         stage_api = {image, scene_api, stage_current, source_current,
                      target<water_scene_graph::Api::Type>(scene_metadata),
                      target<water_scene_graph::Api::Clone>(scene_clone),
@@ -580,6 +926,22 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
 
     const bool retirement_ready = registration_ready && matches_nas_water_removal_image(image, read_bytes, nullptr)
         && matches_nas_water_retirement_image(image, read_bytes, nullptr);
+    if (live_changes) {
+        if (!retirement_ready || !stage_api.get_transform) {
+            return false;
+        }
+        retirement_api = {
+            {image, scene_api, reinterpret_cast<NativeNasWaterRemoval::Api::Weak>(image + nas_water_weak_object_rva),
+             stage_api.quiescent, reinterpret_cast<NativeNasWaterRemoval::Api::Owner>(image + nas_water_scene_owner_rva),
+             reinterpret_cast<NativeNasWaterRemoval::Api::Remove>(image + nas_water_scene_remove_rva),
+             stage_current, removal_eligible, removal_guarded},
+            {copy_bytes, retirement_current, scene_api.sceneVt, api.meshVt,
+             image + nas_water_cold_vtable_rva, image + nas_water_summer_vtable_rva,
+             nullptr, retirement_current, water_cold_tokens::Layout::SingleToken20405,
+             water_cold_tokens::CleanupCallerRva},
+        };
+        enable_changes = true;
+    }
     const auto init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return false;
@@ -600,8 +962,10 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         Hook{reinterpret_cast<void*>(image + nas_water_cold_cleanup_rva), reinterpret_cast<void*>(cold_cleanup_entry)},
         Hook{reinterpret_cast<void*>(image + nas_water_summer_cleanup_rva), reinterpret_cast<void*>(summer_cleanup_entry)},
         Hook{reinterpret_cast<void*>(image + nas_water_destroy_rva), reinterpret_cast<void*>(destroy_tokens_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_guarded_consumer_rva),
+             reinterpret_cast<void*>(guarded_consumer_entry)},
     };
-    const std::size_t hook_count = retirement_ready ? 10 : registration_ready ? 7 : 5;
+    const std::size_t hook_count = live_changes ? 11 : retirement_ready ? 10 : registration_ready ? 7 : 5;
     auto hooks = std::span{hook_storage}.first(hook_count);
     std::size_t created = 0;
     for (auto& hook : hooks) {
@@ -632,6 +996,9 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         previous_cold_cleanup = reinterpret_cast<Cleanup>(hooks[7].previous);
         previous_summer_cleanup = reinterpret_cast<Cleanup>(hooks[8].previous);
         previous_destroy_tokens = reinterpret_cast<DestroyTokens>(hooks[9].previous);
+    }
+    if (live_changes) {
+        previous_guarded_consumer = reinterpret_cast<GuardedConsumer>(hooks[10].previous);
     }
 
     // The reader pins this module. If a hook entered before a partial enable

@@ -112,8 +112,14 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                     const auto& water = status.water_preferences;
                     const bool prepare_solid = water && water->fixed_ice == pywel::IceCover::solid
                         && water->fixed_level_offset.value_or(0) == 0;
-                    status.nas_water_status = pywel::install_nas_water_donors(prepare_solid)
-                        ? "paired reader and donor queue active" : "paired reader active, donor queue refused";
+#ifdef PYWEL_NAS_WATER_LIVE
+                    const bool live_changes = true;
+#else
+                    const bool live_changes = false;
+#endif
+                    status.nas_water_status = pywel::install_nas_water_donors(prepare_solid, live_changes)
+                        ? (live_changes ? "private Nas River controls active" : "paired reader and donor queue active")
+                        : "paired reader active, donor queue refused";
                 }
 #endif
             }

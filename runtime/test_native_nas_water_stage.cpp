@@ -942,6 +942,28 @@ void verify_stage_retirement(Fixture& state)
         && std::ranges::find(state.destroyed, solid) != state.destroyed.end()
         && std::ranges::find(state.destroyed, liquid) == state.destroyed.end(),
         "thaw completes only after ice retirement and keeps the liquid graph resident");
+
+    const auto observed_collection = state.stage.observe_collection(phase, read_range, nullptr);
+    need(observed_collection.Collection(read) == original_collection,
+         "retained collection outlives the original Scene's owner slot");
+    state.put(observed_collection.cell + 8, std::uintptr_t{0});
+    need(!observed_collection.Collection(read), "the witness refuses a replaced weak cell");
+    state.put(observed_collection.cell + 8, observed_collection.header);
+    const auto release = [&](const NativeNasWaterRetirement::Context& context, water_scene_graph::Current allow) {
+        return state.stage.release_before_shutdown(context, allow, read_range, nullptr);
+    };
+    const auto other_thread = [&] {
+        auto context = retirement_phase;
+        ++context.observerThread;
+        return context;
+    }();
+    need(!release(other_thread, current) && !release(retirement_phase, +[](const Phase&) { return false; })
+        && state.stage.owned(), "unqualified drain preserves the resident graph");
+    need(release(retirement_phase, current) && !state.stage.owned() && state.removal_calls == 2,
+         "qualified pre-World drain releases plugin leases without another native removal");
+    const auto released = state.destroyed.size();
+    need(release(retirement_phase, current) && state.destroyed.size() == released,
+         "replayed pre-World drain cannot release any native request twice");
 }
 
 void verify_precommit_rollback()

@@ -55,6 +55,21 @@ class Owner {
         return h-0x28;
     }
 public:
+    // Read-only copy of the retained weak reference. The host must keep the
+    // native request alive until all users of the copy have left.
+    struct Observation {
+        uintptr_t cell=0, header=0, type=0;
+        template<class Read> uintptr_t Collection(Read read) const {
+            OwnerApi ownerApi{};
+            ownerApi.ownerVt=type;
+            return Resolve(ownerApi,cell,header,read);
+        }
+    };
+
+    template<class Read> Observation Observe(const Phase& phase,Read read) const {
+        return Collection(phase,read) ? Observation{cell_,header_,api_.ownerVt} : Observation{};
+    }
+
     Owner()=default;Owner(const Owner&)=delete;Owner& operator=(const Owner&)=delete;
     bool Owned()const{return owned_;}
     bool Quarantined()const{return quarantined_;}
