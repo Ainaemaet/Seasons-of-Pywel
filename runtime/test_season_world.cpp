@@ -1865,6 +1865,54 @@ struct WaterSourceFixture {
         require(first && first->scene_generation == 1 && first->resource == retained.resource,
                 "Scene generation did not flow through named PAMI source decoding");
         require(!trace.current(copy.scene_generation, copy, owner.link, owner.header), "caller Scene generation admitted");
+        std::array<PamiResourceLifetime, 2> pami_slots{};
+        NativeWaterPamiLifetimeTrace pami(copy.image_base, pami_slots);
+        auto selected_resource = retained;
+        auto selector_copy = copy;
+        selector_copy.initialization_return_rva = 0;
+        const NativeWaterMeshSelectorReturn selector{0x36e3d31, copy.mesh.address};
+        const auto observe_source = [&](NativeWaterMeshSelectorReturn event) {
+            return trace.current_at_selector(1, event, selector_copy, owner.link, owner.header, pami, selected_resource);
+        };
+        require(!observe_source(selector), "an unobserved PAMI parent qualified the selected Mesh");
+        const auto parent_address = retained.parent.address;
+        require(pami.constructed(water_pami_constructed, parent_address, retained.parent),
+                "the typed PAMI parent did not establish a lifetime");
+        const auto resource = pami.sample(retained.resource.header);
+        require(resource && resource->generation == 1, "the retained PAMI generation was not sampled");
+        selected_resource.resource = *resource;
+        const auto at_selector = observe_source(selector);
+        require(at_selector && at_selector->resource == *resource && at_selector->scene_generation == first->scene_generation,
+                "current Scene and PAMI were not joined before native attachment initialization returned");
+        require(!observe_source({selector.rva, selector.mesh + 8}), "another Mesh supplied the current Scene");
+        require(!observe_source({0x36e3d2c, selector.mesh}), "selector call entry admitted as a completed selection");
+        parent[0x58] = 4;
+        require(!observe_source(selector), "unready retained PAMI was admitted");
+        parent[0x58] = 5;
+        const auto path_byte = at_selector->pami_path.size() - 6;
+        const auto original = parent_path[path_byte];
+        parent_path[path_byte] = original == '0' ? '1' : '0';
+        require(!observe_source(selector), "different ready PAMI path matched the Mesh");
+        parent_path[path_byte] = original;
+        require(pami.retire(water_pami_destroy, parent_address) && !observe_source(selector),
+                "retired PAMI remained available to a current Scene");
+        require(pami.constructed(water_pami_constructed, parent_address, retained.parent)
+                && !observe_source(selector), "same-address PAMI reused the earlier generation");
+        const auto reused_resource = pami.sample(retained.resource.header);
+        require(reused_resource && reused_resource->generation == 2, "reconstructed PAMI lacked a new generation");
+        selected_resource.resource = *reused_resource;
+        require(observe_source(selector).has_value(), "fresh PAMI generation refused after reuse");
+        auto second_parent = retained.parent;
+        second_parent.address += 0x1000;
+        auto overflow_parent = second_parent;
+        overflow_parent.address += 0x1000;
+        require(pami.constructed(water_pami_constructed, second_parent.address, second_parent)
+                && !pami.constructed(water_pami_constructed, overflow_parent.address, overflow_parent)
+                && !pami.sample(overflow_parent.address + 0x28)
+                && observe_source(selector).has_value(), "full parent storage invalidated existing or issued an untracked lifetime");
+        pami.report_loss();
+        require(!observe_source(selector) && !pami.sample(second_parent.address + 0x28),
+                "lost parent events left resource generations usable");
         owner_header[0x15] = 1;
         require(!trace.current(1, copy, owner.link, owner.header), "retired stream owner admitted");
         owner_header[0x15] = 0;
@@ -1886,6 +1934,62 @@ struct WaterSourceFixture {
         trace.report_loss();
         require(!trace.current(4, copy, owner.link, owner.header), "lost Scene observation kept its source");
         put(scene, 0x78, std::uint64_t{0});
+    }
+
+    void verify_attachment_lifetimes(ObservedWaterSource source, NativeWaterAttachmentCopy primary,
+                                     NativeWaterAttachmentCopy companion, std::array<std::uint8_t, 0x1b8>& cold)
+    {
+        NativeWaterAttachmentLifetimeTrace primary_trace(NativeWaterAttachmentRole::cold);
+        NativeWaterAttachmentLifetimeTrace companion_trace(NativeWaterAttachmentRole::summer);
+        require(!primary_trace.current(source, primary), "unobserved primary attachment admitted");
+        const auto first = primary_trace.select(source, primary);
+        const auto summer = companion_trace.select(source, companion);
+        require(first && summer && first->generation == 1 && summer->generation == 1,
+                "typed Mesh slots did not establish lifetimes");
+        primary.attachment_generation = first->generation;
+        companion.attachment_generation = summer->generation;
+        require(primary_trace.current(source, primary) == first && companion_trace.current(source, companion) == summer,
+                "fresh typed Mesh slots did not revalidate");
+        require(primary_trace.select(source, primary) == first, "unchanged Mesh selection replaced the lifetime");
+        require(!primary_trace.retire(water_summer_cleanup, first->address), "wrong attachment role retired the primary");
+        require(!primary_trace.retire(water_mesh_release_primary, primary.mesh.address + 0x248),
+                "companion slot retired the primary");
+
+        constexpr std::uint64_t token = 0x340a921;
+        put(cold, 0x1b0, token);
+        const auto captured = match_native_water_token_write(*first,
+            {0x3a03ba9, first->generation, 1, token, {first->address, cold}, {}});
+        require(captured && captured->attachment == *first, "fresh token did not inherit the selected generation");
+        require(primary_trace.retire(water_cold_cleanup, first->address)
+                && !primary_trace.current(source, primary), "native cleanup left the prior token lifetime usable");
+        const auto reused = primary_trace.select(source, primary);
+        require(reused && reused->generation == 2 && !primary_trace.current(source, primary),
+                "the same address reused a retired primary generation");
+        require(!match_native_water_token_write(*reused,
+            {0x3a03ba9, first->generation, 1, token, {first->address, cold}, {}}),
+                "retired token store was matched to a new generation");
+        require(companion_trace.retire(water_mesh_release_companion, companion.mesh.address + 0x248)
+                && !companion_trace.current(source, companion), "companion release kept its generation");
+        require(companion_trace.select(source, companion).has_value()
+                && companion_trace.retire(water_summer_destroy, companion.attachment.address),
+                "typed destructor did not retire the companion");
+
+        ++source.scene_generation;
+        primary.scene_generation = source.scene_generation;
+        require(!primary_trace.current(source, primary), "earlier Scene supplied the current attachment");
+        const auto moved_scene = primary_trace.select(source, primary);
+        require(moved_scene && moved_scene->generation == 3, "new Scene did not mint a fresh attachment");
+        ++source.resource.generation;
+        primary.resource_generation = source.resource.generation;
+        const auto new_resource = primary_trace.select(source, primary);
+        require(new_resource && new_resource->generation == 4, "new PAMI generation retained the old attachment generation");
+        require(primary_trace.retire(water_mesh_destroy, primary.mesh.address) && !primary_trace.active_generation(),
+                "Mesh destructor kept an attachment");
+        require(primary_trace.select(source, primary).has_value(), "fresh selection after destruction failed");
+        primary.selector_return_rva = 0;
+        require(!primary_trace.select(source, primary) && !primary_trace.active_generation(),
+                "unqualified selection kept an active attachment");
+        put(cold, 0x1b0, std::numeric_limits<std::uint64_t>::max());
     }
 
     void verify_attachment_selection(const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery)
@@ -1920,6 +2024,7 @@ struct WaterSourceFixture {
                 "typed primary slot was refused");
         require(summer_identity && summer_identity->role == NativeWaterAttachmentRole::summer,
                 "typed companion slot was refused");
+        verify_attachment_lifetimes(*source, selected, companion, cold);
         verify_token_writes(*source, asset, delivery, *cold_identity, *summer_identity, cold, summer);
 
         auto invalid = selected;

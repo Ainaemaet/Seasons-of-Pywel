@@ -13,6 +13,34 @@ struct PamiResourceLifetime {
     bool operator==(const PamiResourceLifetime&) const = default;
 };
 
+struct RetainedPamiCopy;
+
+inline constexpr std::uint32_t water_pami_constructed = 0x3a37da6;
+inline constexpr std::uint32_t water_pami_destroy = 0x109ac140;
+
+bool matches_native_water_pami_lifecycle_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// The serialized observer keeps one generation per PAMI parent, even if
+// several Meshes retain it. Its caller supplies dedicated, bounded storage.
+class NativeWaterPamiLifetimeTrace {
+public:
+    NativeWaterPamiLifetimeTrace(std::uint64_t image, std::span<PamiResourceLifetime> storage) noexcept;
+    NativeWaterPamiLifetimeTrace(const NativeWaterPamiLifetimeTrace&) = delete;
+    NativeWaterPamiLifetimeTrace& operator=(const NativeWaterPamiLifetimeTrace&) = delete;
+
+    bool constructed(std::uint32_t rva, std::uint64_t parent, CopiedNativeBytes copy) noexcept;
+    bool retire(std::uint32_t rva, std::uint64_t parent) noexcept;
+    std::optional<PamiResourceLifetime> sample(std::uint64_t header) const noexcept;
+    std::optional<std::string_view> current_path(const RetainedPamiCopy& copy) const noexcept;
+    void report_loss() noexcept;
+
+private:
+    const std::uint64_t image_;
+    const std::span<PamiResourceLifetime> slots_;
+    std::uint64_t generation_ = 0;
+};
+
 struct NativeWaterSourceCopy {
     std::uint64_t image_base;
     std::uint32_t initialization_return_rva;
@@ -62,6 +90,11 @@ struct NativeWaterSceneBoundary {
     std::uint64_t scene;
 };
 
+struct NativeWaterMeshSelectorReturn {
+    std::uint32_t rva;
+    std::uint64_t mesh;
+};
+
 struct NativeWaterSceneOwnerCopy {
     CopiedNativeBytes scene;
     CopiedNativeBytes link;
@@ -86,7 +119,15 @@ public:
     std::optional<ObservedWaterSource> current(std::uint64_t sampled_generation, NativeWaterSourceCopy source,
                                                CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
 
+    std::optional<ObservedWaterSource> current_at_selector(
+        std::uint64_t sampled_generation, NativeWaterMeshSelectorReturn event, NativeWaterSourceCopy source,
+        CopiedNativeBytes link, CopiedNativeBytes header, const NativeWaterPamiLifetimeTrace& pami,
+        const RetainedPamiCopy& retained) const noexcept;
+
 private:
+    bool owns(std::uint64_t sampled_generation, const NativeWaterSourceCopy& source,
+              CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
+
     struct Pending {
         NativeWaterSceneBoundary event;
         std::uint64_t link;
@@ -131,6 +172,37 @@ struct ObservedWaterAttachment {
 // all copies and generations. A selected object does not establish physics readiness.
 std::optional<ObservedWaterAttachment> match_native_water_attachment(
     const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept;
+
+inline constexpr std::uint32_t water_mesh_destroy = 0x36e1110;
+inline constexpr std::uint32_t water_mesh_release_primary = 0x36e4adf;
+inline constexpr std::uint32_t water_mesh_release_companion = 0x36e4b28;
+inline constexpr std::uint32_t water_cold_cleanup = 0x3a04150;
+inline constexpr std::uint32_t water_summer_cleanup = 0x3a30ff0;
+inline constexpr std::uint32_t water_cold_destroy = 0x3a02ad0;
+inline constexpr std::uint32_t water_summer_destroy = 0x3a307a0;
+
+bool matches_native_water_attachment_lifecycle_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// A serialized observer for one selected Mesh slot. Select and current
+// require fresh Scene and resource observations from the callback owner.
+class NativeWaterAttachmentLifetimeTrace {
+public:
+    explicit NativeWaterAttachmentLifetimeTrace(NativeWaterAttachmentRole role) noexcept : role_(role) {}
+
+    std::optional<ObservedWaterAttachment> select(const ObservedWaterSource& source,
+                                                  NativeWaterAttachmentCopy copy) noexcept;
+    std::optional<std::uint64_t> active_generation() const noexcept;
+    std::optional<ObservedWaterAttachment> current(const ObservedWaterSource& source,
+                                                   const NativeWaterAttachmentCopy& copy) const noexcept;
+    bool retire(std::uint32_t rva, std::uint64_t receiver) noexcept;
+    void report_loss() noexcept;
+
+private:
+    const NativeWaterAttachmentRole role_;
+    std::uint64_t generation_ = 0;
+    std::optional<ObservedWaterAttachment> active_;
+};
 
 struct NativeWaterTokenWriteCopy {
     // The collector witnesses this instruction executing before copying.

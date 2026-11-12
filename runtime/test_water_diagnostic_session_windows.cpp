@@ -364,6 +364,46 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_pami_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    if (!matches_native_water_pami_lifecycle_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_pami_lifecycle_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_pami_lifecycle_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_pami_lifecycle_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x6096520u, 0x6096508u, 0x3a37c60u, 0x3a37cbbu, water_pami_constructed,
+                           0x3a37dc0u, 0x3a3a97cu, 0x109abc9fu, water_pami_destroy, 0x3a378f0u}) {
+        image.alter(rva);
+        if (matches_native_water_pami_lifecycle_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
+bool verify_attachment_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    if (!matches_native_water_attachment_lifecycle_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_attachment_lifecycle_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_attachment_lifecycle_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_attachment_lifecycle_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x601c330u, 0x6094e38u, 0x6093528u, 0x60951f0u, 0x60938e0u,
+                           0x36e37f9u, 0x36e3d31u, water_mesh_release_primary, water_mesh_release_companion,
+                           water_cold_cleanup, water_summer_cleanup, water_cold_destroy, water_summer_destroy,
+                           water_mesh_destroy}) {
+        image.alter(rva);
+        if (matches_native_water_attachment_lifecycle_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
 bool verify_scene_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_scene_lifecycle_route(image_base, ImageFile::read_image, &image)
@@ -1080,6 +1120,14 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_pami_lifecycle_route(image, mapped)) {
+        std::puts("The pinned PAMI resource lifetime route did not match.");
+        return 19;
+    }
+    if (!verify_attachment_lifecycle_route(image, mapped)) {
+        std::puts("The pinned Mesh selector or attachment cleanup route did not match.");
+        return 18;
     }
     if (!verify_scene_lifecycle_route(image, mapped)) {
         std::puts("The pinned native Scene owner and retirement route did not match.");
