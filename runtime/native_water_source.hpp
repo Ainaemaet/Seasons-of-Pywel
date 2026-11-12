@@ -829,6 +829,7 @@ struct ObservedNativeWaterSupportPresence {
     std::uint64_t key;
     std::optional<ObservedNativeWaterRow> row;
     bool present;
+    bool completed_record_verified;
 };
 
 struct WaterSupportPublicationStamp {
@@ -911,6 +912,7 @@ private:
         std::optional<ObservedPlayerWaterSupport> support;
         std::uint64_t guarded_actor;
         bool loaded_primary = false;
+        bool completed_record_verified = false;
     };
     struct PendingSupportPresence {
         std::optional<ObservedPlayerWaterSupport> support;
@@ -920,6 +922,7 @@ private:
         std::uint64_t image = 0;
         std::uint64_t receiver = 0;
         std::optional<ObservedNativeWaterRow> row;
+        bool completed_record_verified;
     };
     struct StoredContact {
         std::uint64_t record;

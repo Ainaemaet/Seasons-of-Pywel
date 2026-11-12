@@ -969,13 +969,16 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         emit_raw(diagnostic_key);
         emit_raw(diagnostic_tail);
     };
-    const auto emit_raw_lookup = [&] {
-        emit_raw(after);
+    const auto emit_primary_presence = [&] {
         emit_raw(primary_load);
         emit_raw(dispatch_read);
         emit_raw(presence_entry);
         emit_raw(presence_row);
         emit_raw(presence_result);
+    };
+    const auto emit_raw_lookup = [&] {
+        emit_raw(after);
+        emit_primary_presence();
     };
     const auto emit_raw_active = [&](NativeWaterActivePredicateEntry entry, NativeWaterActivePredicateResult row) {
         emit_raw(entry);
@@ -1002,6 +1005,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                 && raw_result.same_call_native_row == before_raw.same_call_native_row + 1
                 && raw_result.same_call_native_selection == before_raw.same_call_native_selection + 1
                 && raw_result.same_call_native_overlap == before_raw.same_call_native_overlap + 1
+                && raw_result.same_call_completed_record_overlap == before_raw.same_call_completed_record_overlap
                 && raw_result.same_call_overlap == before_raw.same_call_overlap
                 && diagnostic_memory.record_reads == record_reads,
             "the native row and selected-actor join required snapshots, depended on the last body, or reread the record");
@@ -1099,11 +1103,21 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     raw_update();
     const auto exact_record_reads = diagnostic_memory.record_reads;
     diagnostic.observe(after, owned_record);
+    emit_primary_presence();
+    emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+    diagnostic.selected(diagnostic_actor);
     emit_raw(scheduled_return);
+    const auto verified_record_overlap = diagnostic.counts().same_call_completed_record_overlap;
     require(diagnostic.counts().native_completed_records == native_record_baseline + 1
+                && verified_record_overlap == before_raw.same_call_completed_record_overlap + 1
                 && diagnostic.counts().completed_support == before_raw.completed_support
                 && diagnostic_memory.record_reads == exact_record_reads + 1,
-            "the owned physics return did not verify the exact final native key and subkey");
+            "the owned final record did not follow its native key through selected actor and active row correlation");
+
+    reject_overlap([&] { emit_raw_active(unrelated_entry, unrelated_row); }, selected_here,
+                   "an unrelated row reused the previous protected record");
+    require(diagnostic.counts().same_call_completed_record_overlap == verified_record_overlap,
+            "the next scheduler call inherited protected record verification");
 
     const auto completion_primary_baseline = diagnostic.counts().primary_key_dispatches;
     const auto reject_completed_record = [&](auto change, unsigned reads, const char* message) {
@@ -1111,10 +1125,12 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         const auto before = diagnostic_memory.record_reads;
         change();
         diagnostic.observe(after, owned_record);
-        emit_raw(primary_load);
-        emit_raw(dispatch_read);
+        emit_primary_presence();
+        emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+        diagnostic.selected(diagnostic_actor);
         emit_raw(scheduled_return);
         require(diagnostic.counts().native_completed_records == native_record_baseline + 1
+                    && diagnostic.counts().same_call_completed_record_overlap == verified_record_overlap
                     && diagnostic.counts().primary_key_dispatches == completion_primary_baseline
                     && diagnostic_memory.record_reads == before + reads, message);
     };

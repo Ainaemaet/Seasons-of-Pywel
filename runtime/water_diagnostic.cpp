@@ -91,6 +91,8 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         counts_.same_call_native_selection += same_actor;
         counts_.same_call_native_row += same_native_row;
         counts_.same_call_native_overlap += same_actor && same_native_row;
+        counts_.same_call_completed_record_overlap += same_actor && same_native_row
+            && presence->completed_record_verified;
 
         if (presence->support && copies.current) {
             const auto& sample = *presence->support;

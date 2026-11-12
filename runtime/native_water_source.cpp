@@ -1835,6 +1835,7 @@ bool NativeWaterSupportTrace::complete_observed_record(NativeWaterPhysicsBoundar
         expected_key_read_.reset();
         return false;
     }
+    expected_key_read_->completed_record_verified = true;
     return true;
 }
 
@@ -1892,7 +1893,8 @@ bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read
     }
     if (dispatch && read.stack > presence_concrete_frame) {
         pending_presence_ = PendingSupportPresence{
-            pending->support, read.stack, read.key, pending->guarded_actor, 0, 0, std::nullopt
+            pending->support, read.stack, read.key, pending->guarded_actor, 0, 0, std::nullopt,
+            pending->completed_record_verified
         };
     }
     return true;
@@ -1976,7 +1978,8 @@ std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::captu
         return std::nullopt;
     }
     return ObservedNativeWaterSupportPresence{
-        pending.support, pending.guarded_actor, pending.receiver, pending.key, present ? pending.row : std::nullopt, present
+        pending.support, pending.guarded_actor, pending.receiver, pending.key, present ? pending.row : std::nullopt,
+        present, pending.completed_record_verified
     };
 }
 

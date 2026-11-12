@@ -67,6 +67,7 @@ struct WaterDiagnosticCounts {
     std::uint64_t same_call_native_selection = 0;
     std::uint64_t same_call_native_row = 0;
     std::uint64_t same_call_native_overlap = 0;
+    std::uint64_t same_call_completed_record_overlap = 0;
     std::uint64_t same_call_selection = 0;
     std::uint64_t same_call_active_row = 0;
     std::uint64_t same_call_overlap = 0;
