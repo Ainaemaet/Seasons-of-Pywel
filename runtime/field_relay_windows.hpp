@@ -169,8 +169,16 @@ struct WaterFactoryGatewaySource {
 
 class WindowsWaterFactoryGatewayBinding {
 public:
-    WindowsWaterFactoryGatewayBinding(std::uint64_t image, std::uint32_t thread, WaterFactoryGatewaySource source) noexcept
-        : image_(image), thread_(thread), source_(source), trace_(image) {}
+    class ThreadSlot {
+        friend class WindowsWaterFactoryGatewayBinding;
+        std::uint64_t owner_ = 0;
+        std::optional<NativeWaterFactoryTrace> trace_;
+    };
+
+    WindowsWaterFactoryGatewayBinding(std::uint64_t image, std::uint32_t thread, WaterFactoryGatewaySource source) noexcept;
+    // Keep this storage and the reader context alive through callback drain.
+    WindowsWaterFactoryGatewayBinding(std::uint64_t image, std::span<ThreadSlot> threads,
+                                      WaterFactoryGatewaySource source) noexcept;
     WindowsWaterFactoryGatewayBinding(const WindowsWaterFactoryGatewayBinding&) = delete;
     WindowsWaterFactoryGatewayBinding& operator=(const WindowsWaterFactoryGatewayBinding&) = delete;
 
@@ -179,15 +187,23 @@ public:
 
 private:
     friend class WindowsWaterDiagnosticBindings;
+    friend class WindowsWaterDiagnosticSession;
     static void observe(const GatewaySnapshot*, void*) noexcept;
-    bool dispatch(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
-    bool receive(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
-    bool store(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
+    static void clear(ThreadSlot&) noexcept;
+    void clear_after_drain() noexcept;
+    ThreadSlot* find_thread(std::uint64_t owner) noexcept;
+    std::optional<BoundNativeWaterToken> capture(const GatewaySnapshot*, std::uint64_t owner) noexcept;
+    bool dispatch(NativeWaterFactoryTrace&, const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
+    bool receive(NativeWaterFactoryTrace&, const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
+    std::optional<BoundNativeWaterToken> store(
+        NativeWaterFactoryTrace&, const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
 
     const std::uint64_t image_;
     const std::uint32_t thread_;
     const WaterFactoryGatewaySource source_;
-    NativeWaterFactoryTrace trace_;
+    const std::span<ThreadSlot> threads_;
+    ThreadSlot fixed_;
+    std::mutex mutex_;
 };
 
 std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_windows_water_factory_relays(

@@ -82,6 +82,7 @@ bool WindowsWaterDiagnosticSession::retire() noexcept
             return false;
         }
         if (factory_ && published_) {
+            factory_->clear_after_drain();
             binding_.lifetime_->report_loss();
         }
     }

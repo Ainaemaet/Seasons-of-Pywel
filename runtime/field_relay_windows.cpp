@@ -2,6 +2,7 @@
 #include "field_context_windows.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 
 #define WIN32_LEAN_AND_MEAN
@@ -289,42 +290,145 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     return generate_relay_plan(plan_water_active_relays, binding.image(), placements, binding.target(), read, context);
 }
 
+namespace {
+
+std::uint64_t next_factory_identity(std::atomic<std::uint64_t>& sequence) noexcept
+{
+    auto last = sequence.load(std::memory_order_relaxed);
+    while (last != std::numeric_limits<std::uint64_t>::max()) {
+        if (sequence.compare_exchange_weak(last, last + 1, std::memory_order_relaxed)) {
+            return last + 1;
+        }
+    }
+    return 0;
+}
+
+std::uint64_t factory_thread_epoch() noexcept
+{
+    static constinit std::atomic<std::uint64_t> threads{0};
+    thread_local const auto epoch = next_factory_identity(threads);
+    return epoch;
+}
+
+}  // namespace
+
+WindowsWaterFactoryGatewayBinding::WindowsWaterFactoryGatewayBinding(
+    std::uint64_t image, std::uint32_t thread, WaterFactoryGatewaySource source) noexcept
+    : image_(image), thread_(thread), source_(source), threads_{}
+{}
+
+WindowsWaterFactoryGatewayBinding::WindowsWaterFactoryGatewayBinding(
+    std::uint64_t image, std::span<ThreadSlot> threads, WaterFactoryGatewaySource source) noexcept
+    : image_(image), thread_(0), source_(source), threads_(threads)
+{
+    for (auto& slot : threads_) {
+        clear(slot);
+    }
+}
+
 FieldGatewayTarget WindowsWaterFactoryGatewayBinding::target() noexcept
 {
-    return image_ && thread_ && source_.read && source_.attachment && source_.world && source_.deliver
-        ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+    return image_ && (thread_ || !threads_.empty()) && source_.read && source_.attachment && source_.world
+        && source_.deliver ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsWaterFactoryGatewayBinding::clear(ThreadSlot& slot) noexcept
+{
+    slot.trace_.reset();
+    slot.owner_ = 0;
+}
+
+void WindowsWaterFactoryGatewayBinding::clear_after_drain() noexcept
+{
+    const std::lock_guard lock{mutex_};
+    clear(fixed_);
+    for (auto& slot : threads_) {
+        clear(slot);
+    }
+}
+
+WindowsWaterFactoryGatewayBinding::ThreadSlot* WindowsWaterFactoryGatewayBinding::find_thread(
+    std::uint64_t owner) noexcept
+{
+    if (thread_) {
+        return &fixed_;
+    }
+    const auto slot = std::ranges::find_if(threads_, [owner](const auto& item) { return item.owner_ == owner; });
+    return slot == threads_.end() ? nullptr : &*slot;
 }
 
 void WindowsWaterFactoryGatewayBinding::report_loss() noexcept
 {
-    if (GetCurrentThreadId() == thread_) {
-        trace_.report_loss();
+    if (thread_ && GetCurrentThreadId() != thread_) {
+        return;
+    }
+    const auto owner = factory_thread_epoch();
+    if (owner) {
+        const std::lock_guard lock{mutex_};
+        if (auto* slot = find_thread(owner)) {
+            clear(*slot);
+        }
     }
 }
 
 void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
 {
     auto& binding = *static_cast<WindowsWaterFactoryGatewayBinding*>(context);
-    if (GetCurrentThreadId() != binding.thread_) {
+    if (binding.thread_ && GetCurrentThreadId() != binding.thread_) {
         return;
     }
-    if (!snapshot || snapshot->rip < binding.image_
-        || snapshot->rip - binding.image_ > std::numeric_limits<std::uint32_t>::max()) {
-        binding.trace_.report_loss();
+    const auto owner = factory_thread_epoch();
+    if (!owner) {
         return;
     }
-    auto rva = static_cast<std::uint32_t>(snapshot->rip - binding.image_);
+
+    static constinit std::atomic<std::uint64_t> creations{0};
+    std::optional<BoundNativeWaterToken> token;
+    {
+        const std::lock_guard lock{binding.mutex_};
+        token = binding.capture(snapshot, owner);
+        if (token) {
+            token->token.creation_id = next_factory_identity(creations);
+        }
+    }
+    if (token && token->token.creation_id) {
+        binding.source_.deliver(binding.source_.context, *token);
+    }
+}
+
+std::optional<BoundNativeWaterToken> WindowsWaterFactoryGatewayBinding::capture(
+    const GatewaySnapshot* snapshot, std::uint64_t owner) noexcept
+{
+    auto* slot = find_thread(owner);
+    if (!snapshot || !snapshot->rsp || snapshot->rip < image_
+        || snapshot->rip - image_ > std::numeric_limits<std::uint32_t>::max()) {
+        if (slot) {
+            clear(*slot);
+        }
+        return std::nullopt;
+    }
+    auto rva = static_cast<std::uint32_t>(snapshot->rip - image_);
     if (rva == water_cold_factory_call || rva == water_cold_alternate_factory_call || rva == water_summer_factory_call) {
+        if (!slot) {
+            slot = find_thread(0);
+        }
+        if (!slot) {
+            return std::nullopt;
+        }
+        clear(*slot);
         // Cold passes RCX into its builder. Summer retains the attachment in R15.
         const auto address = snapshot->gpr[rva == water_summer_factory_call ? 14 : 2];
-        const auto selected = address ? binding.source_.attachment(binding.source_.context,
+        const auto selected = address ? source_.attachment(source_.context,
             {rva, snapshot->rsp, address, snapshot->gpr[4]}) : std::nullopt;
-        if (selected) {
-            binding.trace_.begin(rva, snapshot->rsp, address, *selected);
+        if (selected && slot->trace_.emplace(image_).begin(rva, snapshot->rsp, address, *selected)) {
+            slot->owner_ = owner;
         } else {
-            binding.trace_.report_loss();
+            clear(*slot);
         }
-        return;
+        return std::nullopt;
+    }
+    if (!slot || slot->owner_ != owner || !slot->trace_) {
+        return std::nullopt;
     }
 
     if (rva == water_factory_proxy_capture) {
@@ -335,27 +439,32 @@ void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot,
         rva = water_summer_count_increment;
     } else if (rva != water_factory_world_return && rva != water_factory_proxy_return
                && rva != water_cold_token_store && rva != water_cold_alternate_token_store) {
-        return;
+        return std::nullopt;
     }
-    const auto frame = binding.trace_.frame(rva, snapshot->rsp);
+    auto& trace = *slot->trace_;
+    const auto frame = trace.frame(rva, snapshot->rsp);
     if (!frame) {
-        return;
+        return std::nullopt;
     }
-    bool accepted;
     if (rva == water_factory_proxy_call || rva == water_factory_world_call) {
-        accepted = binding.dispatch(*snapshot, rva, *frame);
+        if (!dispatch(trace, *snapshot, rva, *frame)) {
+            clear(*slot);
+        }
     } else if (rva == water_factory_proxy_return || rva == water_factory_world_return) {
-        accepted = binding.receive(*snapshot, rva, *frame);
+        if (!receive(trace, *snapshot, rva, *frame)) {
+            clear(*slot);
+        }
     } else {
-        accepted = binding.store(*snapshot, rva, *frame);
+        const auto token = store(trace, *snapshot, rva, *frame);
+        clear(*slot);
+        return token;
     }
-    if (!accepted) {
-        binding.trace_.report_loss();
-    }
+    return std::nullopt;
 }
 
 bool WindowsWaterFactoryGatewayBinding::dispatch(
-    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
+    NativeWaterFactoryTrace& trace, const GatewaySnapshot& snapshot, std::uint32_t rva,
+    NativeWaterFactoryFrame frame) noexcept
 {
     const bool world_call = rva == water_factory_world_call;
     const auto rbp_offset = world_call ? std::uint64_t{0xe0} : std::uint64_t{0xc8};
@@ -380,17 +489,18 @@ bool WindowsWaterFactoryGatewayBinding::dispatch(
         {frame.caller_return, caller}, {frame.cold_builder_return, builder},
     };
     if (!world_call) {
-        return trace_.dispatch_proxy(event);
+        return trace.dispatch_proxy(event);
     }
     if (receiver <= 0x18) {
         return false;
     }
     const auto world = source_.world(source_.context, receiver - 0x18);
-    return world && trace_.dispatch_world(event, *world);
+    return world && trace.dispatch_world(event, *world);
 }
 
 bool WindowsWaterFactoryGatewayBinding::receive(
-    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
+    NativeWaterFactoryTrace& trace, const GatewaySnapshot& snapshot, std::uint32_t rva,
+    NativeWaterFactoryFrame frame) noexcept
 {
     const auto returned = snapshot.gpr[0];
     if ((rva == water_factory_world_return && returned != frame.output)
@@ -399,30 +509,31 @@ bool WindowsWaterFactoryGatewayBinding::receive(
     }
     std::array<std::uint8_t, 8> token{};
     return source_.read(source_.context, frame.output, token) == token.size()
-        && trace_.receive({rva, snapshot.rsp, returned, {frame.output, token}});
+        && trace.receive({rva, snapshot.rsp, returned, {frame.output, token}});
 }
 
-bool WindowsWaterFactoryGatewayBinding::store(
-    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
+std::optional<BoundNativeWaterToken> WindowsWaterFactoryGatewayBinding::store(
+    NativeWaterFactoryTrace& trace, const GatewaySnapshot& snapshot, std::uint32_t rva,
+    NativeWaterFactoryFrame frame) noexcept
 {
     const bool summer = rva == water_summer_count_increment;
     const auto address = snapshot.gpr[summer ? 14 : 1];
     if (!address || address > std::numeric_limits<std::uint64_t>::max() - 0x1c7) {
-        return false;
+        return std::nullopt;
     }
     const auto selected = source_.attachment(source_.context, {rva, snapshot.rsp, address, snapshot.gpr[4]});
     if (!selected || selected->address != address) {
-        return false;
+        return std::nullopt;
     }
     const auto world = source_.world(source_.context, frame.world_address);
     if (!world) {
-        return false;
+        return std::nullopt;
     }
 
     std::array<std::uint8_t, 0x1c8> attachment{};
     const auto bytes = std::span(attachment).first(summer ? attachment.size() : 0x1b8);
     if (source_.read(source_.context, address, bytes) != bytes.size()) {
-        return false;
+        return std::nullopt;
     }
     std::array<std::uint8_t, 8> entry{};
     CopiedNativeBytes appended{};
@@ -432,23 +543,18 @@ bool WindowsWaterFactoryGatewayBinding::store(
         const auto capacity = native_bytes::value_at<std::uint32_t>(bytes, 0x1c4);
         if (!entries || !count || count > capacity || snapshot.gpr[5] != address + 0x1b8
             || snapshot.gpr[0] != entries || snapshot.gpr[3] != count - 1) {
-            return false;
+            return std::nullopt;
         }
         const auto offset = std::uint64_t{count - 1} * 8;
         if (entries > std::numeric_limits<std::uint64_t>::max() - offset - 7
             || source_.read(source_.context, entries + offset, entry) != entry.size()) {
-            return false;
+            return std::nullopt;
         }
         appended = {entries + offset, entry};
     }
     const auto result = snapshot.gpr[summer ? 6 : 0];
-    const auto bound = trace_.store(snapshot.rsp, *selected,
+    return trace.store(snapshot.rsp, *selected,
         {rva, selected->generation, 0, result, {address, bytes}, appended}, *world);
-    if (!bound) {
-        return false;
-    }
-    source_.deliver(source_.context, *bound);
-    return true;
 }
 
 std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_windows_water_factory_relays(
@@ -679,7 +785,12 @@ void WindowsWaterLifetimeSource::remember_candidate(const BoundNativeWaterToken&
         const bool same_attachment = slot->token.attachment == candidate.token.attachment;
         const bool replaced = same_attachment && (candidate.token.attachment.role == NativeWaterAttachmentRole::cold
             || slot->token.token == candidate.token.token);
-        if (!matches_candidate_lifetime(*slot) || replaced) {
+        if (!matches_candidate_lifetime(*slot)) {
+            slot.reset();
+        } else if (replaced) {
+            if (slot->token.creation_id > candidate.token.creation_id) {
+                return;
+            }
             slot.reset();
         }
     }

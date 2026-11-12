@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
+#include <latch>
 #include <limits>
 #include <span>
 #include <thread>
@@ -888,7 +889,7 @@ bool verify_water_lifetime_source()
     cold_bytes[0x16] = 1;
 
     WindowsWaterFactoryGatewayBinding factory_binding(image_base, GetCurrentThreadId(), source.factory_source());
-    const auto factory_target = factory_binding.target();
+    auto factory_target = factory_binding.target();
     if (!factory_target.observe) {
         return false;
     }
@@ -1103,6 +1104,68 @@ bool verify_water_lifetime_source()
     if (!next_cold || next_cold->generation <= first_cold->generation || summer_identity() != first_summer) {
         return false;
     }
+    std::array<WindowsWaterFactoryGatewayBinding::ThreadSlot, 2> thread_slots{};
+    WindowsWaterFactoryGatewayBinding worker_factory(image_base, thread_slots, source.factory_source());
+    factory_target = worker_factory.target();
+    if (!factory_target.observe) {
+        return false;
+    }
+    memory.delivered.reset();
+    std::latch pending(1), finish_worker(1);
+    std::jthread worker([&] {
+        run_factory();
+        pending.count_down();
+        finish_worker.wait();
+        finish_factory(token);
+    });
+    pending.wait();
+    const auto before_orphan = memory.reads.load();
+    finish_factory(token);
+    const bool orphan_refused = !memory.delivered && memory.reads == before_orphan;
+
+    run_factory();
+    const auto before_exhausted = memory.reads.load();
+    std::jthread([&] {
+        run_factory();
+        finish_factory(token);
+    }).join();
+    const bool full_refused = !memory.delivered && memory.reads == before_exhausted;
+
+    finish_factory(token);
+    const auto owner_token = memory.delivered;
+    finish_worker.count_down();
+    worker.join();
+    const auto worker_token = memory.delivered;
+    if (!orphan_refused || !full_refused || !owner_token || !worker_token
+        || owner_token->token.creation_id >= worker_token->token.creation_id
+        || source.factory_candidate(token) != worker_token) {
+        return false;
+    }
+
+    const auto publish = source.factory_source();
+    publish.deliver(publish.context, *owner_token);
+    if (source.factory_candidate(token) != worker_token) {
+        return false;
+    }
+    memory.delivered = worker_token;
+
+    std::jthread([&] {
+        run_factory();
+        worker_factory.report_loss();
+        finish_factory(token);
+    }).join();
+    if (memory.delivered != worker_token) {
+        return false;
+    }
+    std::jthread([&] {
+        run_factory();
+        finish_factory(token);
+    }).join();
+    if (!memory.delivered || memory.delivered->token.creation_id <= worker_token->token.creation_id
+        || source.factory_candidate(token) != memory.delivered) {
+        return false;
+    }
+
     emit(water_pami_destroy_capture, {{2, parent}});
     select();
     if (cold_identity() || summer_identity()) {
@@ -2001,7 +2064,8 @@ bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
     WindowsWaterLifetimeSource lifetime(image_base, {WaterArchiveRoot::base, "leveldata/hda/test.pami", {}},
         pami, scenes, Observations::read, &observed, WindowsWaterLifetimeSource::WorldEntry::inline_relay, nullptr,
         candidates);
-    WindowsWaterFactoryGatewayBinding factory(image_base, GetCurrentThreadId(), lifetime.factory_source());
+    std::array<WindowsWaterFactoryGatewayBinding::ThreadSlot, 2> threads{};
+    WindowsWaterFactoryGatewayBinding factory(image_base, threads, lifetime.factory_source());
     WindowsWaterDiagnosticBindings binding(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
     const auto plan = binding.plan_transport(placements, factory, ImageFile::read_image, &image);
     const auto mapped_plan = binding.plan_transport(placements, factory, NonExecutingImage::read_image, &mapped);
