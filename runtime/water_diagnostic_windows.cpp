@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -33,6 +34,39 @@ void WindowsWaterDiagnosticBindings::open_session() noexcept
 void WindowsWaterDiagnosticBindings::close_session() noexcept
 {
     admission_.store(Admission::closed, std::memory_order_release);
+    snapshot_requested_.store(false, std::memory_order_relaxed);
+}
+
+bool WindowsWaterDiagnosticBindings::request_count_snapshot() noexcept
+{
+    if (admission_.load(std::memory_order_acquire) != Admission::open) {
+        return false;
+    }
+    snapshot_requested_.store(true, std::memory_order_release);
+    return true;
+}
+
+std::optional<WaterDiagnosticCounts> WindowsWaterDiagnosticBindings::take_count_snapshot() noexcept
+{
+    if (snapshot_busy_.test_and_set(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+    auto result = std::exchange(snapshot_, std::nullopt);
+    snapshot_busy_.clear(std::memory_order_release);
+    return result;
+}
+
+void WindowsWaterDiagnosticBindings::publish_count_snapshot() noexcept
+{
+    if (!snapshot_requested_.load(std::memory_order_relaxed)
+        || admission_.load(std::memory_order_acquire) != Admission::open
+        || snapshot_busy_.test_and_set(std::memory_order_acquire)) {
+        return;
+    }
+    if (snapshot_requested_.exchange(false, std::memory_order_acq_rel)) {
+        snapshot_ = diagnostic_.counts();
+    }
+    snapshot_busy_.clear(std::memory_order_release);
 }
 
 bool WindowsWaterDiagnosticBindings::admit_update(
@@ -70,7 +104,9 @@ void WindowsWaterDiagnosticBindings::deliver_update(void* context, const WaterUp
 {
     auto& bindings = *static_cast<WindowsWaterDiagnosticBindings*>(context);
     const auto copies = bindings.copies_ ? bindings.copies_(bindings.context_, event) : WaterDiagnosticCopies{};
-    bindings.diagnostic_.observe(event, copies);
+    if (bindings.diagnostic_.observe(event, copies)) {
+        bindings.publish_count_snapshot();
+    }
 }
 
 void WindowsWaterDiagnosticBindings::deliver_selection(void* context, ObservedNativeSelectedActor actor) noexcept

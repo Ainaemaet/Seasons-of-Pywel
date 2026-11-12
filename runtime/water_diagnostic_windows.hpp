@@ -21,6 +21,10 @@ public:
     FieldGatewayTarget update_target() noexcept { return update_.target(); }
     FieldGatewayTarget selection_target() noexcept { return selection_.target(); }
     std::optional<WaterDiagnosticCounts> counts() const noexcept;
+    // A management thread can request and take a single copied result.
+    // Requests coalesce, and the observing thread never waits for a reader.
+    bool request_count_snapshot() noexcept;
+    std::optional<WaterDiagnosticCounts> take_count_snapshot() noexcept;
 
     // The placement order is selection, movement/support, presence, active.
     // Plan only. No code, addresses or unwind registrations are published.
@@ -35,6 +39,7 @@ private:
     bool claim_session() noexcept;
     void open_session() noexcept;
     void close_session() noexcept;
+    void publish_count_snapshot() noexcept;
     static bool admit_update(void*, std::uint32_t, const GatewaySnapshot*) noexcept;
     static bool admit_selection(void*, std::uint32_t, const GatewaySnapshot*) noexcept;
     static std::size_t read_range(void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept;
@@ -50,6 +55,9 @@ private:
     WaterDiagnostic diagnostic_;
     WindowsWaterUpdateGatewayBinding update_;
     WindowsSelectedActorGatewayBinding selection_;
+    std::atomic<bool> snapshot_requested_{false};
+    std::atomic_flag snapshot_busy_{};
+    std::optional<WaterDiagnosticCounts> snapshot_;
 };
 
 }  // namespace pywel

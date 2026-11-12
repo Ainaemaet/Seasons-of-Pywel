@@ -6,9 +6,11 @@
 
 namespace pywel {
 
-void WaterDiagnostic::observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept
+bool WaterDiagnostic::observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept
 {
+    const auto completed = counts_.completed_calls;
     std::visit([&](const auto& capture) { on(capture, copies); }, event);
+    return completed != counts_.completed_calls;
 }
 
 void WaterDiagnostic::selected(ObservedNativeSelectedActor actor) noexcept
@@ -77,6 +79,7 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         return;
     }
 
+    ++counts_.completed_calls;
     const auto& presence = call_->presence;
     if (presence && presence->row) {
         const auto same_row = [&](const std::optional<ObservedNativeWaterActiveCheck>& active) {

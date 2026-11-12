@@ -42,6 +42,7 @@ struct WaterDiagnosticCopies {
 
 struct WaterDiagnosticCounts {
     std::uint64_t scheduled = 0;
+    std::uint64_t completed_calls = 0;
     std::uint64_t guarded_actors = 0;
     std::uint64_t native_store_pairs = 0;
     std::uint64_t selected_worker_hits = 0;
@@ -77,7 +78,8 @@ public:
     WaterDiagnostic(std::uint64_t image, NativeRangeReader read, void* context) noexcept
         : image_(image), read_(read), context_(context) {}
 
-    void observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept;
+    // True only on a matched scheduler return.
+    bool observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept;
     void selected(ObservedNativeSelectedActor actor) noexcept;
     void report_loss() noexcept;
     WaterDiagnosticCounts counts() const noexcept { return counts_; }

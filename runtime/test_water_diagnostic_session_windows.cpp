@@ -301,7 +301,8 @@ bool verify_session(ImageFile& image, const Placements& placements, const Plan& 
     target.observe(&event, target.context);
     WindowsWaterDiagnosticSession without_drain(binding, placements, ImageFile::read_image, &image,
                                                 host.registry(), host.sites(), {});
-    if (without_drain.install() || !without_drain.retire() || host.registered || host.writes || observed.reads) {
+    if (without_drain.install() || !without_drain.retire() || host.registered || host.writes || observed.reads
+        || binding.request_count_snapshot() || binding.take_count_snapshot()) {
         return false;
     }
 
@@ -321,24 +322,50 @@ bool verify_session(ImageFile& image, const Placements& placements, const Plan& 
     unrelated.rip = image_base + support_scheduled_return;
     std::jthread early([&] { target.observe(&unrelated, target.context); });
     early.join();
-    if (binding.counts() || observed.reads) {
+    if (binding.counts() || observed.reads || !binding.request_count_snapshot() || binding.take_count_snapshot()) {
         return false;
     }
     target.observe(&event, target.context);
     auto count = binding.counts();
-    if (!count || count->scheduled != 1 || observed.reads != 1) {
+    if (!count || count->scheduled != 1 || count->completed_calls || observed.reads != 1
+        || binding.take_count_snapshot()) {
         return false;
     }
     std::jthread foreign([&] { target.observe(&event, target.context); });
     foreign.join();
-    if (observed.reads != 1 || session.retire() || !host.exact(false) || host.registered != plan.size()
+    if (observed.reads != 1) {
+        return false;
+    }
+
+    auto crossed = unrelated;
+    crossed.gpr[1] += sizeof(actor);
+    target.observe(&crossed, target.context);
+    target.observe(&unrelated, target.context);
+    if (binding.take_count_snapshot()) {
+        return false;
+    }
+    target.observe(&event, target.context);
+    target.observe(&unrelated, target.context);
+    bool got_snapshot = false;
+    std::jthread reader([&] {
+        const auto snapshot = binding.take_count_snapshot();
+        got_snapshot = !binding.counts() && snapshot && snapshot->scheduled == 2
+            && snapshot->completed_calls == 1 && snapshot->lost == 1 && !binding.take_count_snapshot();
+    });
+    reader.join();
+    target.observe(&event, target.context);
+    target.observe(&unrelated, target.context);
+    if (!got_snapshot || observed.reads != 3 || binding.take_count_snapshot() || !binding.request_count_snapshot()
+        || session.retire() || !host.exact(false) || host.registered != plan.size()
         || host.drain_checks != 1 || host.held || !registered_ranges_match(plan, true)) {
         return false;
     }
     target.observe(&event, target.context);
+    target.observe(&unrelated, target.context);
     host.allow_drain = true;
     host.fail_remove = 7;
-    if (observed.reads != 1 || session.retire() || host.registered != 8 || host.drain_checks != 2) {
+    if (observed.reads != 3 || binding.take_count_snapshot() || binding.request_count_snapshot()
+        || session.retire() || host.registered != 8 || host.drain_checks != 2) {
         return false;
     }
     host.fail_remove = no_failure;
@@ -457,6 +484,6 @@ int wmain(int argc, wchar_t** argv)
         return 6;
     }
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
-    std::puts("Verified owner-thread admission, drain-gated retirement and rollback after each partial redirect.");
+    std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
     std::printf("Verified all %zu combined gateway images against read-only PE section bytes. Changed active row gate refused the complete plan.\n", sites.size());
 }
