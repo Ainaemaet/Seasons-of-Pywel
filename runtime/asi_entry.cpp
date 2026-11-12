@@ -8,6 +8,9 @@
 
 #ifdef PYWEL_NAS_WATER_READER
 #include "nas_water_startup_windows.hpp"
+#ifdef PYWEL_NAS_WATER_DONORS
+#include "nas_water_donors_windows.hpp"
+#endif
 #endif
 
 #ifdef PYWEL_NATIVE_ALMANAC
@@ -102,6 +105,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         : result == AlmanacNativeHookState::pass_through ? "hooks forwarding only" : "hooks refused";
                 } else {
                     status.almanac_status = "deferred startup route differs";
+                }
+#endif
+#if defined(PYWEL_NAS_WATER_READER) && defined(PYWEL_NAS_WATER_DONORS)
+                if (status.nas_water_status == "paired reader active") {
+                    status.nas_water_status = pywel::install_nas_water_donors()
+                        ? "paired reader and donor queue active" : "paired reader active, donor queue refused";
                 }
 #endif
             }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "native_water_pami_reference.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -36,6 +38,8 @@ public:
     // No allocation, file reads or wait on the lookup path.
     const NasWaterResolvedResource* resolve(std::string_view path) const noexcept;
     std::span<const NasWaterResourceEntry> entries() const noexcept { return entries_; }
+    const water_pami::Family* pami_family(int mode) const noexcept;
+    bool contains(const water_pami::Family& family) const noexcept;
     std::string_view liquid_prefab() const noexcept { return liquid_prefab_; }
     std::string_view solid_prefab() const noexcept { return solid_prefab_; }
 
@@ -43,6 +47,7 @@ private:
     NasWaterResources() = default;
 
     std::array<NasWaterResourceEntry, 12> entries_;
+    std::array<water_pami::Family, 2> families_{};
     std::string liquid_prefab_;
     std::string solid_prefab_;
 };

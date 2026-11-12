@@ -190,22 +190,49 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     std::size_t next = 0;
+    std::size_t variant = 0;
     for (const auto* family : {&pair->liquid, &pair->solid}) {
+        auto& donor = catalog->families_[variant];
+        donor.mode = variant == 0 ? 0 : 3;
         for (const auto* payload : {&family->pami, &family->meshinfo, &family->prefab_binary}) {
             auto file = materialize(cache_directory, *payload);
             if (!file) {
                 return nullptr;
             }
-            catalog->entries_[next++] = {payload->path, std::move(*file)};
+            auto& entry = catalog->entries_[next++];
+            entry = {payload->path, std::move(*file)};
+            if (payload == &family->pami) {
+                donor.parent = entry.logical.c_str();
+            }
         }
         for (const auto& alias : family->geometry) {
-            catalog->entries_[next++] = {alias.path, {std::string(alias.source), 0, true}};
+            auto& entry = catalog->entries_[next++];
+            entry = {alias.path, {std::string(alias.source), 0, true}};
+            if (&alias == &family->geometry.front()) {
+                donor.child = entry.logical.c_str();
+            }
         }
+        ++variant;
     }
 
     catalog->liquid_prefab_ = pair->liquid.prefab_path;
     catalog->solid_prefab_ = pair->solid.prefab_path;
     return catalog;
+}
+
+const water_pami::Family* NasWaterResources::pami_family(int mode) const noexcept
+{
+    if (mode == 0) {
+        return &families_[0];
+    }
+    return mode == 3 ? &families_[1] : nullptr;
+}
+
+bool NasWaterResources::contains(const water_pami::Family& family) const noexcept
+{
+    const auto* known = pami_family(family.mode);
+    return known && family.role == water_pami::Role::WaterSurface && family.parent && family.child
+        && std::string_view(family.parent) == known->parent && std::string_view(family.child) == known->child;
 }
 
 const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path) const noexcept

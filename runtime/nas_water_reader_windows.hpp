@@ -9,5 +9,7 @@ class NasWaterResources;
 // the pinned DMM reader may precede these forwarders.
 bool install_nas_water_reader(const NasWaterResources& resources);
 bool activate_nas_water_reader() noexcept;
+// Rechecks all published slots before handing the catalog to a native owner.
+const NasWaterResources* current_nas_water_resources() noexcept;
 
 }  // namespace pywel

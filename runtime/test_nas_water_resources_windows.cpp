@@ -81,6 +81,20 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    const auto* liquid = catalog->pami_family(0);
+    const auto* solid = catalog->pami_family(3);
+    if (!liquid || !solid || catalog->pami_family(2) || !catalog->contains(*liquid)
+        || !catalog->contains(*solid) || liquid->parent != pair->liquid.pami.path
+        || solid->parent != pair->solid.pami.path || liquid->child != pair->liquid.geometry.front().path
+        || solid->child != pair->solid.geometry.front().path) {
+        return 1;
+    }
+    auto crossed = *solid;
+    crossed.child = liquid->child;
+    if (catalog->contains(crossed)) {
+        return 1;
+    }
+
     const auto repeated = pywel::NasWaterResources::prepare(cache, pami, meshinfo, prefab);
     std::set<std::string> repeated_files;
     if (!repeated || !verify_family(*repeated, pair->liquid, repeated_files)

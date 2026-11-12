@@ -310,12 +310,10 @@ bool install_nas_water_reader(const NasWaterResources& resources)
     return installed;
 }
 
-bool activate_nas_water_reader() noexcept
+namespace {
+
+bool owns_reader_slots() noexcept
 {
-    const LastError preserve;
-    if (!installed) {
-        return false;
-    }
     for (const auto& slot : published_slots) {
         void* method = nullptr;
         if (!copy_native(&method, reinterpret_cast<const void*>(slot.address), sizeof(method))
@@ -323,8 +321,24 @@ bool activate_nas_water_reader() noexcept
             return false;
         }
     }
+    return true;
+}
+
+}  // namespace
+
+bool activate_nas_water_reader() noexcept
+{
+    const LastError preserve;
+    if (!installed || !owns_reader_slots()) {
+        return false;
+    }
     active.store(true, std::memory_order_release);
     return true;
+}
+
+const NasWaterResources* current_nas_water_resources() noexcept
+{
+    return active.load(std::memory_order_acquire) && owns_reader_slots() ? catalog : nullptr;
 }
 
 }  // namespace pywel
