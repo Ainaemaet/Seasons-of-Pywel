@@ -45,6 +45,16 @@ struct WaterDiagnosticCopies {
     const NativePhysicsWorldCopy* guarded_body_world = nullptr;
 };
 
+// Only the qualified body callback can request the protected copy. At
+// scheduler return the lookup rechecks the scalar candidate without a read.
+struct WaterDiagnosticBodySource {
+    void* context = nullptr;
+    std::optional<BoundNativeWaterToken> (*find)(void*, std::uint64_t) noexcept = nullptr;
+    std::optional<NativePhysicsWorldCopy> (*copy_world)(
+        void*, const BoundNativeWaterToken&, NativeWaterGuardedBodyReturn,
+        NativeWaterGuardedBodyWorldStorage&) noexcept = nullptr;
+};
+
 struct WaterDiagnosticCounts {
     std::uint64_t scheduled = 0;
     std::uint64_t completed_calls = 0;
@@ -72,6 +82,7 @@ struct WaterDiagnosticCounts {
     std::uint64_t same_call_native_row = 0;
     std::uint64_t same_call_native_overlap = 0;
     std::uint64_t same_call_completed_record_overlap = 0;
+    std::uint64_t same_call_bound_body_overlap = 0;
     std::uint64_t same_call_bound_record_overlap = 0;
     std::uint64_t same_call_selection = 0;
     std::uint64_t same_call_active_row = 0;
@@ -84,8 +95,9 @@ struct WaterDiagnosticCounts {
 // state or retain pointers past the callbacks that own them.
 class WaterDiagnostic {
 public:
-    WaterDiagnostic(std::uint64_t image, NativeRangeReader read, void* context) noexcept
-        : image_(image), read_(read), context_(context) {}
+    WaterDiagnostic(std::uint64_t image, NativeRangeReader read, void* context,
+                    WaterDiagnosticBodySource body_source = {}) noexcept
+        : image_(image), read_(read), context_(context), body_source_(body_source) {}
 
     // True only on a matched scheduler return.
     bool observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept;
@@ -130,6 +142,7 @@ private:
     const std::uint64_t image_;
     const NativeRangeReader read_;
     void* const context_;
+    const WaterDiagnosticBodySource body_source_;
     NativeWaterSupportTrace support_;
     NativeWaterActiveBodyTrace active_;
     std::optional<SchedulerCall> call_;

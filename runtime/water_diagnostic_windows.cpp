@@ -12,9 +12,19 @@ namespace pywel {
 
 WindowsWaterDiagnosticBindings::WindowsWaterDiagnosticBindings(
     std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
-    WaterDiagnosticCopySource copies, void* context) noexcept
+    WaterDiagnosticCopySource copies, void* context, WindowsWaterLifetimeSource* lifetime) noexcept
     : image_(image), thread_(thread), admission_(thread ? Admission::open : Admission::dormant),
-      read_(read), copies_(copies), context_(context), diagnostic_(image, read, context),
+      read_(read), copies_(copies), context_(context),
+      diagnostic_(image, read, context, lifetime ? WaterDiagnosticBodySource{
+          lifetime,
+          [](void* source, std::uint64_t key) noexcept {
+              return static_cast<WindowsWaterLifetimeSource*>(source)->factory_candidate(key);
+          },
+          [](void* source, const BoundNativeWaterToken& token, NativeWaterGuardedBodyReturn event,
+             NativeWaterGuardedBodyWorldStorage& storage) noexcept {
+              return static_cast<WindowsWaterLifetimeSource*>(source)->copy_guarded_body_world(token, event, storage);
+          },
+      } : WaterDiagnosticBodySource{}),
       update_(image, thread, read ? read_range : nullptr, deliver_update, this, admit_update),
       selection_(image, thread, read ? read_range : nullptr, deliver_selection, this, admit_selection)
 {

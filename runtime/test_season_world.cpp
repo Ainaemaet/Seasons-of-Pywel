@@ -892,7 +892,8 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
         active_shape_return_positive, active_stack + 0x30, active.receiver, 1
     };
     const ObservedNativeSelectedActor diagnostic_actor{player.actor.address, player.selected_user.address};
-    const auto emit = [&](const WaterUpdateEvent& event) { diagnostic.observe(event, diagnostic_copies); };
+    auto* observer = &diagnostic;
+    const auto emit = [&](const WaterUpdateEvent& event) { observer->observe(event, diagnostic_copies); };
     const auto emit_active = [&] {
         emit(diagnostic_active_entry);
         emit(diagnostic_active_row);
@@ -998,7 +999,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(diagnostic_hit_keys, 0, surface.body_key);
     put(diagnostic_words[6], 0, image + 0x350988b);
     const auto before_raw = diagnostic.counts();
-    const auto emit_raw = [&](const WaterUpdateEvent& event) { diagnostic.observe(event, {}); };
+    const auto emit_raw = [&](const WaterUpdateEvent& event) { observer->observe(event, {}); };
     const auto raw_update = [&] {
         emit_worker();
         emit_raw(diagnostic_hit);
@@ -1220,7 +1221,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     const auto emit_body = [&](NativeWaterGuardedBodyReturn body_event, const WaterDiagnosticCopies& copies) {
         // The second native call reuses the first call's return slot.
         put(diagnostic_words[7], 0, image + 0x3d0c987);
-        diagnostic.observe(body_event, copies);
+        observer->observe(body_event, copies);
         put(diagnostic_words[7], 0, diagnostic_values[7]);
     };
     const auto guarded_baseline = diagnostic.counts();
@@ -1290,6 +1291,53 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit_native_body_return(body_copies);
     require(diagnostic.counts().same_call_bound_record_overlap == matched_native_body,
             "an unverified record, missing selection, replaced lifetime or unguarded row counted as a protected match");
+
+    struct BodyProvider {
+        std::optional<BoundNativeWaterToken> token;
+        NativePhysicsWorldCopy world;
+        unsigned copies = 0;
+    } body_provider{token, world};
+    WaterDiagnostic body_diagnostic(image, diagnostic_read, &diagnostic_memory, {
+        &body_provider,
+        [](void* context, std::uint64_t key) noexcept {
+            const auto& provider = *static_cast<BodyProvider*>(context);
+            return provider.token && provider.token->token.token == key ? provider.token : std::nullopt;
+        },
+        [](void* context, const BoundNativeWaterToken&, NativeWaterGuardedBodyReturn,
+           NativeWaterGuardedBodyWorldStorage&) noexcept {
+            auto& provider = *static_cast<BodyProvider*>(context);
+            ++provider.copies;
+            return std::optional{provider.world};
+        },
+    });
+    observer = &body_diagnostic;
+    const auto reads_before_bound = diagnostic_memory.record_reads;
+    raw_update();
+    emit_body(body_return, {});
+    require(body_provider.copies == 0, "the body provider read before the preceding native presence result");
+    emit_raw_lookup();
+    emit_body(body_return, {});
+    body_diagnostic.selected(diagnostic_actor);
+    emit_raw(scheduled_return);
+    auto bound = body_diagnostic.counts();
+    require(bound.same_call_bound_body_overlap == 1 && bound.same_call_bound_record_overlap == 0
+                && bound.native_completed_records == 0 && diagnostic_memory.record_reads == reads_before_bound,
+            "the consumed native key, guarded body and fresh selection did not join without a raw completion read");
+
+    raw_update();
+    emit_raw_lookup();
+    emit_body(body_return, {});
+    body_diagnostic.selected(diagnostic_actor);
+    body_provider.token.reset();
+    emit_raw(scheduled_return);
+    raw_update();
+    emit_raw_lookup();
+    emit_body(body_return, {});
+    body_diagnostic.selected(diagnostic_actor);
+    emit_raw(scheduled_return);
+    require(body_diagnostic.counts().same_call_bound_body_overlap == 1 && body_provider.copies == 2,
+            "a retired candidate survived scheduler return or caused another protected copy");
+    observer = &diagnostic;
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

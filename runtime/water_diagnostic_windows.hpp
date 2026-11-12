@@ -15,7 +15,8 @@ using WaterDiagnosticCopySource = WaterDiagnosticCopies (*)(void*, const WaterUp
 class WindowsWaterDiagnosticBindings {
 public:
     WindowsWaterDiagnosticBindings(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
-                                   WaterDiagnosticCopySource copies, void* context) noexcept;
+                                   WaterDiagnosticCopySource copies, void* context,
+                                   WindowsWaterLifetimeSource* lifetime = nullptr) noexcept;
     WindowsWaterDiagnosticBindings(const WindowsWaterDiagnosticBindings&) = delete;
     WindowsWaterDiagnosticBindings& operator=(const WindowsWaterDiagnosticBindings&) = delete;
 

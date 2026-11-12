@@ -94,8 +94,12 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         counts_.same_call_native_overlap += same_actor && same_native_row;
         counts_.same_call_completed_record_overlap += same_actor && same_native_row
             && presence->completed_record_verified;
-        counts_.same_call_bound_record_overlap += same_actor && presence->completed_record_verified
-            && copies.current && call_->guarded_body_token == copies.current;
+        const auto& guarded_token = call_->guarded_body_token;
+        const auto current = same_actor && guarded_token && body_source_.find
+            ? body_source_.find(body_source_.context, guarded_token->token.token) : copies.current;
+        const bool bound_body = same_actor && guarded_token && current == guarded_token;
+        counts_.same_call_bound_body_overlap += bound_body;
+        counts_.same_call_bound_record_overlap += bound_body && presence->completed_record_verified;
 
         if (presence->support && copies.current) {
             const auto& sample = *presence->support;
@@ -287,18 +291,32 @@ void WaterDiagnostic::on(NativeWaterGuardedBodyReturn event, const WaterDiagnost
 
     call_->guarded_body_token.reset();
     const auto& presence = *call_->presence;
-    if (!copies.current || !copies.guarded_body_world || (!presence.support && !presence.completed_record_verified)
-        || presence.receiver <= 0x20 || presence.receiver - 0x20 != copies.current->world) {
+    auto current = copies.current;
+    if (!current && body_source_.find && body_source_.copy_world) {
+        current = body_source_.find(body_source_.context, event.token_argument);
+    }
+    if (!current || presence.receiver <= 0x20 || presence.receiver - 0x20 != current->world) {
         return;
     }
 
-    const auto& token = presence.support ? presence.support->support.hit.token : *copies.current;
+    NativeWaterGuardedBodyWorldStorage storage;
+    std::optional<NativePhysicsWorldCopy> protected_world;
+    const auto* world = copies.guarded_body_world;
+    if (!world && body_source_.copy_world) {
+        protected_world = body_source_.copy_world(body_source_.context, *current, event, storage);
+        world = protected_world ? &*protected_world : nullptr;
+    }
+    if (!world) {
+        return;
+    }
+
+    const auto& token = presence.support ? presence.support->support.hit.token : *current;
     const auto membership = capture_guarded_native_water_body(
-        token, copies.current, *copies.guarded_body_world, event, presence.row->handle, read_, context_);
+        token, current, *world, event, presence.row->handle, read_, context_);
     if (membership) {
         ++counts_.guarded_body_checks;
         const bool active = *membership == NativeWaterMembership::active;
-        if (active && presence.completed_record_verified) {
+        if (active) {
             call_->guarded_body_token = token;
         }
         record_active_check({presence.receiver, presence.key, active ? presence.row : std::nullopt, token});

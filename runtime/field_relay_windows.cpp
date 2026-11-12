@@ -1,6 +1,7 @@
 #include "field_relay_windows.hpp"
 #include "field_context_windows.hpp"
 
+#include <algorithm>
 #include <limits>
 
 #define WIN32_LEAN_AND_MEAN
@@ -584,11 +585,14 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
 
 WindowsWaterLifetimeSource::WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
     std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
-    NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink) noexcept
+    NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink,
+    std::span<std::optional<BoundNativeWaterToken>> candidate_slots) noexcept
     : image_(image), named_(target), world_entry_(world_entry), read_(read), context_(context),
-      factory_sink_(factory_sink), pami_(image, pami_slots), scenes_(image, scene_slots), world_(image),
-      binding_(image, read_range, deliver, this)
-{}
+      factory_sink_(factory_sink), candidate_slots_(candidate_slots),
+      pami_(image, pami_slots), scenes_(image, scene_slots), world_(image), binding_(image, read_range, deliver, this)
+{
+    std::ranges::fill(candidate_slots_, std::optional<BoundNativeWaterToken>{});
+}
 
 FieldGatewayTarget WindowsWaterLifetimeSource::target() noexcept
 {
@@ -597,10 +601,34 @@ FieldGatewayTarget WindowsWaterLifetimeSource::target() noexcept
 
 WaterFactoryGatewaySource WindowsWaterLifetimeSource::factory_source() noexcept
 {
-    if (!target().observe || !factory_sink_) {
+    if (!target().observe || (!factory_sink_ && candidate_slots_.empty())) {
         return {};
     }
     return {this, read_range, factory_attachment, factory_world, deliver_factory_token};
+}
+
+WaterRemovalRequestObserver WindowsWaterLifetimeSource::removal_observer() noexcept
+{
+    if (candidate_slots_.empty()) {
+        return {};
+    }
+    return {this, [](void* context, NativeWaterQueuedRemovalRequest request) noexcept {
+        if (request.receiver <= 0x18 || request.lane > 1) {
+            return;
+        }
+        auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+        const std::lock_guard lock{source.mutex_};
+        const auto world = source.world_.identity(request.receiver - 0x18);
+        if (!world) {
+            return;
+        }
+        for (auto& slot : source.candidate_slots_) {
+            if (slot && slot->token.token == request.token && slot->world == world->address
+                && slot->world_generation == world->generation) {
+                slot.reset();
+            }
+        }
+    }};
 }
 
 std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::factory_attachment(
@@ -619,19 +647,76 @@ std::optional<NativeWaterWorldIdentity> WindowsWaterLifetimeSource::factory_worl
 
 void WindowsWaterLifetimeSource::deliver_factory_token(void* context, const BoundNativeWaterToken& token) noexcept
 {
-    const auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+    auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
     {
         const std::lock_guard lock{source.mutex_};
-        const auto& lifetime = token.token.attachment.role == NativeWaterAttachmentRole::cold
-            ? source.cold_ : source.summer_;
-        if (lifetime.observed() != token.token.attachment
-            || source.world_.identity(token.world) != NativeWaterWorldIdentity{token.world, token.world_generation}) {
+        if (!source.matches_candidate_lifetime(token)) {
             return;
         }
+        source.remember_candidate(token);
     }
     // Only scalar observations leave this callback. A later membership
     // consumer must still qualify the token and the protected World.
-    source.factory_sink_(source.context_, token);
+    if (source.factory_sink_) {
+        source.factory_sink_(source.context_, token);
+    }
+}
+
+bool WindowsWaterLifetimeSource::matches_candidate_lifetime(const BoundNativeWaterToken& candidate) const noexcept
+{
+    const auto& attachment = candidate.token.attachment;
+    const auto& lifetime = attachment.role == NativeWaterAttachmentRole::cold ? cold_ : summer_;
+    return lifetime.observed() == attachment
+        && world_.identity(candidate.world) == NativeWaterWorldIdentity{candidate.world, candidate.world_generation};
+}
+
+void WindowsWaterLifetimeSource::remember_candidate(const BoundNativeWaterToken& candidate) noexcept
+{
+    for (auto& slot : candidate_slots_) {
+        if (!slot) {
+            continue;
+        }
+        const bool same_attachment = slot->token.attachment == candidate.token.attachment;
+        const bool replaced = same_attachment && (candidate.token.attachment.role == NativeWaterAttachmentRole::cold
+            || slot->token.token == candidate.token.token);
+        if (!matches_candidate_lifetime(*slot) || replaced) {
+            slot.reset();
+        }
+    }
+
+    const auto free = std::ranges::find_if(candidate_slots_, [](const auto& slot) { return !slot; });
+    if (free != candidate_slots_.end()) {
+        *free = candidate;
+        return;
+    }
+
+    // A full table cannot represent both owners of a colliding key. Drop
+    // any existing match so a subsequent lookup cannot return it as unique.
+    for (auto& slot : candidate_slots_) {
+        if (slot->token.token == candidate.token.token) {
+            slot.reset();
+        }
+    }
+}
+
+std::optional<BoundNativeWaterToken> WindowsWaterLifetimeSource::find_candidate(std::uint64_t key) const noexcept
+{
+    std::optional<BoundNativeWaterToken> found;
+    for (const auto& slot : candidate_slots_) {
+        if (slot && slot->token.token == key && matches_candidate_lifetime(*slot)) {
+            if (found) {
+                return std::nullopt;
+            }
+            found = slot;
+        }
+    }
+    return found;
+}
+
+std::optional<BoundNativeWaterToken> WindowsWaterLifetimeSource::factory_candidate(std::uint64_t key) const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return find_candidate(key);
 }
 
 std::size_t WindowsWaterLifetimeSource::read_range(
@@ -707,9 +792,8 @@ std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_guarded_b
         return std::nullopt;
     }
     const std::lock_guard lock{mutex_};
-    const auto& attachment = candidate.token.attachment;
-    const auto& lifetime = attachment.role == NativeWaterAttachmentRole::cold ? cold_ : summer_;
-    if (lifetime.observed() != attachment) {
+    if (!matches_candidate_lifetime(candidate)
+        || (!candidate_slots_.empty() && find_candidate(event.token_argument) != candidate)) {
         return std::nullopt;
     }
     return world_.copy_guarded_body_world({candidate.world, candidate.world_generation}, event, read_, context_, storage);

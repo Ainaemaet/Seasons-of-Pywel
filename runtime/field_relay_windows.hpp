@@ -3,6 +3,7 @@
 #include "field_gateway_windows.hpp"
 #include "field_relay.hpp"
 #include "water_diagnostic.hpp"
+#include "water_removal_capture_windows.hpp"
 #include "season_world.hpp"
 
 #include <mutex>
@@ -228,6 +229,7 @@ private:
 
 // Consumes native lifecycle events synchronously and keeps scalar identities
 // under one lock. The authored name/UUID and storage must outlive the source.
+// The source owns access to its slots while callbacks can reach it.
 // The name/UUID select the private diagnostic target; they do not prove delivery
 // from its physical archive root.
 class WindowsWaterLifetimeSource {
@@ -237,15 +239,22 @@ public:
 
     WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
         std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
-        NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink = nullptr) noexcept;
+        NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink = nullptr,
+        std::span<std::optional<BoundNativeWaterToken>> candidate_slots = {}) noexcept;
     WindowsWaterLifetimeSource(const WindowsWaterLifetimeSource&) = delete;
     WindowsWaterLifetimeSource& operator=(const WindowsWaterLifetimeSource&) = delete;
 
     FieldGatewayTarget target() noexcept;
     WaterFactoryGatewaySource factory_source() noexcept;
+    // A scoped queued request invalidates the matching candidate before the
+    // original method runs. It supplies no evidence of removal success.
+    WaterRemovalRequestObserver removal_observer() noexcept;
     void report_loss() noexcept;
     // An observation can identify a candidate for a later protected copy.
     std::optional<ObservedWaterAttachment> observed_attachment(NativeWaterAttachmentRole role) const noexcept;
+    // This lookup checks published generations and refuses an ambiguous key.
+    // Its result still requires a fresh native membership observation.
+    std::optional<BoundNativeWaterToken> factory_candidate(std::uint64_t key) const noexcept;
     // Revalidate the registered attachment while its native factory
     // callback still runs within the protected Scene and Mesh parent.
     std::optional<ObservedWaterAttachment> copy_factory_attachment(NativeWaterFactoryAttachmentScope scope) const noexcept;
@@ -271,6 +280,9 @@ private:
     void select(NativeWaterMeshSelectorReturn event) noexcept;
     void register_attachment(NativeWaterAttachmentRegistration event) noexcept;
     bool matches_named(const ObservedWaterSource& source) const noexcept;
+    bool matches_candidate_lifetime(const BoundNativeWaterToken& candidate) const noexcept;
+    std::optional<BoundNativeWaterToken> find_candidate(std::uint64_t key) const noexcept;
+    void remember_candidate(const BoundNativeWaterToken& candidate) noexcept;
     void clear_mesh() noexcept;
 
     const std::uint64_t image_;
@@ -279,6 +291,7 @@ private:
     const NativeRangeReader read_;
     void* const context_;
     const WaterFactoryTokenSink factory_sink_;
+    const std::span<std::optional<BoundNativeWaterToken>> candidate_slots_;
     mutable std::mutex mutex_;
     NativeWaterPamiLifetimeTrace pami_;
     NativeWaterSceneLifetimeTrace scenes_;
