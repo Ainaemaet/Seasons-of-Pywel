@@ -11,6 +11,8 @@ struct WindowsImageDispatchEntry {
     std::uint64_t address;
     void* original;
     void* replacement;
+    // Nonzero only when the caller has qualified the previous module and method.
+    std::uint64_t original_image = 0;
 };
 
 // The owner serializes install and restore and prepares the forwarders before
@@ -43,9 +45,10 @@ private:
     bool restore_protection(Page& page) const noexcept;
 
     const std::uint64_t image_;
-    std::array<Slot, 6> slots_{};
+    static constexpr std::size_t capacity = 9;
+    std::array<Slot, capacity> slots_{};
     const std::size_t slot_count_;
-    std::array<Page, 6> pages_{};
+    std::array<Page, capacity> pages_{};
     std::uint32_t page_bytes_ = 0;
 };
 

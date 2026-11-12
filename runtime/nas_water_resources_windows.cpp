@@ -1,0 +1,228 @@
+#include "nas_water_resources_windows.hpp"
+
+#include "nas_water_assets.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <optional>
+
+#pragma comment(lib, "bcrypt.lib")
+
+namespace pywel {
+namespace {
+
+struct File {
+    HANDLE handle;
+    ~File()
+    {
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+struct HashAlgorithm {
+    BCRYPT_ALG_HANDLE handle = nullptr;
+    ~HashAlgorithm()
+    {
+        if (handle) {
+            BCryptCloseAlgorithmProvider(handle, 0);
+        }
+    }
+};
+
+// Adapted from the project-authored Build 199 immutable loose resource store.
+// Include the logical name in the identity so equal files retain distinct
+// native read identities.
+std::optional<std::wstring> cache_name(std::string_view logical, std::span<const std::uint8_t> bytes)
+{
+    std::vector<std::uint8_t> identity(logical.begin(), logical.end());
+    identity.push_back(0);
+    identity.insert(identity.end(), bytes.begin(), bytes.end());
+
+    HashAlgorithm algorithm;
+    std::array<std::uint8_t, 32> digest{};
+    if (BCryptOpenAlgorithmProvider(&algorithm.handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0
+        || BCryptHash(algorithm.handle, nullptr, 0, identity.data(), static_cast<ULONG>(identity.size()),
+                      digest.data(), static_cast<ULONG>(digest.size())) < 0) {
+        return std::nullopt;
+    }
+
+    constexpr auto digits = L"0123456789abcdef";
+    std::wstring name;
+    name.reserve(68);
+    for (const auto byte : digest) {
+        name.push_back(digits[byte >> 4]);
+        name.push_back(digits[byte & 15]);
+    }
+    name.append(L".bin");
+    return name;
+}
+
+std::optional<std::string> native_filename(const std::wstring& path)
+{
+    if (path.empty() || path.size() >= 32767) {
+        return std::nullopt;
+    }
+    const auto code_page = GetACP();
+    const DWORD flags = code_page == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL substituted = FALSE;
+    BOOL* used_default = code_page == CP_UTF8 ? nullptr : &substituted;
+    const int size = WideCharToMultiByte(code_page, flags, path.data(), static_cast<int>(path.size()),
+                                         nullptr, 0, nullptr, used_default);
+    if (size <= 0 || size > 32767 || substituted) {
+        return std::nullopt;
+    }
+    std::string result(static_cast<std::size_t>(size), '\0');
+    if (WideCharToMultiByte(code_page, flags, path.data(), static_cast<int>(path.size()),
+                            result.data(), size, nullptr, used_default) != size || substituted) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+bool matches_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes)
+{
+    const File file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER size{};
+    if (file.handle == INVALID_HANDLE_VALUE || GetFileType(file.handle) != FILE_TYPE_DISK
+        || !GetFileInformationByHandle(file.handle, &info)
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+        || !GetFileSizeEx(file.handle, &size) || size.QuadPart != static_cast<LONGLONG>(bytes.size())) {
+        return false;
+    }
+
+    std::array<std::uint8_t, 8192> copied{};
+    while (!bytes.empty()) {
+        const auto count = static_cast<DWORD>((std::min)(copied.size(), bytes.size()));
+        DWORD got = 0;
+        if (!ReadFile(file.handle, copied.data(), count, &got, nullptr) || got != count
+            || std::memcmp(copied.data(), bytes.data(), count) != 0) {
+            return false;
+        }
+        bytes = bytes.subspan(count);
+    }
+    return true;
+}
+
+std::optional<NasWaterResolvedResource> materialize(
+    const std::filesystem::path& directory, const NasWaterResourcePayload& payload)
+{
+    const auto name = cache_name(payload.path, payload.bytes);
+    if (!name) {
+        return std::nullopt;
+    }
+    const auto destination = directory / *name;
+    auto filename = native_filename(destination.native());
+    if (!filename) {
+        return std::nullopt;
+    }
+
+    if (GetFileAttributesW(destination.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+            return std::nullopt;
+        }
+        static std::atomic<unsigned> serial{0};
+        const auto temporary = destination.native() + L"." + std::to_wstring(GetCurrentProcessId())
+            + L"." + std::to_wstring(GetTickCount64())
+            + L"." + std::to_wstring(serial.fetch_add(1, std::memory_order_relaxed)) + L".pending";
+        {
+            const File file{CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+                                       CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)};
+            DWORD written = 0;
+            const auto bytes = static_cast<DWORD>(payload.bytes.size());
+            if (file.handle == INVALID_HANDLE_VALUE
+                || !WriteFile(file.handle, payload.bytes.data(), bytes, &written, nullptr)
+                || written != bytes || !FlushFileBuffers(file.handle)) {
+                return std::nullopt;
+            }
+        }
+        if (!matches_file(temporary, payload.bytes)) {
+            return std::nullopt;
+        }
+        if (!MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            const DWORD error = GetLastError();
+            if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) {
+                return std::nullopt;
+            }
+            // Another publisher may win the rename. Verify its complete file.
+        }
+    }
+
+    if (!matches_file(destination, payload.bytes)) {
+        return std::nullopt;
+    }
+    return NasWaterResolvedResource{std::move(*filename), payload.bytes.size(), false};
+}
+
+char normalized_resource_char(char c) noexcept
+{
+    if (c == '\\') {
+        return '/';
+    }
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+}  // namespace
+
+std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
+    const std::filesystem::path& cache_directory,
+    std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
+    std::span<const std::uint8_t> prefab)
+{
+    const auto pair = prepare_nas_water_resource_pair(pami, meshinfo, prefab);
+    if (!pair || !cache_directory.is_absolute()
+        || (!CreateDirectoryW(cache_directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)) {
+        return nullptr;
+    }
+    const auto attributes = GetFileAttributesW(cache_directory.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)
+        || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return nullptr;
+    }
+
+    std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
+    std::size_t next = 0;
+    for (const auto* family : {&pair->liquid, &pair->solid}) {
+        for (const auto* payload : {&family->pami, &family->meshinfo, &family->prefab_binary}) {
+            auto file = materialize(cache_directory, *payload);
+            if (!file) {
+                return nullptr;
+            }
+            catalog->entries_[next++] = {payload->path, std::move(*file)};
+        }
+        for (const auto& alias : family->geometry) {
+            catalog->entries_[next++] = {alias.path, {std::string(alias.source), 0, true}};
+        }
+    }
+
+    catalog->liquid_prefab_ = pair->liquid.prefab_path;
+    catalog->solid_prefab_ = pair->solid.prefab_path;
+    return catalog;
+}
+
+const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path) const noexcept
+{
+    if (!path.empty() && normalized_resource_char(path.front()) == '/') {
+        path.remove_prefix(1);
+    }
+    for (const auto& entry : entries_) {
+        if (path.size() == entry.logical.size()
+            && std::equal(path.begin(), path.end(), entry.logical.begin(),
+                          [](char supplied, char canonical) {
+                              return normalized_resource_char(supplied) == canonical;
+                          })) {
+            return &entry.resource;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace pywel

@@ -72,11 +72,12 @@ bool WindowsImageDispatchSlots::prepare() noexcept
         auto& slot = slots[index];
         const auto previous = slots.first(index);
         void* found = nullptr;
+        const auto owner = slot.original_image ? reinterpret_cast<HMODULE>(slot.original_image) : image;
         if (slot.address % alignof(void*) != 0
             || std::ranges::find(previous, slot.address, &Slot::address) != previous.end()
             || std::ranges::find(slots, slot.replacement, &WindowsImageDispatchEntry::original) != slots.end()
             || mapped_image(reinterpret_cast<const void*>(slot.address), PAGE_READONLY) != image
-            || mapped_image(slot.original, PAGE_EXECUTE_READ) != image
+            || mapped_image(slot.original, PAGE_EXECUTE_READ) != owner
             || mapped_image(slot.replacement, PAGE_EXECUTE_READ) != callback_module
             || !read_pointer(slot.address, found) || found != slot.original) {
             return false;
