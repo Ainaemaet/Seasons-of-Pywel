@@ -15,7 +15,6 @@ constexpr std::uintptr_t collection_table = 0x60eaba0;
 constexpr std::array<std::uint8_t, 16> placement{
     0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0,
 };
-constexpr char original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
 
 struct Reader {
     NativeRangeReader read;
@@ -51,20 +50,6 @@ bool matches_transform(const water_scene_graph::TiledTransform& transform) noexc
         && std::abs(global[9] - (-4408.37255859375f)) <= .005f;
 }
 
-bool matches_mesh(Reader read, std::uintptr_t image, std::uintptr_t mesh) noexcept
-{
-    std::uintptr_t type = 0, back = 0, text = 0, chars = 0;
-    std::uint8_t flags = 0, initialized = 0;
-    char path[sizeof(original_path)]{};
-    return Reader::contains(mesh, 0x168)
-        && read.at(mesh + 0x138, type) && type == image + reference_table
-        && read.at(mesh + 0x148, back) && back == mesh
-        && read.at(mesh + 0x152, flags) && !(flags & 8)
-        && read.at(mesh + 0x58, initialized) && initialized
-        && read.at(mesh + 0x160, text) && read.at(text, chars)
-        && read.at(chars, path) && std::memcmp(path, original_path, sizeof(path)) == 0;
-}
-
 enum class OwnerState { waiting, live, invalid };
 
 OwnerState observe_owner(Reader read, std::uintptr_t image, std::uintptr_t scene,
@@ -92,6 +77,25 @@ OwnerState observe_owner(Reader read, std::uintptr_t image, std::uintptr_t scene
 }
 
 }  // namespace
+
+bool matches_nas_water_mesh_reference(
+    std::uintptr_t image, std::uintptr_t mesh, std::string_view path,
+    NativeRangeReader provider, void* context) noexcept
+{
+    const Reader read{provider, context};
+    std::uintptr_t type = 0, back = 0, text = 0, chars = 0;
+    std::uint8_t flags = 0;
+    char actual[240]{};
+    return !path.empty() && path.size() < sizeof(actual)
+        && Reader::contains(image, 0x13cc4000) && Reader::contains(mesh, 0x168)
+        && read.at(mesh, type) && type == image + mesh_table
+        && read.at(mesh + 0x138, type) && type == image + reference_table
+        && read.at(mesh + 0x148, back) && back == mesh
+        && read.at(mesh + 0x152, flags) && !(flags & 8)
+        && read.at(mesh + 0x160, text) && read.at(text, chars)
+        && read(actual, chars, path.size() + 1) && !actual[path.size()]
+        && std::string_view(actual, path.size()) == path;
+}
 
 std::optional<NativeNasWaterScene> inspect_nas_water_scene(
     std::uintptr_t image, std::uintptr_t scene, NativeRangeReader provider, void* context) noexcept
@@ -123,7 +127,9 @@ std::optional<NativeNasWaterScene> inspect_nas_water_scene(
             return std::nullopt;
         }
         if (type == image + mesh_table) {
-            if (source.mesh || !matches_mesh(read, image, component)) {
+            std::uint8_t initialized = 0;
+            if (source.mesh || !matches_nas_water_mesh_reference(image, component, nas_water_original_path, provider, context)
+                || !read.at(component + 0x58, initialized) || !initialized) {
                 return std::nullopt;
             }
             source.mesh = component;

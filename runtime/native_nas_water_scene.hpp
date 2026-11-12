@@ -4,8 +4,11 @@
 #include "native_water_scene_graph.hpp"
 
 #include <optional>
+#include <string_view>
 
 namespace pywel {
+
+inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
 
 struct NativeNasWaterScene {
     std::uintptr_t scene;
@@ -15,6 +18,10 @@ struct NativeNasWaterScene {
 
 std::optional<NativeNasWaterScene> inspect_nas_water_scene(
     std::uintptr_t image, std::uintptr_t scene, NativeRangeReader read, void* context) noexcept;
+
+bool matches_nas_water_mesh_reference(
+    std::uintptr_t image, std::uintptr_t mesh, std::string_view path,
+    NativeRangeReader read, void* context) noexcept;
 
 // Calls are serialized by the host. Capture runs inside the native initializer
 // while its caller still owns the Scene. Ready and release require the host's

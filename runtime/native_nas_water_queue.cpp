@@ -177,6 +177,11 @@ void NativeNasWaterDonors::prepare(const water_pami::Api& api,
     }
 }
 
+const water_pami::Owner* NativeNasWaterDonors::solid_donor(const water_pami::Phase& phase) const noexcept
+{
+    return interval_ == Interval::queue && !closed_ && phase_.Same(phase) ? &donors_[1] : nullptr;
+}
+
 bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept
 {
     if (closed_) {

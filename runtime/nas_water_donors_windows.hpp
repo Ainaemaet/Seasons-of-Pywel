@@ -2,8 +2,8 @@
 
 namespace pywel {
 
-// Prepares and releases the two private PAMI references only. Scene creation
-// and replacement have a separate native ownership contract.
-bool install_nas_water_donors() noexcept;
+// Prepare the paired private PAMI references. A saved Solid choice at native
+// height also permits preparation of an unregistered candidate.
+bool install_nas_water_donors(bool prepare_solid) noexcept;
 
 }  // namespace pywel

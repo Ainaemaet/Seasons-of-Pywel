@@ -1,0 +1,321 @@
+#include "native_nas_water_stage.hpp"
+
+#include "native_water_scene_walk.hpp"
+
+#include <algorithm>
+#include <array>
+
+namespace pywel {
+namespace {
+
+using Api = NativeNasWaterStage::Api;
+using Phase = NativeNasWaterStage::Phase;
+using Graph = water_scene_walk::Graph;
+constexpr std::uintptr_t mesh_table = 0x601c330;
+constexpr std::uintptr_t collection_table = 0x60eaba0;
+constexpr std::uintptr_t descriptor_table = 0x590bcf8;
+
+struct Read {
+    NativeRangeReader provider;
+    void* context;
+
+    bool operator()(void* out, std::uintptr_t address, std::size_t size) const noexcept
+    {
+        constexpr std::uintptr_t limit = 0x00007fffffff0000;
+        return provider && address >= 0x10000 && size && size <= limit && address <= limit - size
+            && provider(context, address, {static_cast<std::uint8_t*>(out), size}) == size;
+    }
+
+    template<class T> bool at(std::uintptr_t address, T& value) const noexcept
+    {
+        return (*this)(&value, address, sizeof(value));
+    }
+};
+
+bool walk(const Api& api, Read read, std::uintptr_t scene, bool fresh, Graph& output)
+{
+    return water_scene_walk::Inspect(scene, api.request.sceneVt, api.image + mesh_table, fresh, read, output);
+}
+
+std::uintptr_t root_mesh(const Graph& graph)
+{
+    if (graph.meshes.size() != 1 || graph.meshes.front().scene != graph.nodes.front().scene) {
+        return 0;
+    }
+    return graph.meshes.front().component;
+}
+
+bool complete_members(const Graph& graph)
+{
+    return std::ranges::all_of(graph.nodes, [](const auto& node) {
+        return node.scene && std::ranges::all_of(node.components, [](const auto& component) {
+            return component.object != 0;
+        });
+    });
+}
+
+bool same_objects(const Graph& before, const Graph& after)
+{
+    if (before.nodes.size() != after.nodes.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < before.nodes.size(); ++i) {
+        const auto& a = before.nodes[i];
+        const auto& b = after.nodes[i];
+        if (a.scene != b.scene || a.type != b.type || a.parent != b.parent
+            || !std::ranges::equal(a.components, b.components, [](const auto& x, const auto& y) {
+                return x.object == y.object && x.type == y.type;
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool source_ready(const Api& api, const Phase& phase, Read read, const NativeNasWaterScene& source)
+{
+    std::uintptr_t link = 0, header = 0;
+    std::uint8_t scene_state = 0, mesh_ready = 0, flags = 0;
+    return api.source_current(source.scene, phase)
+        && read.at(source.scene + 0x58, scene_state) && scene_state >= 5
+        && read.at(source.mesh + 0x5b, mesh_ready) && mesh_ready
+        && read.at(source.mesh + 0x1a, flags) && !(flags & 2)
+        && read.at(source.mesh + 0x60, link) && read.at(link + 8, header)
+        && header == source.scene + 0x28;
+}
+
+struct Inputs {
+    std::uintptr_t parent = 0, child = 0;
+    bool operator==(const Inputs&) const = default;
+};
+
+bool inputs(const Api& api, Read read, std::uintptr_t mesh, Inputs& value)
+{
+    std::uintptr_t type = 0;
+    std::uint8_t dead = 1, state = 0;
+    std::array<std::uint8_t, 3> readiness{};
+    return read.at(mesh + 0x168, value.parent) && value.parent >= 0x10028
+        && read.at(value.parent - 0x28, type) && type == api.image + 0x6096520
+        && read.at(value.parent + 0x15, dead) && !dead
+        && read.at(value.parent + 0x30, state) && state >= 5
+        && read.at(value.parent - 0x28 + 0x90, value.child) && value.child >= 0x10028
+        && read.at(value.child - 0x28, type) && type == api.image + 0x610edb8
+        && read.at(value.child + 0x15, dead) && !dead
+        && read.at(value.child - 0x28 + 0x394, readiness)
+        && readiness == std::array<std::uint8_t, 3>{5, 5, 5};
+}
+
+struct Operation {
+    const Api& api;
+    Read read;
+    const NativeNasWaterScene* original = nullptr;
+    const Graph* original_members = nullptr;
+    const Graph* clone_members = nullptr;
+    Graph* clone_output = nullptr;
+    const water_scene_graph::Graph* target = nullptr;
+    std::uintptr_t mesh = 0;
+};
+
+thread_local const Operation* operation = nullptr;
+
+struct OperationScope {
+    explicit OperationScope(const Operation& value) noexcept { operation = &value; }
+    ~OperationScope() { operation = nullptr; }
+};
+
+bool clone_source(std::uintptr_t scene, const Phase& phase)
+{
+    if (!operation || !operation->clone_members || !operation->api.current(phase)
+        || scene != operation->clone_members->nodes.front().scene) {
+        return false;
+    }
+    const auto& op = *operation;
+    const bool natural = op.original && scene == op.original->scene;
+    Graph current;
+    return (!natural || (source_ready(op.api, phase, op.read, *op.original)
+                        && op.api.quiescent(reinterpret_cast<void*>(scene))))
+        && walk(op.api, op.read, scene, !natural, current) && same_objects(*op.clone_members, current);
+}
+
+bool fresh_output(std::uintptr_t scene, const Phase& phase)
+{
+    if (!operation || !operation->clone_members || !operation->api.current(phase)) {
+        return false;
+    }
+    const auto& op = *operation;
+    Graph current;
+    if (!op.clone_output || !walk(op.api, op.read, scene, true, current) || !root_mesh(current)
+        || !water_scene_walk::EquivalentFresh(*op.clone_members, current)
+        || (op.original_members != op.clone_members
+            && !water_scene_walk::EquivalentFresh(*op.original_members, current))) {
+        return false;
+    }
+    *op.clone_output = std::move(current);
+    return true;
+}
+
+bool fresh_mesh(std::uintptr_t mesh, const Phase& phase)
+{
+    if (!operation || !operation->target || operation->mesh != mesh || operation->target->Attempted()) {
+        return false;
+    }
+    const auto& op = *operation;
+    const auto scene = op.target->Scene(phase, op.read);
+    std::uintptr_t owner = 0, container = 0, entries = 0;
+    std::uint32_t count = 0;
+    std::array<std::uintptr_t, 64> components{};
+    return scene && op.read.at(scene + 0x78, owner) && !owner
+        && op.read.at(scene + 0x108, container) && !container
+        && op.read.at(scene + 0x218, count) && count && count <= components.size()
+        && op.read.at(scene + 0x210, entries)
+        && op.read(components.data(), entries, count * sizeof(std::uintptr_t))
+        && std::count(components.begin(), components.begin() + count, mesh) == 1;
+}
+
+bool witness(const water_pami::FreshWitness& value, const Phase& phase)
+{
+    return operation && value.graph == reinterpret_cast<std::uintptr_t>(operation->target)
+        && value.scene == operation->target->Scene(phase, operation->read)
+        && fresh_mesh(value.mesh, phase);
+}
+
+}  // namespace
+
+NativeNasWaterStage::State NativeNasWaterStage::prepare(
+    const Api& api, const Phase& phase, const NativeNasWaterScene& source, const water_scene_lease::Lease& lease,
+    const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader provider, void* context)
+{
+    if (state_ != State::waiting) {
+        return phase_.Same(phase) ? state_ : State::refused;
+    }
+    if (operation || !api.current || !api.source_current || !api.quiescent
+        || !api.begin || !api.end || !api.bind || !api.current(phase)
+        || family.mode != 3 || family.role != water_pami::Role::WaterSurface || !donor.Ready(phase, family)) {
+        return State::waiting;
+    }
+    const Read read{provider, context};
+    if (!source_ready(api, phase, read, source) || lease.Scene(phase, read) != source.scene) {
+        return State::waiting;
+    }
+    Graph original, keeper, solid;
+    Inputs initial;
+    if (!walk(api, read, source.scene, false, original) || !complete_members(original)
+        || root_mesh(original) != source.mesh || !inputs(api, read, source.mesh, initial)
+        || !api.quiescent(reinterpret_cast<void*>(source.scene))) {
+        return State::waiting;
+    }
+
+    api_ = api;
+    phase_ = phase;
+    state_ = State::refused;
+    try {
+        Operation op{api, read, &source, &original, &original, &keeper};
+        const OperationScope scope(op);
+        const water_scene_graph::OwnerApi owner_api{api.request, api.current, api.image + collection_table};
+        water_scene_graph::Api graph_api{};
+        graph_api.type = api.metadata;
+        graph_api.clone = api.clone;
+        graph_api.current = api.current;
+        graph_api.source = clone_source;
+        graph_api.fresh = fresh_output;
+        graph_api.native = api.request;
+        graph_api.descriptorVt = api.image + descriptor_table;
+
+        const auto stage_graph = [&] {
+            if (!graph_api.CanClone() || !owner_.Acquire(owner_api, phase, lease, read)
+                || !keeper_.Clone(graph_api, phase, lease, read)
+                || !matches_nas_water_mesh_reference(api.image, root_mesh(keeper), nas_water_original_path,
+                                                     provider, context)) {
+                return false;
+            }
+            op.clone_members = &keeper;
+            op.clone_output = &solid;
+            if (!solid_.Clone(graph_api, phase, keeper_, read)) {
+                return false;
+            }
+            solid_mesh_ = root_mesh(solid);
+            op.target = &solid_;
+            op.mesh = solid_mesh_;
+            const water_fresh_mesh::Api guard_api{api.begin, api.end, api.current, fresh_mesh, api.image + mesh_table};
+            const auto owner = owner_.Collection(phase, read);
+            if (!owner || !api.source_current(source.scene, phase)
+                || !guard_.Enter(guard_api, phase, solid_mesh_, read)) {
+                return false;
+            }
+            const water_pami::FreshWitness target{phase, solid.nodes.front().scene, solid_mesh_, owner,
+                reinterpret_cast<std::uintptr_t>(&solid_), true, true, witness};
+            const auto* reference = donor.BorrowForBind(phase, family, target);
+            const bool bind_allowed = reference && api.source_current(source.scene, phase);
+            if (bind_allowed) {
+                api.bind(reinterpret_cast<void*>(solid_mesh_), reference);
+            }
+            const bool ended = guard_.Exit(phase, read);
+
+            water_pami::Evidence expected{};
+            Inputs bound, unchanged;
+            Graph after, keeper_after, solid_after;
+            return bind_allowed && ended && donor.Ready(phase, family, &expected)
+                && inputs(api, read, solid_mesh_, bound) && bound == Inputs{expected.parent, expected.child}
+                && matches_nas_water_mesh_reference(api.image, solid_mesh_, family.parent, provider, context)
+                && source_ready(api, phase, read, source) && owner_.Collection(phase, read) == owner
+                && inputs(api, read, source.mesh, unchanged) && unchanged == initial
+                && walk(api, read, source.scene, false, after) && same_objects(original, after)
+                && walk(api, read, keeper_.Scene(phase, read), true, keeper_after) && same_objects(keeper, keeper_after)
+                && matches_nas_water_mesh_reference(api.image, root_mesh(keeper_after), nas_water_original_path,
+                                                    provider, context)
+                && walk(api, read, solid_.Scene(phase, read), true, solid_after) && same_objects(solid, solid_after);
+        };
+        if (stage_graph()) {
+            state_ = State::staged;
+        }
+    } catch (...) {
+        // Release anything already retained while this queue still owns it.
+    }
+    if (state_ == State::refused) {
+        release_graphs(provider, context);
+    }
+    return state_;
+}
+
+bool NativeNasWaterStage::owned() const noexcept
+{
+    return solid_.Owned() || solid_.Quarantined() || keeper_.Owned() || keeper_.Quarantined()
+        || owner_.Owned() || owner_.Quarantined() || guard_.Active();
+}
+
+bool NativeNasWaterStage::release_graphs(NativeRangeReader provider, void* context)
+{
+    if (!owned()) {
+        return true;
+    }
+    if (operation || !api_.current(phase_)) {
+        return false;
+    }
+    const Read read{provider, context};
+    const Operation op{api_, read, nullptr, nullptr, nullptr, nullptr, &solid_, solid_mesh_};
+    const OperationScope scope(op);
+    if ((guard_.Active() && !guard_.Exit(phase_, read))
+        || (solid_.Owned() && !solid_.Release(phase_))
+        || (keeper_.Owned() && !keeper_.Release(phase_))
+        || (owner_.Owned() && !owner_.Release(phase_))) {
+        return false;
+    }
+    return !owned();
+}
+
+bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, void* context)
+{
+    if (state_ == State::waiting) {
+        return true;
+    }
+    if (!phase_.Same(phase) || !release_graphs(read, context)) {
+        return false;
+    }
+    api_ = {};
+    phase_ = {};
+    solid_mesh_ = 0;
+    state_ = State::waiting;
+    return true;
+}
+
+}  // namespace pywel

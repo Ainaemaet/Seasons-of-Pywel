@@ -45,6 +45,7 @@ public:
     std::optional<water_pami::Phase> observe_queue(const NativeNasWaterOwner& owner) noexcept;
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& solid);
+    const water_pami::Owner* solid_donor(const water_pami::Phase& phase) const noexcept;
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
     const NativeNasWaterOwner* draining_owner() const noexcept;
     water_pami::Phase draining_phase() const noexcept;

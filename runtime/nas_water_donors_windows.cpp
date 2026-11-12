@@ -4,6 +4,7 @@
 #include "nas_water_resources_windows.hpp"
 #include "native_nas_water_queue.hpp"
 #include "native_nas_water_scene.hpp"
+#include "native_nas_water_stage.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -30,6 +31,8 @@ water_pami::Api api;
 NativeNasWaterDonors donors;
 water_scene_lease::Native scene_api;
 NativeNasWaterSceneCapture scene_capture;
+NativeNasWaterStage stage;
+NativeNasWaterStage::Api stage_api;
 SRWLOCK scene_lock = SRWLOCK_INIT;
 
 struct CaptureWindow {
@@ -120,6 +123,48 @@ bool published(const water_pami::Family& family) noexcept
     return resources && resources->contains(family);
 }
 
+bool stage_current(const water_pami::Phase& phase) noexcept
+{
+    return admit(water_pami::Action::Release, phase);
+}
+
+bool source_current(std::uintptr_t scene, const water_pami::Phase& phase) noexcept
+{
+    if (!admit(water_pami::Action::Inspect, phase)) {
+        return false;
+    }
+    const SceneLock lock;
+    if (!capture_window || !capture_window->phase.Same(phase)
+        || foreign_shutdown.load(std::memory_order_acquire)
+        || scene_capture.refresh(phase, read_bytes, nullptr) != NativeNasWaterSceneCapture::State::ready) {
+        return false;
+    }
+    const auto* source = scene_capture.ready_scene(phase);
+    return source && source->scene == scene;
+}
+
+void prepare_solid_graph(const water_pami::Phase& phase, const water_pami::Family& family)
+{
+    const auto* donor = donors.solid_donor(phase);
+    if (!stage_api.current || !donor) {
+        return;
+    }
+    const water_scene_lease::Lease* lease = nullptr;
+    NativeNasWaterScene source{};
+    {
+        const SceneLock lock;
+        if (const auto* ready = scene_capture.ready_scene(phase)) {
+            source = *ready;
+            lease = scene_capture.ready_lease(phase);
+        }
+    }
+    // Only this main queue or its qualified drain releases the Scene lease.
+    // Worker callbacks can revoke it through source_current while we stage.
+    if (lease) {
+        stage.prepare(stage_api, phase, source, *lease, *donor, family, read_bytes, nullptr);
+    }
+}
+
 void scene_init_entry(void* scene, void* info)
 {
     previous_scene_init(scene, info);
@@ -192,6 +237,7 @@ void refresh_scene(const CaptureWindow& window)
     const auto current = current_lineage(window.phase.thread);
     if (current && *current == window.lineage
         && !foreign_shutdown.load(std::memory_order_acquire)
+        && stage.release(window.phase, read_bytes, nullptr)
         && scene_capture.release(window.phase)) {
         set_capture_window(window);
     } else {
@@ -232,7 +278,9 @@ void queue_entry(void* manager)
             const OwnerScope scope(current);
             refresh_scene(*window);
             try {
-                donors.prepare(api, *resources->pami_family(0), *resources->pami_family(3));
+                const auto& solid = *resources->pami_family(3);
+                donors.prepare(api, *resources->pami_family(0), solid);
+                prepare_solid_graph(window->phase, solid);
             } catch (...) {
                 // Preserve any explicitly owned partial reference for the native drain.
             }
@@ -262,8 +310,12 @@ std::uintptr_t drain_entry(void* queue)
                 if (entered) {
                     const OwnerScope scope(*donors.draining_owner());
                     captured_scene.store(0, std::memory_order_release);
-                    scene_released = scene_capture.release(donors.draining_phase());
-                    donors.release();
+                    const auto phase = donors.draining_phase();
+                    scene_released = stage.release(phase, read_bytes, nullptr)
+                        && scene_capture.release(phase);
+                    if (scene_released) {
+                        donors.release();
+                    }
                 }
             } else {
                 donors.close();
@@ -301,6 +353,13 @@ constexpr Entry scene_init{0x38e8760, {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0
 constexpr Entry owner_set{0x38ea9e0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48}};
 constexpr Entry owner_remove{0x3de6500, {0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,0x89,0x4c,0x24,0x08,0x55}};
 
+constexpr Entry scene_metadata{0x50c780, {0xe9,0x0b,0x00,0x00,0x00,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
+constexpr Entry scene_clone{0x3d5f30, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57}};
+constexpr Entry quiescent_scene{0x2905a40, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48}};
+constexpr Entry mesh_begin{0x3e4fd0, {0x80,0x49,0x1a,0x02,0xc3,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
+constexpr Entry mesh_end{0x3e4fe0, {0x80,0x61,0x1a,0xfd,0xc3,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
+constexpr Entry mesh_bind{0x36f0aa0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x30,0x48}};
+
 template<class Function>
 Function target(const Entry& entry) noexcept
 {
@@ -311,7 +370,7 @@ Function target(const Entry& entry) noexcept
 
 }  // namespace
 
-bool install_nas_water_donors() noexcept
+bool install_nas_water_donors(bool prepare_solid) noexcept
 {
     if (attempted.test_and_set(std::memory_order_acq_rel) || !current_nas_water_resources()) {
         return false;
@@ -334,6 +393,19 @@ bool install_nas_water_donors() noexcept
         return false;
     }
 
+    if (prepare_solid) {
+        stage_api = {image, scene_api, stage_current, source_current,
+                     target<water_scene_graph::Api::Type>(scene_metadata),
+                     target<water_scene_graph::Api::Clone>(scene_clone),
+                     target<NativeNasWaterStage::Api::Quiescent>(quiescent_scene),
+                     target<water_fresh_mesh::Api::Change>(mesh_begin),
+                     target<water_fresh_mesh::Api::Change>(mesh_end),
+                     target<NativeNasWaterStage::Api::Bind>(mesh_bind)};
+        if (!stage_api.metadata || !stage_api.clone || !stage_api.quiescent
+            || !stage_api.begin || !stage_api.end || !stage_api.bind) {
+            stage_api = {};
+        }
+    }
     const auto init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return false;

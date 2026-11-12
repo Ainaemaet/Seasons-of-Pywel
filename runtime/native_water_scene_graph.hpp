@@ -112,8 +112,12 @@ struct Api {
     RouteBegin routeBegin=nullptr;RouteEnd routeEnd=nullptr;
     water_scene_lease::Native native{};uintptr_t descriptorVt=0;
     bool Internal()const{return !create&&createInternal&&uuid;}
-    bool Complete()const{return type&&clone&&((create&&!createInternal&&!uuid)||Internal())&&current&&source&&fresh&&root&&
-        routeBegin&&routeEnd&&native.copy&&native.destroy&&native.requestVt&&native.sceneVt&&descriptorVt;}
+    bool CanSubmit()const{return ((create&&!createInternal&&!uuid)||Internal())&&root&&routeBegin&&routeEnd;}
+    bool CanClone()const{
+        const bool detached=!create&&!createInternal&&!uuid&&!root&&!routeBegin&&!routeEnd;
+        return type&&clone&&current&&source&&fresh&&(detached||CanSubmit())&&
+            native.copy&&native.destroy&&native.requestVt&&native.sceneVt&&descriptorVt;
+    }
 };
 class Graph {
     water_scene_lease::Lease lease_;Api api_{};Phase phase_{};
@@ -126,7 +130,7 @@ public:
     bool Attempted()const{return attempted_;}
     template<class Read> bool Clone(const Api& api,const Phase& phase,
         const water_scene_lease::Lease& source,Read read){
-        if(Owned()||quarantined_||refused_||!api.Complete()||!phase.Same(phase)||!api.current(phase))return false;
+        if(Owned()||quarantined_||refused_||!api.CanClone()||!phase.Same(phase)||!api.current(phase))return false;
         const uintptr_t src=source.Scene(phase,read);uintptr_t vt=0,slot=0;
         if(!src||!read(&vt,src,8)||vt!=api.native.sceneVt||!api.source(src,phase))return false;
         const uintptr_t descriptor=reinterpret_cast<uintptr_t>(api.type(reinterpret_cast<void*>(src)));
@@ -160,6 +164,7 @@ public:
     }
     template<class Read> bool Submit(uintptr_t root,const Owner& owner,
         const TiledTransform& transform,const Phase& phase,Read read){
+        if(!api_.CanSubmit())return false;
         const uintptr_t scene=Scene(phase,read);float global[10];
         const uintptr_t weak=owner.WeakSlot(phase,read);
         if(!scene||attempted_||!weak||!Fresh(phase,read)||!api_.root(root,phase)||
