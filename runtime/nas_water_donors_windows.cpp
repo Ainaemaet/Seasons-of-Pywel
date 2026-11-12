@@ -462,6 +462,10 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
     if (registration_ready) {
         stage_api.create = reinterpret_cast<water_scene_graph::Api::CreateInternal>(image + nas_water_internal_create_rva);
         stage_api.uuid = reinterpret_cast<water_scene_graph::Api::Uuid>(image + nas_water_uuid_rva);
+        if (matches_nas_water_get_transform(image, read_bytes, nullptr)) {
+            stage_api.get_transform = reinterpret_cast<NativeNasWaterStage::Api::GetTransform>(
+                image + nas_water_get_transform_rva);
+        }
     }
 
     const auto init = MH_Initialize();

@@ -1,0 +1,206 @@
+#include "native_nas_water_removal.hpp"
+
+#include <cstring>
+
+namespace pywel {
+namespace {
+
+constexpr std::uintptr_t limit = 0x00007fffffff0000;
+constexpr std::uintptr_t scene_table = 0x590d1b8;
+constexpr std::uintptr_t core_table = 0x60ed268;
+constexpr std::uintptr_t owner_slot = 0x410;
+constexpr std::uintptr_t manager_offset = 0xf40;
+constexpr std::uintptr_t context_offset = 0xf50;
+constexpr std::uintptr_t streaming_guard = 0x719cb28;
+constexpr std::uintptr_t enter_rva = 0x1554290, leave_rva = 0x15542a0;
+
+bool range(std::uintptr_t address, std::size_t size) noexcept
+{
+    return address >= 0x10000 && size && size <= limit && address <= limit - size;
+}
+
+struct Read {
+    NativeRangeReader provider;
+    void* context;
+
+    bool operator()(void* out, std::uintptr_t address, std::size_t size) const noexcept
+    {
+        return provider && range(address, size)
+            && provider(context, address, {static_cast<std::uint8_t*>(out), size}) == size;
+    }
+
+    template<class T> bool at(std::uintptr_t address, T& value) const noexcept
+    {
+        return (*this)(&value, address, sizeof(value));
+    }
+
+    template<class T> bool is(std::uintptr_t address, T expected) const noexcept
+    {
+        T value{};
+        return at(address, value) && value == expected;
+    }
+};
+
+std::uintptr_t collection_core(Read read, std::uintptr_t image, std::uintptr_t collection,
+                               std::uintptr_t manager) noexcept
+{
+    std::uintptr_t core = 0;
+    return range(collection, 0x60) && read.at(collection + 0x58, core) && range(core, context_offset + 8)
+        && read.is(core, image + core_table) && read.is(core + manager_offset, manager) ? core : 0;
+}
+
+}  // namespace
+
+bool matches_nas_water_removal_image(std::uintptr_t image, NativeRangeReader provider, void* context) noexcept
+{
+    const Read read{provider, context};
+    constexpr std::array<std::uint8_t, 16> consumer{
+        0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,
+    };
+    constexpr std::array<std::uint8_t, 5> consumer_call{0xe8,0xb5,0x73,0,0};
+    constexpr std::array<std::uint8_t, 12> queue_receiver{
+        0x49,0x8b,0x8e,0x40,0x0f,0,0,0xe8,0xb0,0x57,0xd7,0xff,
+    };
+    constexpr std::array<std::uint8_t, 11> enter{0x48,0x83,0xc1,8,0x48,0xff,0x25,0x7d,0x2f,4,4};
+    constexpr std::array<std::uint8_t, 11> leave{0x48,0x83,0xc1,8,0x48,0xff,0x25,0x75,0x2f,4,4};
+    constexpr std::array<std::uint8_t, 16> remove{
+        0x48,0x89,0x5c,0x24,8,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x55,
+    };
+    constexpr std::array<std::uint8_t, 16> weak{
+        0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0x41,8,0x48,0x8b,0xd9,0x48,0x85,0xc0,
+    };
+    constexpr std::array<std::uint8_t, 16> owner{
+        0x48,0x8b,0x41,0x78,0x48,0x85,0xc0,0x74,0x14,0x48,0x8b,0x40,8,0x48,0x85,0xc0,
+    };
+    return range(image, 0x13cc4000) && read.is(image + nas_water_guarded_consumer_rva, consumer)
+        && read.is(image + nas_water_guarded_consumer_return - consumer_call.size(), consumer_call)
+        && read.is(image + 0x40cccf4, queue_receiver)
+        && read.is(image + enter_rva, enter) && read.is(image + leave_rva, leave)
+        && read.is(image + nas_water_scene_remove_rva, remove) && read.is(image + nas_water_weak_object_rva, weak)
+        && read.is(image + nas_water_scene_owner_rva, owner)
+        && read.is(image + scene_table + owner_slot, image + nas_water_scene_owner_rva);
+}
+
+bool in_nas_water_removal_window(
+    std::uintptr_t image, std::uintptr_t caller, std::uintptr_t consumer, std::uintptr_t collection,
+    const water_pami::Phase& phase, NativeRangeReader provider, void* context) noexcept
+{
+    if (!range(image, 0x13cc4000) || caller != image + nas_water_guarded_consumer_return
+        || !phase.Same(phase) || !range(consumer, 0x40)) {
+        return false;
+    }
+    const Read read{provider, context};
+    const auto guard = image + streaming_guard;
+    std::uintptr_t table = 0;
+    std::int32_t recursion = 0;
+    if (!read.at(guard, table) || table < image || table > image + 0x13cc4000 - 0x18
+        || !read.is(table + 8, image + enter_rva) || !read.is(table + 0x10, image + leave_rva)
+        || !read.is(guard + 0x18, static_cast<std::uintptr_t>(phase.thread))
+        || !read.at(guard + 0x14, recursion) || recursion <= 0) {
+        return false;
+    }
+    const auto core = collection_core(read, image, collection, phase.manager);
+    return core && read.is(core + context_offset, consumer) && read.is(consumer + 0x38, core);
+}
+
+bool NativeNasWaterRemoval::matches(
+    const Phase& phase, const water_scene_lease::Lease& source, const water_scene_graph::Owner& collection,
+    NativeRangeReader provider, void* context) const
+{
+    const Read read{provider, context};
+    return phase_.Same(phase) && api_.current(phase) && source.Scene(phase, read) == scene_
+        && collection.Collection(phase, read) == collection_ && api_.eligible(scene_, collection_, phase)
+        && collection_core(read, api_.image, collection_, phase.manager)
+        && read.is(scene_, api_.request.sceneVt)
+        && read.is(api_.request.sceneVt + owner_slot, reinterpret_cast<std::uintptr_t>(api_.owner))
+        && read.is(scene_ + 0x30, cell_) && read.is(cell_ + 4, std::uint8_t{1})
+        && read.is(cell_ + 8, scene_ + 0x28) && read.is(scene_ + 0x3d, std::uint8_t{0});
+}
+
+bool NativeNasWaterRemoval::prepare(
+    const Api& api, const Phase& phase, const water_scene_lease::Lease& source,
+    const water_scene_graph::Owner& collection, NativeRangeReader provider, void* context)
+{
+    if (owned_ || attempted_ || quarantined_ || !api.request.copy || !api.request.destroy
+        || !range(api.image, 0x13cc4000) || api.request.sceneVt != api.image + scene_table
+        || !api.request.requestVt || !api.weak || !api.ready || !api.owner || !api.remove
+        || !api.current || !api.eligible || !api.guarded || !phase.Same(phase) || !api.current(phase)) {
+        return false;
+    }
+    const Read read{provider, context};
+    const auto scene = source.Scene(phase, read);
+    const auto level = collection.Collection(phase, read);
+    if (!scene || !level || !collection_core(read, api.image, level, phase.manager)
+        || !api.eligible(scene, level, phase) || !read.is(scene + 0x3c, std::uint8_t{1})
+        || !read.is(api.request.sceneVt + owner_slot, reinterpret_cast<std::uintptr_t>(api.owner))
+        || api.owner(reinterpret_cast<void*>(scene)) != level || !api.current(phase)
+        || source.Scene(phase, read) != scene || collection.Collection(phase, read) != level) {
+        return false;
+    }
+    const auto cell = reinterpret_cast<std::uintptr_t>(api.weak(reinterpret_cast<void*>(scene + 0x28)));
+    api_ = api;
+    phase_ = phase;
+    scene_ = scene;
+    collection_ = level;
+    cell_ = cell;
+    if (!range(cell, 16) || !matches(phase, source, collection, provider, context)) {
+        return false;
+    }
+
+    alignas(16) std::array<std::uint8_t, 0x98> view{};
+    std::memcpy(view.data(), &api.request.requestVt, 8);
+    std::memcpy(view.data() + 0x18, &cell, 8);
+    api_.request.copy(request_.data(), view.data());
+    owned_ = true;
+    if (native_bytes::value_at<std::uintptr_t>(request_, 0) == api_.request.requestVt
+        && native_bytes::value_at<std::uintptr_t>(request_, 0x10) == 0
+        && native_bytes::value_at<std::uintptr_t>(request_, 0x18) == cell_
+        && matches(phase, source, collection, provider, context)) {
+        return true;
+    }
+    if (!release(phase)) {
+        quarantined_ = true;
+    }
+    return false;
+}
+
+bool NativeNasWaterRemoval::submit(
+    const Phase& phase, const water_scene_lease::Lease& source, const water_scene_graph::Owner& collection,
+    NativeRangeReader provider, void* context)
+{
+    if (!owned_ || attempted_ || quarantined_ || !api_.guarded(scene_, collection_, phase)
+        || !matches(phase, source, collection, provider, context)) {
+        return false;
+    }
+    auto* scene = reinterpret_cast<void*>(scene_);
+    const Read read{provider, context};
+    std::uint8_t flags = 0;
+    if (api_.owner(scene) != collection_ || !matches(phase, source, collection, provider, context)
+        || !api_.ready(scene) || !matches(phase, source, collection, provider, context)
+        || !read.at(scene_ + 0xfc, flags) || api_.owner(scene) != collection_
+        || !matches(phase, source, collection, provider, context) || !api_.guarded(scene_, collection_, phase)) {
+        return false;
+    }
+
+    alignas(8) std::array<std::uint8_t, 16> options{};
+    std::memcpy(options.data(), &cell_, 8);
+    options[8] = 1;
+    options[9] = (flags & 0x40) != 0;
+    attempted_ = true;
+    // The native return does not attest owner removal or token retirement.
+    api_.remove(reinterpret_cast<void*>(phase.manager), options.data(), 0, 0);
+    return true;
+}
+
+bool NativeNasWaterRemoval::release(const Phase& phase)
+{
+    if (!owned_ || quarantined_ || !phase_.Same(phase) || !api_.current(phase)) {
+        return false;
+    }
+    api_.request.destroy(request_.data());
+    request_ = {};
+    owned_ = false;
+    return true;
+}
+
+}  // namespace pywel

@@ -1,4 +1,5 @@
 #include "native_nas_water_stage.hpp"
+#include "native_nas_water_removal.hpp"
 
 #include <array>
 #include <cstdio>
@@ -15,7 +16,7 @@ using namespace pywel::water_pami;
 constexpr std::uintptr_t image = 0x140000000;
 constexpr std::uintptr_t scene_type = image + 0x590d1b8, request_type = image + 0x5f66450;
 constexpr std::uintptr_t mesh_type = image + 0x601c330, reference_type = image + 0x6015150;
-constexpr std::uintptr_t scene = 0x200000, keeper = 0x201000, solid = 0x202000;
+constexpr std::uintptr_t original_scene = 0x200000, keeper = 0x201000, solid = 0x202000;
 constexpr std::uintptr_t mesh = 0x203000, keeper_mesh = 0x204000, solid_mesh = 0x205000;
 constexpr std::uintptr_t owner_cell = 0x206000, owner = 0x207000, descriptor = 0x208000;
 constexpr std::uintptr_t original_parent = 0x209028, original_child = 0x20a028;
@@ -24,6 +25,15 @@ constexpr std::uintptr_t original_text = 0x20d000, solid_text = 0x20e000;
 constexpr std::uintptr_t descriptor_table = image + 0x590bcf8;
 constexpr std::uintptr_t actual_request = 0x20e400, unrelated_request = 0x20e500;
 constexpr std::uintptr_t completion_args = 0x20e600, completion_list = 0x20e640, completion_value = 0x20e680;
+constexpr std::uintptr_t solid_scene_cell = 0x206080, solid_mesh_cell = 0x2060a0;
+constexpr std::uintptr_t core = 0x211000, consumer = 0x212400, source_weak_cell = 0x2060c0;
+constexpr std::uintptr_t guard_global = image + 0x719cb28, guard_table = image + 0x7000000;
+constexpr std::uintptr_t collision_container = 0x20d600, collision_members = 0x20d700;
+constexpr std::uintptr_t cold = 0x20f000, summer = 0x210000, summer_tokens = 0x210500;
+constexpr std::uint64_t cold_token = 0x1234567800000777, summer_token = 0x1234567800000888;
+constexpr water_scene_graph::TiledTransform authored_transform{
+    {1, 1, 1}, {0, 0, 0, 1}, {-175.39453125f, 512.2406005859375f, -408.37255859375f}, -10, -4,
+};
 constexpr Phase phase{0x240000, 3, 17, true};
 constexpr Phase next_phase{phase.manager, phase.generation + 1, phase.thread, true};
 constexpr char solid_path[] = "pywel/water/v1/0123456789abcdef/surface.pami";
@@ -52,7 +62,7 @@ void store(void* bytes, std::size_t offset, const T& value)
 }
 
 struct Fixture {
-    std::array<std::uint8_t, 0xf000> bytes{};
+    std::array<std::uint8_t, 0x15000> bytes{};
     NativeNasWaterStage stage;
     water_scene_lease::Lease lease;
     Owner donor;
@@ -66,11 +76,18 @@ struct Fixture {
     bool alias = false, wrong_binding = false, lose_phase = false;
     bool wrong_add_caller = false, corrupt_copy = false, reject_add = false, skip_add = false;
     bool completion_current = true, skip_completion = false, wrong_uuid = false;
+    bool move_token_during_transform = false, transform_loses_phase = false, transform_available = true;
+    unsigned transform_calls = 0;
+    water_scene_graph::TiledTransform observed_transform = authored_transform;
+    std::uintptr_t guard_thread = phase.thread;
+    std::int32_t guard_recursion = 1;
+    unsigned removal_calls = 0;
+    bool removal_eligible = true, removal_quiescent = true, lose_guard_on_ready = false;
 
     template<class T>
     void put(std::uintptr_t address, const T& value)
     {
-        const auto offset = address - scene;
+        const auto offset = address - original_scene;
         need(offset <= bytes.size() - sizeof(value), "fixture write extent");
         store(bytes.data(), offset, value);
     }
@@ -78,7 +95,7 @@ struct Fixture {
     template<class T>
     T get(std::uintptr_t address) const
     {
-        const auto offset = address - scene;
+        const auto offset = address - original_scene;
         need(offset <= bytes.size() - sizeof(T), "fixture read extent");
         return field<T>(bytes.data(), offset);
     }
@@ -127,10 +144,10 @@ bool read(void* out, std::uintptr_t address, std::size_t size)
     if (address == descriptor_table + 0x10 && size == sizeof(std::uintptr_t)) {
         return false;
     }
-    if (address < scene || size > f->bytes.size() || address - scene > f->bytes.size() - size) {
+    if (address < original_scene || size > f->bytes.size() || address - original_scene > f->bytes.size() - size) {
         return false;
     }
-    std::memcpy(out, f->bytes.data() + (address - scene), size);
+    std::memcpy(out, f->bytes.data() + (address - original_scene), size);
     return true;
 }
 
@@ -141,12 +158,12 @@ bool current(const Phase& observed)
 
 bool source_current(std::uintptr_t address, const Phase& observed)
 {
-    return current(observed) && f->source_current && address == scene;
+    return current(observed) && f->source_current && address == original_scene;
 }
 
 bool quiescent(void* value)
 {
-    return reinterpret_cast<std::uintptr_t>(value) == scene && f->quiescent;
+    return reinterpret_cast<std::uintptr_t>(value) == original_scene && f->quiescent;
 }
 
 void* copy_request(void* target, const void* source)
@@ -184,7 +201,7 @@ void destroy_request(void* request)
 void* metadata(void* source)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(source);
-    need(address == scene || address == keeper, "metadata only for source or keeper");
+    need(address == original_scene || address == keeper, "metadata only for source or keeper");
     return reinterpret_cast<void*>(descriptor);
 }
 
@@ -193,7 +210,7 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
     need(reinterpret_cast<std::uintptr_t>(type) == descriptor && flags == 1, "exact clone ABI");
     const auto address = reinterpret_cast<std::uintptr_t>(source);
     ++f->clones;
-    if (address == scene) {
+    if (address == original_scene) {
         f->make_scene(keeper, keeper_mesh);
         f->make_mesh(keeper_mesh);
         return keeper;
@@ -204,10 +221,33 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
     return solid;
 }
 
+std::uintptr_t removal_owner(void* source)
+{
+    return reinterpret_cast<std::uintptr_t>(source) == original_scene && f->source_current ? owner : 0;
+}
+
 std::size_t read_range(void*, std::uint64_t at, std::span<std::uint8_t> out) noexcept
 {
     if (at == descriptor_table + 0x10 && out.size() == sizeof(std::uintptr_t)) {
         store(out.data(), 0, reinterpret_cast<std::uintptr_t>(clone));
+        return out.size();
+    }
+    if (out.size() == sizeof(std::uintptr_t)) {
+        std::uintptr_t value = 0;
+        switch (at) {
+        case scene_type + 0x410: value = reinterpret_cast<std::uintptr_t>(removal_owner); break;
+        case scene_type + 0x400: value = image + 0x38ea9e0; break;
+        case guard_global: value = guard_table; break;
+        case guard_table + 8: value = image + 0x1554290; break;
+        case guard_table + 0x10: value = image + 0x15542a0; break;
+        case guard_global + 0x18: value = f->guard_thread; break;
+        default: return read(out.data(), at, out.size()) ? out.size() : 0;
+        }
+        store(out.data(), 0, value);
+        return out.size();
+    }
+    if (at == guard_global + 0x14 && out.size() == sizeof(std::int32_t)) {
+        store(out.data(), 0, f->guard_recursion);
         return out.size();
     }
     return read(out.data(), at, out.size()) ? out.size() : 0;
@@ -361,26 +401,42 @@ std::uintptr_t create(void* manager, void* unused, const void* callback, const v
     return solid;
 }
 
+void* get_transform(void* scene_address, void* output)
+{
+    need(reinterpret_cast<std::uintptr_t>(scene_address) == solid && current(phase), "measure only the retained candidate");
+    ++f->transform_calls;
+    if (f->move_token_during_transform) {
+        f->put(cold + 0x1b0, cold_token + 1);
+    }
+    if (f->transform_loses_phase) {
+        f->current = false;
+    }
+    if (!f->transform_available) {
+        return nullptr;
+    }
+    std::memcpy(output, &f->observed_transform, sizeof(f->observed_transform));
+    return output;
+}
+
 constexpr water_scene_lease::Native request{copy_request, destroy_request, request_type, scene_type};
 constexpr NativeNasWaterStage::Api api{image, request, current, source_current, metadata,
-                                       clone, quiescent, guard_begin, guard_end, bind, create, uuid};
+                                       clone, quiescent, guard_begin, guard_end, bind, create, uuid, get_transform};
 constexpr water_pami::Api pami{donor_ctor, path_ctor, path_destroy, path_assign, load, donor_destroy,
                                read, admit, published, reference_type, image + 0x6096520,
                                image + 0x610edb8, mesh_type};
-constexpr NativeNasWaterScene source{scene, mesh,
-    {{1, 1, 1}, {0, 0, 0, 1}, {-175.39453125f, 512.2406005859375f, -408.37255859375f}, -10, -4}};
+constexpr NativeNasWaterScene original_source{original_scene, mesh, authored_transform};
 using State = NativeNasWaterStage::State;
 
 void initialize(Fixture& state)
 {
     f = &state;
-    f->make_scene(scene, mesh);
+    f->make_scene(original_scene, mesh);
     f->make_mesh(mesh);
-    f->put(scene + 0x58, std::uint8_t{5});
-    f->put(scene + 0x78, owner_cell);
+    f->put(original_scene + 0x58, std::uint8_t{5});
+    f->put(original_scene + 0x78, owner_cell);
     f->put(mesh + 0x5b, std::uint8_t{1});
     f->put(mesh + 0x60, owner_cell + 0x10);
-    f->put(owner_cell + 0x18, scene + 0x28);
+    f->put(owner_cell + 0x18, original_scene + 0x28);
     f->put(owner_cell + 4, std::uint8_t{1});
     f->put(owner_cell + 8, owner + 0x28);
     f->put(owner, image + 0x60eaba0);
@@ -399,13 +455,13 @@ void initialize(Fixture& state)
     f->put(completion_args + 0x10, completion_list);
     f->put(completion_list, completion_value);
     f->put(completion_value + 0x10, solid);
-    need(f->lease.AcquireBorrowedScene(phase, request, scene, read), "capture natural Scene");
+    need(f->lease.AcquireBorrowedScene(phase, request, original_scene, read), "capture natural Scene");
     need(f->donor.Init(pami, phase, family) && f->donor.Request(phase, family), "prepare Solid donor");
 }
 
 State prepare()
 {
-    return f->stage.prepare(api, phase, source, f->lease, f->donor, family, read_range, nullptr);
+    return f->stage.prepare(api, phase, original_source, f->lease, f->donor, family, read_range, nullptr);
 }
 
 void finish()
@@ -424,6 +480,8 @@ void verify_pinned_image(const char* filename)
         return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
     };
     need(matches_nas_water_registration_image(image, read_disk, &exe), "pinned create, UUID, Add, completion and caller bytes");
+    need(matches_nas_water_get_transform(image, read_disk, &exe), "pinned native world transform entry bytes");
+    need(matches_nas_water_removal_image(image, read_disk, &exe), "pinned guarded removal, queue receiver, and owner getter slot");
 }
 
 void verify_registration()
@@ -503,6 +561,192 @@ void verify_registration()
     }
 }
 
+void active_attachment(Fixture& state, std::uintptr_t address, std::uintptr_t type)
+{
+    state.put(address, type);
+    state.put(address + 0x20, solid_scene_cell);
+    state.put(address + 0x28, solid_mesh_cell);
+    state.put(address + 0x64, std::uint32_t{0x100});
+    state.put(address + 0x180, std::uint8_t{1});
+    state.put(address + 0x190, std::uint8_t{2});
+}
+
+void verify_solid_readiness()
+{
+    using Gate = NativeNasWaterCollisionGate;
+    Fixture state;
+    state.skip_completion = true;
+    initialize(state);
+    need(prepare() == State::staged && state.stage.submit(phase, family, read_range, nullptr), "register collision fixture");
+    const auto observe = [&](const Phase& observed = phase) {
+        return state.stage.solid_readiness(observed, state.donor, family, read_range, nullptr);
+    };
+    need(observe().gate == Gate::registration && !state.transform_calls, "Add without natural initialization waits");
+    state.stage.registration().initialized(solid, completion_observer);
+    need(observe().gate == Gate::scene && !state.transform_calls, "init receipt alone cannot prove collision");
+    state.put(solid + 0x58, std::uint8_t{5});
+    state.put(solid + 0xfd, std::uint8_t{0x18});
+    state.put(solid + 0x78, owner_cell);
+    state.put(solid + 0x108, collision_container);
+    state.put(solid_mesh + 0x58, std::uint8_t{1});
+    state.put(solid_mesh + 0x5b, std::uint8_t{1});
+    state.put(solid_mesh + 0x60, solid_scene_cell);
+    state.put(solid_scene_cell + 8, solid + 0x28);
+    state.put(solid_mesh_cell + 8, solid_mesh + 0x28);
+    state.put(collision_container, image + 0x5f93900);
+    state.put(collision_container + 0x20, collision_members);
+    state.put(collision_container + 0x28, std::uint32_t{1});
+    state.put(collision_members, cold);
+    state.put(solid_mesh + 0x240, cold);
+    active_attachment(state, cold, image + nas_water_cold_vtable_rva);
+    state.put(cold + 0x1b0, UINT64_MAX);
+    state.put(cold + 0x1b8, std::uint64_t{0x3f8000003f800000});
+    need(observe().gate == Gate::physical_role && !state.transform_calls, "Cold float lane cannot stand in for its token");
+    state.put(cold + 0x1b0, cold_token);
+    state.put(cold + 0x190, std::uint8_t{1});
+    need(observe().gate == Gate::lifecycle, "pending activation cannot attest collision");
+    state.put(cold + 0x190, std::uint8_t{2});
+    state.put(cold + 0x28, solid_scene_cell);
+    need(observe().gate == Gate::attachment_owner, "exact Mesh backlink required");
+    state.put(cold + 0x28, solid_mesh_cell);
+    state.put(collision_members, summer);
+    need(observe().gate == Gate::membership, "attachment must belong to the registered container");
+    state.put(collision_members, cold);
+
+    const auto child_selector = solid_child - 0x28 + 0x39e;
+    state.put(child_selector, std::uint8_t{1});
+    need(observe().gate == Gate::physical_role, "requested Summer companion must have a physical token");
+    state.put(collision_members + 8, summer);
+    state.put(collision_container + 0x28, std::uint32_t{2});
+    state.put(solid_mesh + 0x248, summer);
+    active_attachment(state, summer, image + nas_water_summer_vtable_rva);
+    state.put(summer + 0x1b8, summer_tokens);
+    state.put(summer + 0x1c0, std::uint32_t{2});
+    state.put(summer_tokens, summer_token);
+    state.put(summer_tokens + 8, UINT64_MAX);
+    need(observe().gate == Gate::token, "incomplete Summer array refused");
+    state.put(summer_tokens + 8, summer_token + 1);
+    state.put(cold + 0x1b0, UINT64_MAX);
+    need(observe().gate == Gate::physical_role && !state.transform_calls, "Summer cannot replace the Solid Cold token");
+    state.put(cold + 0x1b0, cold_token);
+
+    const auto found = observe();
+    need(found.gate == Gate::ready && found.height_delta == 0 && found.container == collision_container
+        && found.attachments[0].first_token == cold_token && found.attachments[0].token_count == 1
+        && found.attachments[1].first_token == summer_token && found.attachments[1].token_count == 2,
+        "exact native collision role and authored height ready");
+    need(!state.stage.registration().receipt().completion && state.transform_calls == 1,
+        "physical readiness uses the retained Init and attachment checks independently of completion diagnostics");
+    need(observe(next_phase).gate == Gate::registration && state.transform_calls == 1, "stale epoch cannot call GetTransform");
+
+    state.observed_transform.position[1] += .25f;
+    const auto displaced = observe();
+    need(displaced.gate == Gate::transform && displaced.height_delta == .25, "raised ice fails native-height check");
+    state.observed_transform = authored_transform;
+    state.observed_transform.position[0] += 1.0f;
+    need(observe().gate == Gate::transform, "sideways movement cannot attest authored placement");
+    state.observed_transform = authored_transform;
+    state.observed_transform.rotation[3] = -1;
+    state.observed_transform.position[0] += 1000;
+    --state.observed_transform.tileX;
+    need(observe().gate == Gate::ready, "equivalent quaternion sign and X tile are preserved");
+
+    state.move_token_during_transform = true;
+    need(observe().gate == Gate::changed, "token movement during native transform read revokes readiness");
+    state.move_token_during_transform = false;
+    state.put(cold + 0x1b0, cold_token);
+    state.transform_loses_phase = true;
+    need(observe().gate == Gate::changed, "World loss during GetTransform revokes readiness");
+    state.current = true;
+    state.transform_loses_phase = false;
+    state.transform_available = false;
+    need(observe().gate == Gate::transform, "unavailable native transform leaves collision pending");
+    state.transform_available = true;
+    state.source_current = false;
+    need(observe().gate == Gate::ready, "current candidate and retained collection remain measurable after original removal");
+}
+
+void* removal_weak(void* header)
+{
+    return reinterpret_cast<std::uintptr_t>(header) == original_scene + 0x28 ? reinterpret_cast<void*>(source_weak_cell) : nullptr;
+}
+
+bool removal_ready(void* source)
+{
+    if (f->lose_guard_on_ready) {
+        f->guard_recursion = 0;
+    }
+    return f->removal_quiescent && reinterpret_cast<std::uintptr_t>(source) == original_scene;
+}
+
+std::uintptr_t remove_scene(void* manager, const void* options, std::uint8_t pending, std::uint8_t force)
+{
+    ++f->removal_calls;
+    need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager && !pending && !force
+        && field<std::uintptr_t>(options, 0) == source_weak_cell && field<std::uint8_t>(options, 8) == 1
+        && field<std::uint8_t>(options, 9) == 1, "exact ready-owner removal options");
+    return 0;
+}
+
+bool removal_eligible(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
+{
+    return current(observed) && source == original_scene && collection == owner && f->removal_eligible;
+}
+
+bool removal_guarded(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
+{
+    return removal_eligible(source, collection, observed) && in_nas_water_removal_window(
+        image, image + nas_water_guarded_consumer_return, consumer, collection, observed, read_range, nullptr);
+}
+
+void verify_guarded_removal()
+{
+    Fixture state;
+    initialize(state);
+    state.put(owner + 0x58, core);
+    state.put(core, image + 0x60ed268);
+    state.put(core + 0xf38, std::uintptr_t{0x280000}); // A different native field.
+    state.put(core + 0xf40, phase.manager);
+    state.put(core + 0xf50, consumer);
+    state.put(consumer + 0x38, core);
+    state.put(original_scene + 0x30, source_weak_cell);
+    state.put(source_weak_cell + 4, std::uint8_t{1});
+    state.put(source_weak_cell + 8, original_scene + 0x28);
+    state.put(original_scene + 0xfc, std::uint8_t{0x40});
+    need(!in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return + 1, consumer,
+        owner, phase, read_range, nullptr), "only the native streaming consumer caller qualifies");
+    need(removal_guarded(original_scene, owner, phase), "typed core and actual queue manager under streaming lock");
+
+    water_scene_graph::Owner level;
+    const water_scene_graph::OwnerApi owner_api{request, current, image + 0x60eaba0};
+    need(level.Acquire(owner_api, phase, state.lease, read), "retain original level");
+    const NativeNasWaterRemoval::Api removal_api{image, request, removal_weak, removal_ready, removal_owner,
+                                                 remove_scene, current, removal_eligible, removal_guarded};
+    NativeNasWaterRemoval removal;
+    need(removal.prepare(removal_api, phase, state.lease, level, read_range, nullptr) && removal.owned(),
+         "prepare using Scene getter slot +410 and Core manager +f40");
+    const auto submit = [&] { return removal.submit(phase, state.lease, level, read_range, nullptr); };
+    state.guard_thread = phase.thread + 1;
+    need(!submit() && !removal.attempted(), "foreign streaming lock owner refused");
+    state.guard_thread = phase.thread;
+    state.put(consumer + 0x38, std::uintptr_t{0x280000});
+    need(!submit() && !removal.attempted(), "different native consumer core refused");
+    state.put(consumer + 0x38, core);
+    state.removal_eligible = false;
+    need(!submit() && !removal.attempted(), "replacement readiness and journal are host gates");
+    state.removal_eligible = true;
+    state.lose_guard_on_ready = true;
+    need(!submit() && !removal.attempted() && state.removal_calls == 0, "guard rechecked immediately before call");
+    state.lose_guard_on_ready = false;
+    state.guard_recursion = 1;
+    state.removal_quiescent = false;
+    need(!submit(), "native source quiescence checked");
+    state.removal_quiescent = true;
+    need(submit() && removal.attempted() && state.removal_calls == 1 && !submit(), "one qualified producer call");
+    need(!removal.release(next_phase) && removal.release(phase), "release weak-only request in its owning phase");
+    need(level.Release(phase) && state.lease.Release(phase) && state.donor.Release(phase), "release retained fixture");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -513,9 +757,9 @@ int main(int argc, char** argv)
         state.quiescent = false;
         need(prepare() == State::waiting && state.copies == 1 && state.clones == 0, "wait for a quiescent source");
         state.quiescent = true;
-        state.put(scene + 0x218, std::uint32_t{2});
+        state.put(original_scene + 0x218, std::uint32_t{2});
         need(prepare() == State::waiting && state.clones == 0, "incomplete source graph cannot clone");
-        state.put(scene + 0x218, std::uint32_t{1});
+        state.put(original_scene + 0x218, std::uint32_t{1});
         need(prepare() == State::staged && state.copies == 4 && state.clones == 2
             && state.binds == 1 && state.begins == 1 && state.ends == 1, "retain owner, keep source clone, stage Solid");
         need(state.get<std::uintptr_t>(mesh + 0x168) == original_parent
@@ -525,7 +769,7 @@ int main(int argc, char** argv)
         need(!state.stage.release(next_phase, read_range, nullptr) && state.destroyed.empty(),
              "another generation cannot destroy a stage");
         finish();
-        need(state.destroyed == std::vector<std::uintptr_t>{solid, keeper, owner_cell, scene}, "release in native ownership order");
+        need(state.destroyed == std::vector<std::uintptr_t>{solid, keeper, owner_cell, original_scene}, "release in native ownership order");
     }
     {
         Fixture state;
@@ -563,5 +807,7 @@ int main(int argc, char** argv)
     need(argc == 2, "pinned executable argument");
     verify_pinned_image(argv[1]);
     verify_registration();
-    std::puts("Nas River Solid staging, exact factory/Add routing, completion and ownership checks passed");
+    verify_solid_readiness();
+    verify_guarded_removal();
+    std::puts("Nas River Solid registration, native collision height, and guarded removal checks passed");
 }
