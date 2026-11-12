@@ -316,7 +316,8 @@ void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot,
     if (rva == water_cold_factory_call || rva == water_cold_alternate_factory_call || rva == water_summer_factory_call) {
         // Cold passes RCX into its builder. Summer retains the attachment in R15.
         const auto address = snapshot->gpr[rva == water_summer_factory_call ? 14 : 2];
-        const auto selected = address ? binding.source_.attachment(binding.source_.context, address) : std::nullopt;
+        const auto selected = address ? binding.source_.attachment(binding.source_.context,
+            {rva, snapshot->rsp, address, snapshot->gpr[4]}) : std::nullopt;
         if (selected) {
             binding.trace_.begin(rva, snapshot->rsp, address, *selected);
         } else {
@@ -404,7 +405,7 @@ bool WindowsWaterFactoryGatewayBinding::store(const GatewaySnapshot& snapshot, s
     if (!address || address > std::numeric_limits<std::uint64_t>::max() - 0x1c7) {
         return false;
     }
-    const auto selected = source_.attachment(source_.context, address);
+    const auto selected = source_.attachment(source_.context, {rva, snapshot.rsp, address, snapshot.gpr[4]});
     if (!selected || selected->address != address) {
         return false;
     }
@@ -536,6 +537,24 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
     case water_mesh_update_selector_return:
         event.object = gpr[1];
         break;
+    case water_scene_attachment_registration: {
+        // The audited Scene prologue saves the caller's Mesh in its RBX
+        // home slot, one word after the return to the Mesh method.
+        constexpr std::uint64_t parent_offset = 0x48;
+        if (!gpr[1] || gpr[2] != gpr[1] || !gpr[4]
+            || snapshot->rsp > std::numeric_limits<std::uint64_t>::max() - parent_offset) {
+            return;
+        }
+        const auto mesh = read_native_water_mesh_registration_parent(binding.image_, snapshot->rsp + parent_offset,
+                                                                     binding.read_, binding.context_);
+        if (!mesh) {
+            return;
+        }
+        event.registration_mesh = *mesh;
+        event.object = gpr[1];
+        event.registration_scene = gpr[4];
+        break;
+    }
     case water_mesh_destroy_capture:
         event.rva = water_mesh_destroy;
         break;
@@ -562,7 +581,7 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
 WindowsWaterLifetimeSource::WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
     std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
     NativeRangeReader read, void* context, WorldEntry world_entry) noexcept
-    : named_(target), world_entry_(world_entry), read_(read), context_(context), pami_(image, pami_slots),
+    : image_(image), named_(target), world_entry_(world_entry), read_(read), context_(context), pami_(image, pami_slots),
       scenes_(image, scene_slots), world_(image), binding_(image, read_range, deliver, this)
 {}
 
@@ -601,6 +620,28 @@ std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::observed_atta
     return role == NativeWaterAttachmentRole::cold ? cold_.observed() : summer_.observed();
 }
 
+std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::copy_cold_factory(
+    NativeWaterFactoryAttachmentScope scope) const noexcept
+{
+    const auto registered = read_native_water_cold_factory_registration(image_, scope, read_, context_);
+    if (!registered) {
+        return std::nullopt;
+    }
+    const std::lock_guard lock{mutex_};
+    const auto expected = cold_.observed();
+    if (!expected || expected->address != scope.attachment || expected->source.mesh_address != registered->mesh
+        || expected->source.scene_address != registered->scene) {
+        return std::nullopt;
+    }
+    NativeWaterMeshStorage storage;
+    auto refreshed = scenes_.capture_registration(*registered, pami_, read_, context_, storage);
+    if (!refreshed || !refreshed->cold || !matches_named(refreshed->source)) {
+        return std::nullopt;
+    }
+    refreshed->cold->attachment_generation = expected->generation;
+    return cold_.current(refreshed->source, *refreshed->cold);
+}
+
 std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_world(
     std::uint64_t receiver, NativeWaterWorldOwnerStorage& storage) const noexcept
 {
@@ -637,11 +678,16 @@ std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
     }
 }
 
+bool WindowsWaterLifetimeSource::matches_named(const ObservedWaterSource& source) const noexcept
+{
+    return source.pami_path == named_.pami_path && source.scene_uuid == named_.scene_uuid;
+}
+
 void WindowsWaterLifetimeSource::select(NativeWaterMeshSelectorReturn event) noexcept
 {
-    NativeWaterSelectorStorage storage;
+    NativeWaterMeshStorage storage;
     const auto selected = scenes_.capture_selector(event, pami_, read_, context_, storage);
-    if (!selected || selected->source.pami_path != named_.pami_path || selected->source.scene_uuid != named_.scene_uuid) {
+    if (!selected || !matches_named(selected->source)) {
         if (mesh_ && event.mesh == mesh_->mesh_address) {
             clear_mesh();
         }
@@ -658,6 +704,25 @@ void WindowsWaterLifetimeSource::select(NativeWaterMeshSelectorReturn event) noe
         summer_.select(selected->source, *selected->summer);
     } else {
         summer_.report_loss();
+    }
+}
+
+void WindowsWaterLifetimeSource::register_attachment(NativeWaterAttachmentRegistration event) noexcept
+{
+    NativeWaterMeshStorage storage;
+    const auto registered = scenes_.capture_registration(event, pami_, read_, context_, storage);
+    if (!registered || !matches_named(registered->source)) {
+        return;
+    }
+    const auto lifetime = registered->source.lifetime();
+    if (mesh_ != lifetime) {
+        clear_mesh();
+        mesh_ = lifetime;
+    }
+    if (registered->cold) {
+        cold_.select(registered->source, *registered->cold);
+    } else {
+        summer_.select(registered->source, *registered->summer);
     }
 }
 
@@ -712,6 +777,9 @@ void WindowsWaterLifetimeSource::deliver(void* context, const WaterLifetimeGatew
     case water_mesh_init_selector_return:
     case water_mesh_update_selector_return:
         source.select({event.rva, object});
+        break;
+    case water_scene_attachment_registration:
+        source.register_attachment({event.rva, event.registration_mesh, event.registration_scene, object});
         break;
     default:
         source.cold_.retire(event.rva, object);

@@ -109,6 +109,7 @@ constexpr std::array<Site, water_lifetime_relay_count> water_lifetime_sites{{
     {water_summer_cleanup_capture, 7, {0x48, 0x8b, 0x99, 0xb8, 0x01, 0x00, 0x00}},
     {water_cold_destroy_capture, 5, {0x89, 0xd7, 0x48, 0x89, 0xcb}},
     {water_summer_destroy_capture, 5, {0x89, 0xd3, 0x48, 0x89, 0xcf}},
+    {water_scene_attachment_registration, 5, {0xe8, 0x8d, 0xb6, 0x0f, 0}, ReplayKind::call, 0x39e5890},
 }};
 
 constexpr std::array<Site, 1> water_guarded_body_site{{
@@ -490,6 +491,7 @@ std::optional<std::array<FieldRelayCode, water_lifetime_relay_count>> plan_water
         || !matches_native_water_pami_lifecycle_route(image_base, read, context)
         || !matches_native_water_scene_lifecycle_route(image_base, read, context)
         || !matches_native_water_attachment_lifecycle_route(image_base, read, context)
+        || !matches_native_water_attachment_registration_route(image_base, read, context)
         || !match_original(water_world_ready_capture + 7, ready_without_cleanup, read, context)) {
         return std::nullopt;
     }

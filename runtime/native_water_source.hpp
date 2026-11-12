@@ -86,6 +86,9 @@ inline constexpr std::uint32_t water_scene_owner_store = 0x38eaa09;
 inline constexpr std::uint32_t water_scene_owner_retained = 0x38eaa1e;
 inline constexpr std::uint32_t water_scene_remove = 0x3de6500;
 inline constexpr std::uint32_t water_scene_destroy = 0x50c8c0;
+inline constexpr std::uint32_t water_scene_attachment_registration = 0x38ea1fe;
+inline constexpr std::array<std::uint32_t, 3> water_mesh_registration_returns{0x36e49c7, 0x36e49fe, 0x36e4a2c};
+
 
 struct NativeWaterSceneBoundary {
     std::uint32_t rva;
@@ -99,14 +102,21 @@ struct NativeWaterMeshSelectorReturn {
     std::uint64_t mesh;
 };
 
+struct NativeWaterAttachmentRegistration {
+    std::uint32_t rva;
+    std::uint64_t mesh;
+    std::uint64_t scene;
+    std::uint64_t attachment;
+};
+
 struct NativeWaterSceneOwnerCopy {
     CopiedNativeBytes scene;
     CopiedNativeBytes link;
     CopiedNativeBytes header;
 };
 
-struct NativeWaterSelectorStorage;
-struct NativeWaterSelectorCopy;
+struct NativeWaterMeshStorage;
+struct NativeWaterMeshCopy;
 
 bool matches_native_water_scene_lifecycle_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
@@ -134,9 +144,14 @@ public:
     bool capture_retained(NativeWaterSceneBoundary event, NativeRangeReader read, void* context) noexcept;
     // The native selector still owns the Mesh, its Scene and retained PAMI.
     // Keep the supplied storage intact until the caller consumes the views.
-    std::optional<NativeWaterSelectorCopy> capture_selector(
+    std::optional<NativeWaterMeshCopy> capture_selector(
         NativeWaterMeshSelectorReturn event, const NativeWaterPamiLifetimeTrace& pami,
-        NativeRangeReader read, void* context, NativeWaterSelectorStorage& storage) const noexcept;
+        NativeRangeReader read, void* context, NativeWaterMeshStorage& storage) const noexcept;
+    // The qualified Mesh parent and Scene registration own this attachment.
+    // Copy only the exact attachment passed by that native call.
+    std::optional<NativeWaterMeshCopy> capture_registration(
+        NativeWaterAttachmentRegistration event, const NativeWaterPamiLifetimeTrace& pami,
+        NativeRangeReader read, void* context, NativeWaterMeshStorage& storage) const noexcept;
     bool retire(NativeWaterSceneBoundary event) noexcept;
     void report_loss() noexcept;
 
@@ -150,6 +165,13 @@ public:
         const RetainedPamiCopy& retained) const noexcept;
 
 private:
+    std::optional<NativeWaterMeshCopy> capture_mesh(NativeWaterAttachmentRegistration event,
+        const NativeWaterPamiLifetimeTrace& pami, NativeRangeReader read, void* context,
+        NativeWaterMeshStorage& storage) const noexcept;
+    std::optional<ObservedWaterSource> current_mesh(
+        std::uint64_t sampled_generation, NativeWaterSourceCopy source, CopiedNativeBytes link,
+        CopiedNativeBytes header, const NativeWaterPamiLifetimeTrace& pami,
+        const RetainedPamiCopy& retained) const noexcept;
     bool owns(std::uint64_t sampled_generation, const NativeWaterSourceCopy& source,
               CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
 
@@ -164,7 +186,7 @@ private:
 enum class NativeWaterAttachmentRole { cold, summer };
 
 struct NativeWaterAttachmentCopy {
-    std::uint32_t selector_return_rva;
+    std::uint32_t observation_rva;
     std::uint64_t scene_generation;
     std::uint64_t resource_generation;
     // One collector-issued generation for the concrete attachment lifetime.
@@ -175,7 +197,7 @@ struct NativeWaterAttachmentCopy {
     CopiedNativeBytes attachment_mesh_link;
 };
 
-struct NativeWaterSelectorStorage {
+struct NativeWaterMeshStorage {
     std::array<std::uint8_t, 0x250> mesh;
     std::array<std::uint8_t, 0x10> mesh_scene_link;
     std::array<std::uint8_t, 0x21c> scene;
@@ -189,7 +211,7 @@ struct NativeWaterSelectorStorage {
     std::array<std::array<std::uint8_t, 0x10>, 2> attachment_mesh_links;
 };
 
-struct NativeWaterSelectorCopy {
+struct NativeWaterMeshCopy {
     ObservedWaterSource source;
     std::optional<NativeWaterAttachmentCopy> cold;
     std::optional<NativeWaterAttachmentCopy> summer;
@@ -220,6 +242,11 @@ inline constexpr std::uint32_t water_summer_destroy = 0x3a307a0;
 
 bool matches_native_water_attachment_lifecycle_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+bool matches_native_water_attachment_registration_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+std::optional<std::uint64_t> read_native_water_mesh_registration_parent(
+    std::uint64_t image, std::uint64_t return_slot, NativeRangeReader read, void* context) noexcept;
 
 // A serialized observer for one selected Mesh slot. Select and current
 // require fresh Scene and resource observations from the callback owner.
@@ -421,6 +448,19 @@ inline constexpr std::uint32_t water_factory_proxy_call = 0x39e2a97;
 inline constexpr std::uint32_t water_factory_proxy_return = 0x39e2a9a;
 inline constexpr std::uint32_t water_factory_world_call = 0x3505a7d;
 inline constexpr std::uint32_t water_factory_world_return = 0x3505a80;
+
+struct NativeWaterFactoryAttachmentScope {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t attachment;
+    std::uint64_t scene;
+};
+
+// The Cold alternate builder can run beneath several callers. Admit only
+// the live Scene registration frame and its known Mesh parent.
+std::optional<NativeWaterAttachmentRegistration> read_native_water_cold_factory_registration(
+    std::uint64_t image, NativeWaterFactoryAttachmentScope scope, NativeRangeReader read, void* context) noexcept;
+
 
 struct NativeWaterFactoryFrame {
     std::uint64_t output = 0;

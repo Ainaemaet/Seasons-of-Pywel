@@ -15,7 +15,7 @@ inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
 inline constexpr std::size_t water_factory_relay_count = 10;
-inline constexpr std::size_t water_lifetime_relay_count = 19;
+inline constexpr std::size_t water_lifetime_relay_count = 20;
 
 inline constexpr std::uint32_t water_world_init_capture = 0x3ce9af0;
 inline constexpr std::uint32_t water_world_ready_capture = 0x3ceafca;

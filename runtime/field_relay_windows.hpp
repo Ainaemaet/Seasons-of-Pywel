@@ -158,7 +158,7 @@ struct WaterFactoryGatewaySource {
     // These callbacks qualify fresh owner-protected copies for the
     // current native event. The returned spans must remain valid until
     // the synchronous observer finishes.
-    std::optional<ObservedWaterAttachment> (*attachment)(void*, std::uint64_t) noexcept;
+    std::optional<ObservedWaterAttachment> (*attachment)(void*, NativeWaterFactoryAttachmentScope) noexcept;
     std::optional<NativePhysicsWorldCopy> (*world)(void*) noexcept;
     void (*deliver)(void*, const BoundNativeWaterToken&) noexcept;
 };
@@ -197,6 +197,9 @@ struct WaterLifetimeGatewayEvent {
     // Scene owner reassignment only. Zero link invalidates the prior owner.
     std::uint64_t destination = 0;
     std::uint64_t link = 0;
+    // Attachment registration only. The native parent owns both receivers.
+    std::uint64_t registration_scene = 0;
+    std::uint64_t registration_mesh = 0;
 };
 
 using WaterLifetimeGatewaySink = void (*)(void*, const WaterLifetimeGatewayEvent&) noexcept;
@@ -241,6 +244,9 @@ public:
     void report_loss() noexcept;
     // An observation can identify a candidate for a later protected copy.
     std::optional<ObservedWaterAttachment> observed_attachment(NativeWaterAttachmentRole role) const noexcept;
+    // Revalidate the registered Cold attachment while its native factory
+    // callback still runs within the protected Scene and Mesh parent.
+    std::optional<ObservedWaterAttachment> copy_cold_factory(NativeWaterFactoryAttachmentScope scope) const noexcept;
     // The caller owns the current native World scope and all copied ranges.
     std::optional<NativePhysicsWorldCopy> copy_world(std::uint64_t receiver,
                                                      NativeWaterWorldOwnerStorage& storage) const noexcept;
@@ -253,8 +259,11 @@ private:
     static std::size_t read_range(void*, std::uint64_t, std::span<std::uint8_t>) noexcept;
     static void deliver(void*, const WaterLifetimeGatewayEvent&) noexcept;
     void select(NativeWaterMeshSelectorReturn event) noexcept;
+    void register_attachment(NativeWaterAttachmentRegistration event) noexcept;
+    bool matches_named(const ObservedWaterSource& source) const noexcept;
     void clear_mesh() noexcept;
 
+    const std::uint64_t image_;
     const AuthoredWaterIdentity named_;
     const WorldEntry world_entry_;
     const NativeRangeReader read_;

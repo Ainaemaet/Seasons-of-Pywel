@@ -185,6 +185,11 @@ bool is_mesh_selector_return(std::uint32_t rva) noexcept
     return rva == water_mesh_init_selector_return || rva == water_mesh_update_selector_return;
 }
 
+bool is_attachment_observation(std::uint32_t rva) noexcept
+{
+    return is_mesh_selector_return(rva) || rva == water_scene_attachment_registration;
+}
+
 bool has_client_actor_vtable(CopiedNativeBytes actor, std::uint64_t image_base) noexcept
 {
     const auto vtable = value_at<std::uint64_t>(actor.bytes, 0);
@@ -873,17 +878,40 @@ bool NativeWaterSceneLifetimeTrace::capture_retained(NativeWaterSceneBoundary ev
     return complete(event, owner.value_or(NativeWaterSceneOwnerCopy{}));
 }
 
-std::optional<NativeWaterSelectorCopy> NativeWaterSceneLifetimeTrace::capture_selector(
+std::optional<NativeWaterMeshCopy> NativeWaterSceneLifetimeTrace::capture_selector(
     NativeWaterMeshSelectorReturn event, const NativeWaterPamiLifetimeTrace& pami,
-    NativeRangeReader read, void* context, NativeWaterSelectorStorage& storage) const noexcept
+    NativeRangeReader read, void* context, NativeWaterMeshStorage& storage) const noexcept
 {
-    if (image_ != pinned_water_image || !is_mesh_selector_return(event.rva)) {
+    return is_mesh_selector_return(event.rva)
+        ? capture_mesh({event.rva, event.mesh, 0, 0}, pami, read, context, storage) : std::nullopt;
+}
+
+std::optional<NativeWaterMeshCopy> NativeWaterSceneLifetimeTrace::capture_registration(
+    NativeWaterAttachmentRegistration event, const NativeWaterPamiLifetimeTrace& pami,
+    NativeRangeReader read, void* context, NativeWaterMeshStorage& storage) const noexcept
+{
+    return event.rva == water_scene_attachment_registration && event.attachment && active_generation(event.scene)
+        ? capture_mesh(event, pami, read, context, storage) : std::nullopt;
+}
+
+std::optional<NativeWaterMeshCopy> NativeWaterSceneLifetimeTrace::capture_mesh(
+    NativeWaterAttachmentRegistration event, const NativeWaterPamiLifetimeTrace& pami,
+    NativeRangeReader read, void* context, NativeWaterMeshStorage& storage) const noexcept
+{
+    if (image_ != pinned_water_image) {
         return std::nullopt;
     }
     const auto mesh = copy_owned_range(read, context, event.mesh, storage.mesh);
     if (!mesh || value_at<std::uint64_t>(mesh->bytes, 0) != image_ + mesh_vtable
         || value_at<std::uint64_t>(mesh->bytes, 0x138) != image_ + pami_ref_vtable) {
         return std::nullopt;
+    }
+    if (event.attachment) {
+        const bool primary = value_at<std::uint64_t>(mesh->bytes, 0x240) == event.attachment;
+        const bool companion = value_at<std::uint64_t>(mesh->bytes, 0x248) == event.attachment;
+        if (primary == companion) {
+            return std::nullopt;
+        }
     }
     const auto mesh_scene_address = value_at<std::uint64_t>(mesh->bytes, 0x60);
     const auto mesh_scene = copy_owned_range(read, context, mesh_scene_address, storage.mesh_scene_link);
@@ -892,7 +920,7 @@ std::optional<NativeWaterSelectorCopy> NativeWaterSceneLifetimeTrace::capture_se
     }
     const auto scene_header = value_at<std::uint64_t>(mesh_scene->bytes, 8);
     const auto* scene = scene_header > 0x28 ? find(scene_header - 0x28) : nullptr;
-    if (!scene || !scene->generation) {
+    if (!scene || !scene->generation || (event.scene && scene->scene != event.scene)) {
         return std::nullopt;
     }
     const auto header = value_at<std::uint64_t>(mesh->bytes, 0x168);
@@ -937,14 +965,15 @@ std::optional<NativeWaterSelectorCopy> NativeWaterSceneLifetimeTrace::capture_se
     source.path_string = mesh_path->string;
     source.path_text = mesh_path->text;
     const RetainedPamiCopy retained{*resource, *parent, pami_path->string, pami_path->text};
-    const auto observed = current_at_selector(scene->generation, event, source, owner->link, owner->header, pami, retained);
+    const auto observed = current_mesh(scene->generation, source, owner->link, owner->header, pami, retained);
     if (!observed) {
         return std::nullopt;
     }
 
     const auto copy_attachment = [&](std::size_t slot, std::uint64_t table) -> std::optional<NativeWaterAttachmentCopy> {
         const auto address = value_at<std::uint64_t>(mesh->bytes, 0x240 + 8 * slot);
-        if (!address || address == value_at<std::uint64_t>(mesh->bytes, 0x248 - 8 * slot)) {
+        if (!address || (event.attachment && address != event.attachment)
+            || address == value_at<std::uint64_t>(mesh->bytes, 0x248 - 8 * slot)) {
             return std::nullopt;
         }
         const auto attachment = copy_owned_range(read, context, address, storage.attachments[slot]);
@@ -960,8 +989,12 @@ std::optional<NativeWaterSelectorCopy> NativeWaterSceneLifetimeTrace::capture_se
         return NativeWaterAttachmentCopy{event.rva, scene->generation, resource->generation, 0,
                                          *mesh, *mesh_scene, *attachment, *mesh_link};
     };
-    return NativeWaterSelectorCopy{*observed, copy_attachment(0, cold_attachment_vtable),
-                                   copy_attachment(1, summer_attachment_vtable)};
+    auto cold = copy_attachment(0, cold_attachment_vtable);
+    auto summer = copy_attachment(1, summer_attachment_vtable);
+    if (event.attachment && !cold && !summer) {
+        return std::nullopt;
+    }
+    return NativeWaterMeshCopy{*observed, cold, summer};
 }
 
 bool NativeWaterSceneLifetimeTrace::retire(NativeWaterSceneBoundary event) noexcept
@@ -1004,8 +1037,17 @@ std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current_at_sel
     CopiedNativeBytes link, CopiedNativeBytes header, const NativeWaterPamiLifetimeTrace& pami,
     const RetainedPamiCopy& retained) const noexcept
 {
-    if (!is_mesh_selector_return(event.rva) || event.mesh != source.mesh.address
-        || !owns(sampled_generation, source, link, header)) {
+    if (!is_mesh_selector_return(event.rva) || event.mesh != source.mesh.address) {
+        return std::nullopt;
+    }
+    return current_mesh(sampled_generation, source, link, header, pami, retained);
+}
+
+std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current_mesh(
+    std::uint64_t sampled_generation, NativeWaterSourceCopy source, CopiedNativeBytes link,
+    CopiedNativeBytes header, const NativeWaterPamiLifetimeTrace& pami, const RetainedPamiCopy& retained) const noexcept
+{
+    if (!owns(sampled_generation, source, link, header)) {
         return std::nullopt;
     }
     const auto resource_path = pami.current_path(retained);
@@ -1074,7 +1116,7 @@ std::optional<ObservedWaterAttachment> match_current_water_attachment(
 std::optional<ObservedWaterAttachment> match_native_water_attachment(
     const ObservedWaterSource& source, const NativeWaterAttachmentCopy& copy) noexcept
 {
-    return is_mesh_selector_return(copy.selector_return_rva)
+    return is_attachment_observation(copy.observation_rva)
         ? match_current_water_attachment(source, copy) : std::nullopt;
 }
 
@@ -1117,6 +1159,107 @@ bool matches_native_water_attachment_lifecycle_route(
         && matches_native_window(image, water_cold_destroy, cold_destroy, read, context)
         && matches_native_window(image, water_summer_destroy, summer_destroy, read, context)
         && matches_native_window(image, water_mesh_destroy, mesh_destroy, read, context);
+}
+
+bool matches_native_water_attachment_registration_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image || !read) {
+        return false;
+    }
+    constexpr std::uint8_t scene_entry[]{
+        0x48, 0x85, 0xd2, 0x0f, 0x84, 0x98, 0x02, 0, 0, 0x48, 0x89, 0x5c, 0x24, 0x08,
+        0x48, 0x89, 0x6c, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x41, 0x54,
+        0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x0f, 0xb6, 0xf1,
+        0x45, 0x0f, 0xb6, 0xf8, 0x48, 0x8b, 0xda, 0x48, 0x8b, 0xe9,
+    };
+    constexpr std::uint8_t retain_and_insert[]{
+        0x80, 0x7b, 0x15, 0, 0x74, 0x07, 0x4c, 0x89, 0x64, 0x24, 0x58, 0xeb, 0x18,
+        0x80, 0x7b, 0x14, 0, 0x74, 0x06, 0xf0, 0xff, 0x43, 0x10, 0xeb, 0x08, 0x8b, 0x43,
+        0x10, 0xff, 0xc0, 0x89, 0x43, 0x10, 0xc6, 0x43, 0x16, 0x01, 0x48, 0x8d, 0x4e, 0x30,
+        0x48, 0x8d, 0x54, 0x24, 0x58, 0xe8, 0xe9, 0x8c, 0xbf, 0xfc,
+    };
+    constexpr std::uint8_t registration[]{
+        0x41, 0x80, 0xff, 0x01, 0x74, 0x06, 0x80, 0x7d, 0x58, 0x05, 0x72, 0x3a, 0x48, 0x8b, 0xcb,
+        0xe8, 0x8d, 0xb6, 0x0f, 0, 0x48, 0x8b, 0x03, 0x48, 0x8b, 0xcb, 0xff, 0x90, 0x90, 0x03, 0, 0,
+    };
+    constexpr std::uint8_t mesh_entry[]{
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x41, 0x60,
+        0x48, 0x8b, 0xd9, 0x33, 0xff,
+    };
+    constexpr std::uint8_t primary[]{0x48, 0x8b, 0x93, 0x40, 0x02, 0, 0};
+    constexpr std::uint8_t companion[]{0x48, 0x8b, 0x93, 0x48, 0x02, 0, 0};
+    constexpr std::uint8_t companion_common[]{0x48, 0x8b, 0x93, 0x48, 0x02, 0, 0, 0xeb, 0x35};
+    constexpr std::uint8_t mesh_dispatch[]{
+        0x48, 0x85, 0xd2, 0x74, 0x22, 0x48, 0x8b, 0x43, 0x60, 0x4c, 0x8b, 0x40, 0x08,
+        0x4d, 0x85, 0xc0, 0x49, 0x8d, 0x48, 0xd8, 0x48, 0x0f, 0x44, 0xcf, 0x45, 0x33,
+        0xc9, 0x45, 0x33, 0xc0, 0x48, 0x8b, 0x01, 0xff, 0x90, 0x90, 0x03, 0, 0,
+    };
+    constexpr std::uint8_t cold_entry[]{
+        0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd9, 0xff, 0x90, 0x50, 0x04, 0, 0,
+    };
+    constexpr std::uint8_t cold_factory[]{
+        0x48, 0x8b, 0xcb, 0xe8, 0x1d, 0xee, 0xff, 0xff, 0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0,
+    };
+    const auto matches = [&]<std::size_t N>(std::uint32_t rva, const std::uint8_t (&bytes)[N]) {
+        return matches_native_window(image, rva, bytes, read, context);
+    };
+    const auto matches_slot = [&](std::uint64_t table, std::uint32_t rva) {
+        std::array<std::uint8_t, 8> slot{};
+        return read(context, image + table + 0x390, slot) == slot.size()
+            && value_at<std::uint64_t>(slot, 0) == image + rva;
+    };
+    return matches_slot(scene_vtable, 0x38e9fb0) && matches_slot(cold_attachment_vtable, 0x3a040d0)
+        && matches(0x3a040d0, cold_entry) && matches(0x3a0413b, cold_factory)
+        && matches(0x38e9fb0, scene_entry) && matches(0x38ea184, retain_and_insert)
+        && matches(0x38ea1ef, registration) && matches(0x36e4960, mesh_entry)
+        && matches(0x36e4999, primary) && matches(0x36e49a0, mesh_dispatch)
+        && matches(0x36e49c7, companion_common)
+        && matches(0x36e49d0, companion) && matches(0x36e49d7, mesh_dispatch)
+        && matches(0x36e49fe, primary) && matches(0x36e4a05, mesh_dispatch);
+}
+
+std::optional<std::uint64_t> read_native_water_mesh_registration_parent(
+    std::uint64_t image, std::uint64_t return_slot, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image) {
+        return std::nullopt;
+    }
+    std::array<std::uint8_t, 16> parent{};
+    if (!copy_owned_range(read, context, return_slot, parent)) {
+        return std::nullopt;
+    }
+    const auto caller = value_at<std::uint64_t>(parent, 0);
+    const auto mesh = value_at<std::uint64_t>(parent, 8);
+    if (!mesh || !std::ranges::any_of(water_mesh_registration_returns, [&](std::uint32_t rva) {
+            return caller == image + rva;
+        })) {
+        return std::nullopt;
+    }
+    return mesh;
+}
+
+std::optional<NativeWaterAttachmentRegistration> read_native_water_cold_factory_registration(
+    std::uint64_t image, NativeWaterFactoryAttachmentScope scope, NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint64_t cold_saved_register = 0x20;
+    constexpr std::uint64_t scene_mesh_return = 0x78;
+    if (image != pinned_water_image || !scope.attachment || !scope.scene || !scope.stack
+        || scope.stack > max_address - scene_mesh_return
+        || (scope.rva != water_cold_alternate_factory_call && scope.rva != water_cold_alternate_token_store)) {
+        return std::nullopt;
+    }
+    // Cold preserves the Scene's RBX (the same attachment) and returns to
+    // the instruction immediately after the native attachment dispatch.
+    std::array<std::uint8_t, 16> frame{};
+    if (!copy_owned_range(read, context, scope.stack + cold_saved_register, frame)
+        || value_at<std::uint64_t>(frame, 0) != scope.attachment
+        || value_at<std::uint64_t>(frame, 8) != image + 0x38ea20f) {
+        return std::nullopt;
+    }
+    const auto mesh = read_native_water_mesh_registration_parent(image, scope.stack + scene_mesh_return, read, context);
+    return mesh ? std::optional{NativeWaterAttachmentRegistration{
+        water_scene_attachment_registration, *mesh, scope.scene, scope.attachment}} : std::nullopt;
 }
 
 std::optional<ObservedWaterAttachment> NativeWaterAttachmentLifetimeTrace::select(

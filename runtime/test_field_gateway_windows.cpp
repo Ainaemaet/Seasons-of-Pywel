@@ -395,10 +395,10 @@ void verify_water_factory_gateway_binding()
                 }
                 return 0;
             },
-            [](void* context, std::uint64_t at) noexcept -> std::optional<ObservedWaterAttachment> {
+            [](void* context, NativeWaterFactoryAttachmentScope scope) noexcept -> std::optional<ObservedWaterAttachment> {
                 auto& state = *static_cast<Fixture*>(context);
                 ++state.selections;
-                return at == state.attachment.address ? std::optional{state.attachment} : std::nullopt;
+                return scope.attachment == state.attachment.address ? std::optional{state.attachment} : std::nullopt;
             },
             [](void* context) noexcept -> std::optional<NativePhysicsWorldCopy> {
                 return static_cast<Fixture*>(context)->world;

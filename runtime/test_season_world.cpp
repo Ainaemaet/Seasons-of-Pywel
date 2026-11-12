@@ -2020,7 +2020,7 @@ struct WaterSourceFixture {
         NativeWaterPamiLifetimeTrace pami(copy.image_base, pami_slots);
         std::array<NativeWaterSceneLifetimeTrace::Slot, 2> scene_slots{};
         NativeWaterSceneLifetimeTrace trace(copy.image_base, scene_slots);
-        NativeWaterSelectorStorage storage{};
+        NativeWaterMeshStorage storage{};
         const auto scene_address = copy.scene.address;
         const NativeWaterSceneBoundary store{water_scene_owner_store, stack, scene_address};
         const NativeWaterSceneBoundary ready{water_scene_owner_retained, stack, scene_address};
@@ -2054,6 +2054,29 @@ struct WaterSourceFixture {
         NativeWaterAttachmentLifetimeTrace companion(NativeWaterAttachmentRole::summer);
         require(primary.select(copied->source, *copied->cold) && companion.select(copied->source, *copied->summer),
                 "the current selector copy did not establish both attachment generations");
+
+        NativeWaterAttachmentRegistration registration{water_scene_attachment_registration, selected.mesh,
+                                                       scene_address, cold_address};
+        const auto register_attachment = [&] {
+            return trace.capture_registration(registration, pami, read, &reader, storage);
+        };
+        reader.watched = summer_address;
+        reader.read_watched = false;
+        const auto registered = register_attachment();
+        const auto primary_before_registration = primary.observed();
+        require(registered && registered->cold && !registered->summer && !reader.read_watched
+                && primary.select(registered->source, *registered->cold) == primary_before_registration,
+                "registration did not isolate and qualify the exact retained attachment");
+        cold[0x16] = 0;
+        require(!register_attachment(), "registration admitted a slot before its retained state");
+        cold[0x16] = 1;
+        registration.scene += 8;
+        const auto before_wrong_scene = reader.attempts;
+        require(!register_attachment() && reader.attempts == before_wrong_scene,
+                "untracked registration Scene reached the Mesh reader");
+        registration.scene = scene_address;
+        registration.attachment += 8;
+        require(!register_attachment(), "an attachment outside the Mesh slots was admitted");
 
         reader.watched = owner_header + 0x100;
         reader.read_watched = false;
@@ -2132,7 +2155,7 @@ struct WaterSourceFixture {
         require(primary_trace.retire(water_mesh_destroy, primary.mesh.address) && !primary_trace.active_generation(),
                 "Mesh destructor kept an attachment");
         require(primary_trace.select(source, primary).has_value(), "fresh selection after destruction failed");
-        primary.selector_return_rva = 0;
+        primary.observation_rva = 0;
         require(!primary_trace.select(source, primary) && !primary_trace.active_generation(),
                 "unqualified selection kept an active attachment");
         put(cold, 0x1b0, std::numeric_limits<std::uint64_t>::max());
@@ -2150,7 +2173,7 @@ struct WaterSourceFixture {
             {0x1b0000, cold}, {0x1d0000, owner_link}
         };
         auto companion = selected;
-        companion.selector_return_rva = 0x36e3d31;
+        companion.observation_rva = 0x36e3d31;
         companion.attachment_generation = 33;
         companion.attachment = {0x1c0000, summer};
         std::ranges::copy(mesh, selected_mesh.begin());
@@ -2174,7 +2197,7 @@ struct WaterSourceFixture {
         verify_token_writes(*source, asset, delivery, *cold_identity, *summer_identity, cold, summer);
 
         auto invalid = selected;
-        invalid.selector_return_rva = 0x36e4548;
+        invalid.observation_rva = 0x36e4548;
         require(!match_native_water_attachment(*source, invalid), "constructor return alone admitted");
         invalid = selected;
         invalid.scene_generation--;
