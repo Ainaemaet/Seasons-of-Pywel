@@ -338,6 +338,113 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_actor_retention_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    const auto disk = inspect_native_selected_actor_retention_route(image_base, ImageFile::read_image, &image);
+    const auto loaded = inspect_native_selected_actor_retention_route(image_base, NonExecutingImage::read_image, &mapped);
+    if (!disk || disk != loaded
+        || disk->slots != std::array{image_base + 0x5914908, image_base + 0x5914e18, image_base + 0x5915338}
+        || disk->entry != image_base + 0x5adcf0 || disk->retain_return != 0x192d8c1
+        || disk->selection_return != selected_player_guard_return
+        || inspect_native_selected_actor_retention_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || inspect_native_selected_actor_retention_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x5914908u, 0x5914e18u, 0x5915338u, 0x5e219bu, 0x5e21b6u, 0x192d843u,
+                           0x192d8abu, 0x192d8c1u, 0x192d8d9u, 0x5adcf4u}) {
+        image.alter(rva);
+        if (inspect_native_selected_actor_retention_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
+struct ActorRetentionFixture {
+    static constexpr std::uint64_t stack = 0xa40000;
+    static constexpr std::uint64_t retained_actor = 0x432000;
+    static constexpr std::uint64_t selected_user = 0x531000;
+
+    static std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        auto& fixture = *static_cast<ActorRetentionFixture*>(context);
+        if (address == stack && out.size() == fixture.frame.size()) {
+            std::ranges::copy(fixture.frame, out.begin());
+        } else if (address == stack + 0x160 && out.size() == fixture.guard.size()) {
+            std::ranges::copy(fixture.guard, out.begin());
+        } else if (address == retained_actor && out.size() == fixture.actor_bytes.size()) {
+            ++fixture.actor_reads;
+            std::ranges::copy(fixture.actor_bytes, out.begin());
+        } else {
+            return 0;
+        }
+        return out.size();
+    }
+
+    static void put(std::span<std::uint8_t> bytes, std::size_t offset, std::uint64_t value) noexcept
+    {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    }
+
+    std::array<std::uint8_t, 0x58> frame{};
+    std::array<std::uint8_t, 0x11> guard{};
+    std::array<std::uint8_t, 0xa8> actor_bytes{};
+    unsigned actor_reads = 0;
+};
+
+bool verify_actor_retention_observation()
+{
+    using Fixture = ActorRetentionFixture;
+    Fixture witness;
+    Fixture::put(witness.frame, 0, image_base + 0x192d8c1);
+    Fixture::put(witness.frame, 0x40, image_base + selected_player_guard_return);
+    Fixture::put(witness.frame, 0x50, Fixture::stack + 0x140);
+    Fixture::put(witness.guard, 0, image_base + 0x5900448);
+    Fixture::put(witness.guard, 8, Fixture::retained_actor);
+    witness.guard[0x10] = 1;
+    Fixture::put(witness.actor_bytes, 0, image_base + 0x5914848);
+    Fixture::put(witness.actor_bytes, 0xa0, Fixture::selected_user);
+    witness.actor_bytes[0x94] = 1;
+    const NativeSelectedActorRetainedCall call{Fixture::stack, Fixture::retained_actor, 4, 0x10, 1};
+    const auto observe = [&](NativeSelectedActorRetainedCall input) {
+        return match_native_selected_actor_retained_call(image_base, input, Fixture::read, &witness);
+    };
+
+    const auto selected = observe(call);
+    if (!selected || selected->actor != Fixture::retained_actor || selected->selected_user != Fixture::selected_user
+        || witness.actor_reads != 1) {
+        return false;
+    }
+    for (auto input : {NativeSelectedActorRetainedCall{Fixture::stack, Fixture::retained_actor, 4, 0x10, 0},
+                       NativeSelectedActorRetainedCall{Fixture::stack, Fixture::retained_actor, 4, 0x20, 1},
+                       NativeSelectedActorRetainedCall{Fixture::stack, Fixture::retained_actor, 3, 0x10, 1},
+                       NativeSelectedActorRetainedCall{Fixture::stack, Fixture::retained_actor + 8, 4, 0x10, 1}}) {
+        if (observe(input)) {
+            return false;
+        }
+    }
+    for (const auto offset : {0u, 0x40u, 0x50u}) {
+        witness.frame[offset] ^= 1;
+        if (observe(call)) {
+            return false;
+        }
+        witness.frame[offset] ^= 1;
+    }
+    witness.guard[0x10] = 0;
+    if (observe(call) || witness.actor_reads != 1) {
+        return false;
+    }
+    witness.guard[0x10] = 1;
+    witness.actor_bytes[0x94] = 0;
+    if (observe(call)) {
+        return false;
+    }
+    witness.actor_bytes[0x94] = 1;
+    Fixture::put(witness.actor_bytes, 0xa0, 0);
+    return !observe(call);
+}
+
 bool registered_ranges_match(const Plan& plan, bool registered)
 {
     for (const auto& relay : plan) {
@@ -559,6 +666,10 @@ int wmain(int argc, wchar_t** argv)
         std::puts("The native membership callback table did not match the pinned image.");
         return 11;
     }
+    if (!verify_actor_retention_route(image, mapped) || !verify_actor_retention_observation()) {
+        std::puts("The selected actor virtual retain route or guarded stack observation failed.");
+        return 12;
+    }
     const auto mapped_plan = bindings.plan(placements, NonExecutingImage::read_image, &mapped);
     if (!mapped_plan || !std::ranges::equal(*mapped_plan, *plan, [](const auto& left, const auto& right) {
             return left.code.site == right.code.site && left.code.original == right.code.original
@@ -573,6 +684,7 @@ int wmain(int argc, wchar_t** argv)
         return 6;
     }
     std::puts("Verified both native membership tables and four callers against disk and non-executing mapped bytes.");
+    std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
     std::printf("Verified all %zu gateways against disk bytes and a non-executing Windows image mapping. Changed code refused the complete plan.\n", sites.size());

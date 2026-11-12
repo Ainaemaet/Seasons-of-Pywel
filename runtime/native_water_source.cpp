@@ -10,6 +10,14 @@
 namespace pywel {
 namespace {
 
+template<std::size_t Size>
+bool matches_native_window(std::uint64_t image, std::uint32_t rva, const std::uint8_t (&expected)[Size],
+                           NativeRangeReader read, void* context) noexcept
+{
+    std::array<std::uint8_t, Size> bytes{};
+    return read(context, image + rva, bytes) == Size && std::ranges::equal(bytes, expected);
+}
+
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
 constexpr std::uint32_t mesh_init_selector_return = 0x36e37f9;
 constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
@@ -65,6 +73,18 @@ constexpr std::uint64_t actor_lookup_guard_vtable = 0x5900448;
 constexpr std::uint64_t actor_session_slot = 0x71c0100;
 constexpr std::uint64_t common_actor_guard_vtable = 0x5900468;
 constexpr std::array<std::uint64_t, 3> client_actor_vtables{0x5914848, 0x5914d58, 0x5915278};
+constexpr std::uint64_t pinned_water_image = 0x140000000;
+constexpr std::uint64_t actor_retain_slot = 0xc0;
+constexpr std::uint32_t actor_retain_entry = 0x5adcf0;
+constexpr std::uint32_t selected_actor_retain_return = 0x192d8c1;
+constexpr std::uint64_t retain_parent_return_offset = 0x40;
+constexpr std::uint64_t retain_saved_guard_offset = 0x50;
+// The first offset includes the two return words and the guard constructor's
+// push rdi and sub rsp,0x30. The second is the existing parent guard offset.
+constexpr std::uint64_t retain_output_guard_offset = retain_parent_return_offset
+    + sizeof(std::uint64_t) + selected_player_guard_offset;
+constexpr std::uint64_t retain_lookup_guard_offset = retain_output_guard_offset + lookup_guard_offset;
+
 constexpr std::array<std::uint32_t, 2> actor_movement_update_returns{0x96063d, 0x960e75};
 constexpr std::uint32_t actor_physics_mode_selector_return = 0x9755ec;
 constexpr std::uint32_t actor_physics_mode_setter_return = 0x975603;
@@ -588,8 +608,7 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
 {
     // The pinned PE has no declared base-relocation directory. Its native
     // dispatch tables contain absolute entries for this image base.
-    constexpr std::uint64_t pinned_image = 0x140000000;
-    if (image != pinned_image || !read) {
+    if (image != pinned_water_image || !read) {
         return std::nullopt;
     }
 
@@ -623,8 +642,7 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         0xf6, 0x84, 0x08, 0x8c, 0x00, 0x00, 0x00, 0x01, 0x74, 0x08, 0xb0, 0x01
     };
     const auto matches = [&]<std::size_t Size>(std::uint32_t rva, const std::uint8_t (&expected)[Size]) {
-        std::array<std::uint8_t, Size> bytes{};
-        return read(context, image + rva, bytes) == Size && std::ranges::equal(bytes, expected);
+        return matches_native_window(image, rva, expected, read, context);
     };
     if (!matches(0x452fe1d, publish_alternate) || !matches(0x3cf0160, publish_default)
         || !matches(0x3cbcd60, active_dispatch)
@@ -1050,6 +1068,91 @@ std::optional<ObservedWaterSurfaceHit> match_native_water_surface_hit(
         return std::nullopt;
     }
     return match_converted_water_hit(token, active, copy, world);
+}
+
+std::optional<NativeSelectedActorRetentionRoute> inspect_native_selected_actor_retention_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image || !read) {
+        return std::nullopt;
+    }
+
+    constexpr std::uint8_t selection_call[]{
+        0x80, 0x7d, 0x28, 0x00, 0x0f, 0x84, 0x23, 0x01, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x74, 0xdf,
+        0xbd, 0x06, 0x48, 0x8b, 0x50, 0x30, 0x48, 0x8b, 0x4d, 0x20, 0x48, 0x8b, 0x81, 0xa0, 0x00,
+        0x00, 0x00, 0x48, 0x39, 0x42, 0x58, 0x0f, 0x85, 0x03, 0x01, 0x00, 0x00, 0x80, 0xb9, 0x94,
+        0x00, 0x00, 0x00, 0x00, 0x0f, 0x84, 0xf6, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x55, 0xf8,
+        0xe8, 0x75, 0xb6, 0x34, 0x01, 0x90, 0x80, 0x7d, 0x08, 0x00
+    };
+    constexpr std::uint8_t guard_constructor[]{
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10,
+        0x57, 0x48, 0x83, 0xec, 0x30
+    };
+    constexpr std::uint8_t retain_call[]{
+        0xba, 0x04, 0x00, 0x00, 0x00, 0x41, 0xb8, 0x10, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x07, 0x48,
+        0x8b, 0xcf, 0xff, 0x90, 0xc0, 0x00, 0x00, 0x00, 0x84, 0xc0
+    };
+    constexpr std::uint8_t retain_guard_store[]{
+        0x48, 0x8d, 0x0d, 0x0e, 0x80, 0x19, 0x04, 0x48, 0x89, 0x0b, 0x48, 0x89, 0x7b, 0x08, 0x88,
+        0x43, 0x10, 0xc6, 0x43, 0x11, 0x00
+    };
+    constexpr std::uint8_t retain_thunk[]{0x41, 0x0f, 0xb7, 0xd0, 0xe9, 0x87, 0xcb, 0x06, 0x01};
+    if (!matches_native_window(image, 0x5e217b, selection_call, read, context)
+        || !matches_native_window(image, 0x192d830, guard_constructor, read, context)
+        || !matches_native_window(image, 0x192d8aa, retain_call, read, context)
+        || !matches_native_window(image, 0x192d8cb, retain_guard_store, read, context)
+        || !matches_native_window(image, actor_retain_entry, retain_thunk, read, context)) {
+        return std::nullopt;
+    }
+
+    NativeSelectedActorRetentionRoute route{{}, image + actor_retain_entry, selected_actor_retain_return,
+                                             selected_player_guard_return};
+    for (std::size_t i = 0; i < client_actor_vtables.size(); ++i) {
+        route.slots[i] = image + client_actor_vtables[i] + actor_retain_slot;
+        std::array<std::uint8_t, sizeof(std::uint64_t)> entry{};
+        if (read(context, route.slots[i], entry) != entry.size()
+            || value_at<std::uint64_t>(entry, 0) != route.entry) {
+            return std::nullopt;
+        }
+    }
+    return route;
+}
+
+std::optional<ObservedNativeSelectedActor> match_native_selected_actor_retained_call(
+    std::uint64_t image, NativeSelectedActorRetainedCall call, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image || !read || call.answer != 1 || call.operation != 4 || call.mask != 0x10
+        || !call.return_slot || call.return_slot % alignof(std::uint64_t) != 0
+        || call.return_slot > max_address - (retain_lookup_guard_offset + actor_guard_size - 1)
+        || !call.actor || call.actor > max_address - 0xa7) {
+        return std::nullopt;
+    }
+
+    std::array<std::uint8_t, retain_saved_guard_offset + sizeof(std::uint64_t)> frame{};
+    if (read(context, call.return_slot, frame) != frame.size()
+        || value_at<std::uint64_t>(frame, 0) != image + selected_actor_retain_return
+        || value_at<std::uint64_t>(frame, retain_parent_return_offset) != image + selected_player_guard_return
+        || value_at<std::uint64_t>(frame, retain_saved_guard_offset) != call.return_slot + retain_output_guard_offset) {
+        return std::nullopt;
+    }
+
+    const auto guard_address = call.return_slot + retain_lookup_guard_offset;
+    std::array<std::uint8_t, actor_guard_size> guard{};
+    if (read(context, guard_address, guard) != guard.size()
+        || !matches_actor_guard(image + actor_lookup_guard_vtable, call.actor, {guard_address, guard})) {
+        return std::nullopt;
+    }
+
+    std::array<std::uint8_t, 0xa8> actor{};
+    if (read(context, call.actor, actor) != actor.size()
+        || !has_client_actor_vtable({call.actor, actor}, image) || actor[0x94] == 0) {
+        return std::nullopt;
+    }
+    const auto selected_user = value_at<std::uint64_t>(actor, 0xa0);
+    if (!selected_user) {
+        return std::nullopt;
+    }
+    return ObservedNativeSelectedActor{call.actor, selected_user};
 }
 
 bool NativeSelectedActorTrace::begin(NativeSelectedActorGuardCall call) noexcept
