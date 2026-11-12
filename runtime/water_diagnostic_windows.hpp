@@ -2,15 +2,15 @@
 
 #include "field_relay_windows.hpp"
 
+#include <atomic>
+
 namespace pywel {
 
 using WaterDiagnosticCopySource = WaterDiagnosticCopies (*)(void*, const WaterUpdateEvent&) noexcept;
 
-inline constexpr auto water_diagnostic_relay_count =
-    selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count;
-
 // A single owner supplies the borrowed copies and consumes counters on its
-// observing thread. The gateway plans bind to this stable object's address.
+// observing thread. A zero thread leaves admission closed until a session
+// publishes the plan and a scheduler entry claims the observer.
 class WindowsWaterDiagnosticBindings {
 public:
     WindowsWaterDiagnosticBindings(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
@@ -29,11 +29,21 @@ public:
         void* code_context) noexcept;
 
 private:
+    friend class WindowsWaterDiagnosticSession;
+
+    enum class Admission { dormant, staged, open, closed };
+    bool claim_session() noexcept;
+    void open_session() noexcept;
+    void close_session() noexcept;
+    static bool admit_update(void*, std::uint32_t, const GatewaySnapshot*) noexcept;
+    static bool admit_selection(void*, std::uint32_t, const GatewaySnapshot*) noexcept;
     static std::size_t read_range(void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept;
     static void deliver_update(void* context, const WaterUpdateEvent& event) noexcept;
     static void deliver_selection(void* context, ObservedNativeSelectedActor actor) noexcept;
 
-    const std::uint32_t thread_;
+    const std::uint64_t image_;
+    std::atomic<std::uint32_t> thread_;
+    std::atomic<Admission> admission_;
     const NativeRangeReader read_;
     const WaterDiagnosticCopySource copies_;
     void* const context_;

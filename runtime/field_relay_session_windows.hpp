@@ -9,7 +9,7 @@ struct FieldRelayPathDrain {
     void* context;
     // Called after site restoration and instruction synchronization.
     // Prove that no thread can enter or still execute these old relays.
-    bool (*confirmed)(void*, std::span<const WindowsFieldRelay, field_relay_count>) noexcept;
+    bool (*confirmed)(void*, std::span<const WindowsFieldRelay>) noexcept;
 };
 
 enum class WindowsFieldRelayState { staged, active, retiring, retired };

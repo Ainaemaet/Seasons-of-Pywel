@@ -24,9 +24,7 @@ enum class FieldRedirectState { idle, redirected, barrier_held };
 // drained separately. Serialize calls and retain the backend until idle.
 class FieldRedirectTransaction {
 public:
-    FieldRedirectTransaction(const std::array<FieldRelayCode, field_relay_count>& plan,
-                             FieldRedirectBackend backend) noexcept
-        : plan_(plan), backend_(backend) {}
+    FieldRedirectTransaction(std::span<const FieldRelayCode> plan, FieldRedirectBackend backend) noexcept;
     FieldRedirectTransaction(const FieldRedirectTransaction&) = delete;
     FieldRedirectTransaction& operator=(const FieldRedirectTransaction&) = delete;
 
@@ -41,7 +39,8 @@ private:
     bool matches(const FieldRelayCode& relay, const std::array<std::uint8_t, 9>& bytes) const noexcept;
     bool restore_held() noexcept;
 
-    const std::array<FieldRelayCode, field_relay_count> plan_;
+    std::array<FieldRelayCode, water_diagnostic_relay_count> storage_{};
+    const std::span<const FieldRelayCode> plan_;
     const FieldRedirectBackend backend_;
     std::size_t pending_sites_ = 0;
     bool held_ = false;

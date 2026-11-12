@@ -12,11 +12,51 @@ namespace pywel {
 WindowsWaterDiagnosticBindings::WindowsWaterDiagnosticBindings(
     std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
     WaterDiagnosticCopySource copies, void* context) noexcept
-    : thread_(thread), read_(read), copies_(copies), context_(context),
-      diagnostic_(image, read, context),
-      update_(image, thread, read ? read_range : nullptr, deliver_update, this),
-      selection_(image, thread, read ? read_range : nullptr, deliver_selection, this)
+    : image_(image), thread_(thread), admission_(thread ? Admission::open : Admission::dormant),
+      read_(read), copies_(copies), context_(context), diagnostic_(image, read, context),
+      update_(image, thread, read ? read_range : nullptr, deliver_update, this, admit_update),
+      selection_(image, thread, read ? read_range : nullptr, deliver_selection, this, admit_selection)
 {
+}
+
+bool WindowsWaterDiagnosticBindings::claim_session() noexcept
+{
+    auto expected = Admission::dormant;
+    return admission_.compare_exchange_strong(expected, Admission::staged);
+}
+
+void WindowsWaterDiagnosticBindings::open_session() noexcept
+{
+    admission_.store(Admission::open, std::memory_order_release);
+}
+
+void WindowsWaterDiagnosticBindings::close_session() noexcept
+{
+    admission_.store(Admission::closed, std::memory_order_release);
+}
+
+bool WindowsWaterDiagnosticBindings::admit_update(
+    void* context, std::uint32_t thread, const GatewaySnapshot* event) noexcept
+{
+    auto& binding = *static_cast<WindowsWaterDiagnosticBindings*>(context);
+    if (binding.admission_.load(std::memory_order_acquire) != Admission::open) {
+        return false;
+    }
+    auto owner = binding.thread_.load(std::memory_order_relaxed);
+    if (!owner && event && event->rip >= binding.image_ && event->rip - binding.image_ == support_scheduled_call
+        && event->rsp && event->gpr[12] && event->gpr[1] && event->gpr[2]
+        && binding.thread_.compare_exchange_strong(owner, thread, std::memory_order_relaxed)) {
+        owner = thread;
+    }
+    return owner == thread;
+}
+
+bool WindowsWaterDiagnosticBindings::admit_selection(
+    void* context, std::uint32_t thread, const GatewaySnapshot*) noexcept
+{
+    const auto& binding = *static_cast<WindowsWaterDiagnosticBindings*>(context);
+    return binding.admission_.load(std::memory_order_acquire) == Admission::open
+        && binding.thread_.load(std::memory_order_relaxed) == thread;
 }
 
 std::size_t WindowsWaterDiagnosticBindings::read_range(
@@ -40,7 +80,7 @@ void WindowsWaterDiagnosticBindings::deliver_selection(void* context, ObservedNa
 
 std::optional<WaterDiagnosticCounts> WindowsWaterDiagnosticBindings::counts() const noexcept
 {
-    if (GetCurrentThreadId() != thread_) {
+    if (GetCurrentThreadId() != thread_.load(std::memory_order_relaxed)) {
         return std::nullopt;
     }
     return diagnostic_.counts();

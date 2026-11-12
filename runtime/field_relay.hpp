@@ -14,6 +14,8 @@ inline constexpr std::size_t selected_actor_relay_count = 2;
 inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
+inline constexpr auto water_diagnostic_relay_count =
+    selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;

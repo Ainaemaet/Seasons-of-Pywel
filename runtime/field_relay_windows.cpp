@@ -84,13 +84,14 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
 
 FieldGatewayTarget WindowsSelectedActorGatewayBinding::target() noexcept
 {
-    return image_ && thread_ && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+    return image_ && (thread_ || admit_) && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
 }
 
 void WindowsSelectedActorGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
 {
     auto& binding = *static_cast<WindowsSelectedActorGatewayBinding*>(context);
-    if (GetCurrentThreadId() != binding.thread_) {
+    const auto thread = GetCurrentThreadId();
+    if (binding.admit_ ? !binding.admit_(binding.context_, thread, snapshot) : thread != binding.thread_) {
         return;
     }
     const auto rva = snapshot && snapshot->rip >= binding.image_ ? snapshot->rip - binding.image_ : 0;
@@ -232,13 +233,14 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
 
 FieldGatewayTarget WindowsWaterUpdateGatewayBinding::target() noexcept
 {
-    return image_ && thread_ && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+    return image_ && (thread_ || admit_) && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
 }
 
 void WindowsWaterUpdateGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
 {
     const auto& binding = *static_cast<WindowsWaterUpdateGatewayBinding*>(context);
-    if (GetCurrentThreadId() == binding.thread_) {
+    const auto thread = GetCurrentThreadId();
+    if (binding.admit_ ? binding.admit_(binding.context_, thread, snapshot) : thread == binding.thread_) {
         binding.deliver_(binding.context_, snapshot
             ? copy_water_update_event(*snapshot, binding.image_, binding.read_, binding.context_)
             : WaterUpdateEvent{});
@@ -271,20 +273,42 @@ bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& bi
     return binding_address_ == reinterpret_cast<std::uintptr_t>(&binding) && lifetime_ == binding.observer_lifetime();
 }
 
+bool FieldGatewayRegistrationSet::prepare(std::span<const WindowsFieldRelay> relays) noexcept
+{
+    if (!valid() || registered_ || relays.empty()) {
+        return false;
+    }
+    for (const auto& relay : relays) {
+        if (!registry_.add(registry_.context, registered_, relay)) {
+            return false;
+        }
+        ++registered_;
+    }
+    return true;
+}
+
+bool FieldGatewayRegistrationSet::retire() noexcept
+{
+    while (registered_) {
+        if (!registry_.remove(registry_.context, registered_ - 1)) {
+            return false;
+        }
+        --registered_;
+    }
+    return true;
+}
+
 bool FieldGatewayRegistrations::prepare(const WindowsFieldRelayPlan& plan) noexcept
 {
-    if (closing_ || owns_binding_ || !plan.matches_binding(binding_) || !registry_.add || !registry_.remove
+    if (closing_ || owns_binding_ || !plan.matches_binding(binding_) || !registrations_.valid()
         || !binding_.callbacks_.claim_relay_owner()) {
         return false;
     }
     owns_binding_ = true;
-    for (const auto& relay : plan.relays()) {
-        if (!registry_.add(registry_.context, registered_, relay)) {
-            // No redirect can reach a registration from a failed preparation.
-            retire(true);
-            return false;
-        }
-        ++registered_;
+    if (!registrations_.prepare(plan.relays())) {
+        // No redirect can reach a registration from a failed preparation.
+        retire(true);
+        return false;
     }
     return true;
 }
@@ -306,13 +330,7 @@ bool FieldGatewayRegistrations::retire(bool relay_paths_drained) noexcept
     if (!binding_.callbacks_.can_reclaim(relay_paths_drained)) {
         return false;
     }
-    while (registered_ != 0) {
-        if (!registry_.remove(registry_.context, registered_ - 1)) {
-            return false;
-        }
-        --registered_;
-    }
-    return true;
+    return registrations_.retire();
 }
 
 }  // namespace pywel

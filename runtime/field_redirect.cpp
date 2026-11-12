@@ -13,6 +13,15 @@ auto source_span(const FieldRelayCode& relay, const std::array<std::uint8_t, 9>&
 
 }  // namespace
 
+FieldRedirectTransaction::FieldRedirectTransaction(std::span<const FieldRelayCode> plan,
+                                                   FieldRedirectBackend backend) noexcept
+    : plan_(std::span(storage_).first(plan.size() <= storage_.size() ? plan.size() : 0)), backend_(backend)
+{
+    if (!plan_.empty()) {
+        std::ranges::copy(plan, storage_.begin());
+    }
+}
+
 FieldRedirectState FieldRedirectTransaction::state() const noexcept
 {
     if (held_) {
@@ -37,7 +46,7 @@ bool FieldRedirectTransaction::valid_plan() const noexcept
             }
         }
     }
-    return true;
+    return !plan_.empty();
 }
 
 bool FieldRedirectTransaction::acquire() noexcept

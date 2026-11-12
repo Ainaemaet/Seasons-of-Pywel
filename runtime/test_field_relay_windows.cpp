@@ -380,7 +380,7 @@ private:
         return true;
     }
 
-    static bool confirm_paths(void* context, std::span<const WindowsFieldRelay, field_relay_count> relays) noexcept
+    static bool confirm_paths(void* context, std::span<const WindowsFieldRelay> relays) noexcept
     {
         auto& host = *static_cast<DetachedSites*>(context);
         ++host.path_checks;

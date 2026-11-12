@@ -73,6 +73,7 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept;
 
 using SelectedActorSink = void (*)(void*, ObservedNativeSelectedActor) noexcept;
+using NativeGatewayAdmission = bool (*)(void*, std::uint32_t, const GatewaySnapshot*) noexcept;
 
 // One owner thread receives the selected actor synchronously while the native
 // guards are live. The sink must not use the actor pointer after delivery.
@@ -80,8 +81,9 @@ using SelectedActorSink = void (*)(void*, ObservedNativeSelectedActor) noexcept;
 class WindowsSelectedActorGatewayBinding {
 public:
     WindowsSelectedActorGatewayBinding(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
-                                       SelectedActorSink deliver, void* context) noexcept
-        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context) {}
+                                       SelectedActorSink deliver, void* context,
+                                       NativeGatewayAdmission admit = nullptr) noexcept
+        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context), admit_(admit) {}
     WindowsSelectedActorGatewayBinding(const WindowsSelectedActorGatewayBinding&) = delete;
     WindowsSelectedActorGatewayBinding& operator=(const WindowsSelectedActorGatewayBinding&) = delete;
 
@@ -96,6 +98,7 @@ private:
     const NativeRangeReader read_;
     const SelectedActorSink deliver_;
     void* const context_;
+    const NativeGatewayAdmission admit_;
     NativeSelectedActorTrace trace_;
 };
 
@@ -111,8 +114,9 @@ using WaterUpdateSink = void (*)(void*, const WaterUpdateEvent&) noexcept;
 class WindowsWaterUpdateGatewayBinding {
 public:
     WindowsWaterUpdateGatewayBinding(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
-                                     WaterUpdateSink deliver, void* context) noexcept
-        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context) {}
+                                     WaterUpdateSink deliver, void* context,
+                                     NativeGatewayAdmission admit = nullptr) noexcept
+        : image_(image), thread_(thread), read_(read), deliver_(deliver), context_(context), admit_(admit) {}
     WindowsWaterUpdateGatewayBinding(const WindowsWaterUpdateGatewayBinding&) = delete;
     WindowsWaterUpdateGatewayBinding& operator=(const WindowsWaterUpdateGatewayBinding&) = delete;
 
@@ -127,6 +131,7 @@ private:
     const NativeRangeReader read_;
     const WaterUpdateSink deliver_;
     void* const context_;
+    const NativeGatewayAdmission admit_;
 };
 
 std::optional<std::array<WindowsFieldRelay, water_update_relay_count>> plan_windows_water_update_relays(
@@ -150,19 +155,37 @@ struct FieldGatewayRegistry {
     bool (*remove)(void*, std::size_t) noexcept;
 };
 
+// Retain any registered prefix on failure. The caller must prove that no
+// gateway can be reached before removing registrations.
+class FieldGatewayRegistrationSet {
+public:
+    explicit FieldGatewayRegistrationSet(FieldGatewayRegistry registry) noexcept : registry_(registry) {}
+    FieldGatewayRegistrationSet(const FieldGatewayRegistrationSet&) = delete;
+    FieldGatewayRegistrationSet& operator=(const FieldGatewayRegistrationSet&) = delete;
+
+    bool valid() const noexcept { return registry_.add && registry_.remove; }
+    bool prepare(std::span<const WindowsFieldRelay> relays) noexcept;
+    bool retire() noexcept;
+    std::size_t size() const noexcept { return registered_; }
+
+private:
+    const FieldGatewayRegistry registry_;
+    std::size_t registered_ = 0;
+};
+
 // One owner serializes preparation and retirement. Keep the registry and
 // callback object alive until retire() succeeds. The caller separately
 // establishes that redirects cannot be entered and old paths are drained.
 class FieldGatewayRegistrations {
 public:
     FieldGatewayRegistrations(WindowsFieldGatewayBinding& binding, FieldGatewayRegistry registry) noexcept
-        : binding_(binding), registry_(registry) {}
+        : binding_(binding), registrations_(registry) {}
     FieldGatewayRegistrations(const FieldGatewayRegistrations&) = delete;
     FieldGatewayRegistrations& operator=(const FieldGatewayRegistrations&) = delete;
 
     // Unwind readiness alone does not authorize publishing redirects.
     bool prepare(const WindowsFieldRelayPlan& plan) noexcept;
-    bool unwind_ready() const noexcept { return !closing_ && registered_ == field_relay_count; }
+    bool unwind_ready() const noexcept { return !closing_ && registrations_.size() == field_relay_count; }
     bool retire(bool relay_paths_drained) noexcept;
 
 private:
@@ -170,8 +193,7 @@ private:
     void close_admission() noexcept;
 
     WindowsFieldGatewayBinding& binding_;
-    FieldGatewayRegistry registry_;
-    std::size_t registered_ = 0;
+    FieldGatewayRegistrationSet registrations_;
     bool owns_binding_ = false;
     bool closing_ = false;
 };

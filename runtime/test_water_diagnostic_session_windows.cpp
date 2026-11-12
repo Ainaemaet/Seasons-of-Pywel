@@ -1,0 +1,410 @@
+#include "water_diagnostic_session_windows.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <span>
+#include <thread>
+#include <vector>
+
+namespace {
+
+constexpr std::uint64_t image_base = 0x140000000;
+
+class ImageFile {
+public:
+    explicit ImageFile(const wchar_t* path) : stream_(path, std::ios::binary) {}
+
+    bool open()
+    {
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        if (!read(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0
+            || !read(static_cast<unsigned>(dos.e_lfanew), nt) || nt.Signature != IMAGE_NT_SIGNATURE
+            || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC || nt.OptionalHeader.ImageBase != image_base
+            || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || !nt.FileHeader.NumberOfSections) {
+            return false;
+        }
+        const auto sections = static_cast<std::uint64_t>(dos.e_lfanew) + sizeof(DWORD)
+            + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader;
+        sections_.resize(nt.FileHeader.NumberOfSections);
+        stream_.seekg(static_cast<std::streamoff>(sections));
+        return static_cast<bool>(stream_.read(reinterpret_cast<char*>(sections_.data()),
+            static_cast<std::streamsize>(sections_.size() * sizeof(IMAGE_SECTION_HEADER))));
+    }
+
+    static std::size_t read_image(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        auto& image = *static_cast<ImageFile*>(context);
+        if (address < image_base || address - image_base > std::numeric_limits<std::uint32_t>::max()) {
+            return 0;
+        }
+        const auto rva = address - image_base;
+        for (const auto& section : image.sections_) {
+            if (rva < section.VirtualAddress) {
+                continue;
+            }
+            const auto offset = rva - section.VirtualAddress;
+            if (offset >= section.SizeOfRawData || out.size() > section.SizeOfRawData - offset) {
+                continue;
+            }
+            image.stream_.seekg(static_cast<std::streamoff>(section.PointerToRawData + offset));
+            if (!image.stream_.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) {
+                return 0;
+            }
+            if (rva == image.alter_) {
+                out.front() ^= 1;
+            }
+            return out.size();
+        }
+        return 0;
+    }
+
+    void alter(std::uint32_t rva) noexcept { alter_ = rva; }
+
+private:
+    template<class T>
+    bool read(unsigned offset, T& out)
+    {
+        stream_.seekg(offset);
+        return static_cast<bool>(stream_.read(reinterpret_cast<char*>(&out), sizeof(T)));
+    }
+
+    std::ifstream stream_;
+    std::vector<IMAGE_SECTION_HEADER> sections_;
+    std::uint32_t alter_ = 0;
+};
+
+
+using namespace pywel;
+using Placements = std::array<WindowsFieldRelayPlacement, water_diagnostic_relay_count>;
+using Plan = std::array<WindowsFieldRelay, water_diagnostic_relay_count>;
+
+constexpr auto no_failure = water_diagnostic_relay_count;
+constexpr std::uint64_t actor_slot = 0x430000;
+constexpr std::uint64_t actor = 0x420000;
+
+struct Observations {
+    static std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        auto& fixture = *static_cast<Observations*>(context);
+        ++fixture.reads;
+        if (address != actor_slot || out.size() != sizeof(actor)) {
+            return 0;
+        }
+        std::memcpy(out.data(), &actor, out.size());
+        return out.size();
+    }
+
+    static GatewaySnapshot scheduled() noexcept
+    {
+        GatewaySnapshot event{};
+        event.rip = image_base + support_scheduled_call;
+        event.rsp = 0xa20000;
+        event.gpr[12] = 0x440000;
+        event.gpr[1] = actor_slot;
+        event.gpr[2] = 0x450000;
+        return event;
+    }
+
+    unsigned reads = 0;
+};
+
+class DetachedHost {
+public:
+    explicit DetachedHost(const Plan& plan) noexcept : plan_(plan)
+    {
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = plan[i].code.original;
+        }
+    }
+
+    FieldGatewayRegistry registry() noexcept { return {this, add, remove}; }
+    FieldRedirectBackend sites() noexcept { return {this, acquire, finish, read, write}; }
+    FieldRelayPathDrain paths() noexcept { return {this, confirm_drain}; }
+
+    bool exact(bool redirected) const noexcept
+    {
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            const auto& code = plan_[i].code;
+            if (bytes[i] != (redirected ? code.redirect : code.original)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::array<std::array<std::uint8_t, 9>, water_diagnostic_relay_count> bytes{};
+    std::size_t registered = 0;
+    std::size_t writes = 0;
+    std::size_t drain_checks = 0;
+    std::size_t fail_add = no_failure;
+    std::size_t fail_remove = no_failure;
+    std::size_t fail_redirect = no_failure;
+    bool held = false;
+    bool published = false;
+    bool allow_drain = false;
+    bool fail_restore = false;
+    bool mixed_release = false;
+    FieldGatewayTarget staged_probe{};
+
+private:
+    std::size_t slot(std::uint64_t address, std::size_t length) const noexcept
+    {
+        for (std::size_t i = 0; i < plan_.size(); ++i) {
+            if (address == plan_[i].code.site && length == plan_[i].code.site_size) {
+                return i;
+            }
+        }
+        return no_failure;
+    }
+
+    static bool add(void* context, std::size_t i, const WindowsFieldRelay& relay) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        if (i != host.registered || i == host.fail_add
+            || relay.code.site != host.plan_[i].code.site || relay.gateway != host.plan_[i].gateway
+            || !relay.image.used) {
+            return false;
+        }
+        if (host.staged_probe.observe) {
+            const auto event = Observations::scheduled();
+            host.staged_probe.observe(&event, host.staged_probe.context);
+        }
+        ++host.registered;
+        return true;
+    }
+
+    static bool remove(void* context, std::size_t i) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        if (host.held || i == host.fail_remove || i + 1 != host.registered || (host.published && !host.allow_drain)) {
+            return false;
+        }
+        --host.registered;
+        return true;
+    }
+
+    static bool acquire(void* context) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        if (host.held) {
+            return false;
+        }
+        host.held = true;
+        return true;
+    }
+
+    static bool finish(void* context) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        const bool complete = host.exact(true);
+        const bool original = host.exact(false);
+        host.mixed_release |= host.writes && !complete && !original;
+        host.published |= complete;
+        host.held = false;
+        return true;
+    }
+
+    static std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        const auto& host = *static_cast<DetachedHost*>(context);
+        const auto i = host.slot(address, out.size());
+        if (!host.held || i == no_failure) {
+            return 0;
+        }
+        std::copy_n(host.bytes[i].begin(), out.size(), out.begin());
+        return out.size();
+    }
+
+    static bool write(void* context, std::uint64_t address, std::span<const std::uint8_t> in) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        const auto i = host.slot(address, in.size());
+        if (!host.held || i == no_failure || host.registered != host.plan_.size()) {
+            return false;
+        }
+        const auto& code = host.plan_[i].code;
+        const bool redirect = std::ranges::equal(in, std::span(code.redirect).first(in.size()));
+        ++host.writes;
+        if (redirect && i == host.fail_redirect) {
+            std::copy_n(in.begin(), in.size() - 1, host.bytes[i].begin());
+            return false;
+        }
+        if (!redirect && host.fail_restore) {
+            return false;
+        }
+        std::ranges::copy(in, host.bytes[i].begin());
+        return true;
+    }
+
+    static bool confirm_drain(void* context, std::span<const WindowsFieldRelay> relays) noexcept
+    {
+        auto& host = *static_cast<DetachedHost*>(context);
+        ++host.drain_checks;
+        return host.allow_drain && !host.held && host.exact(false)
+            && std::ranges::equal(relays, host.plan_, [](const auto& left, const auto& right) {
+                return left.code.site == right.code.site && left.gateway == right.gateway;
+            });
+    }
+
+    const Plan& plan_;
+};
+
+bool verify_session(ImageFile& image, const Placements& placements, const Plan& plan)
+{
+    Observations observed;
+    WindowsWaterDiagnosticBindings binding(image_base, 0, Observations::read, nullptr, &observed);
+    DetachedHost host(plan);
+    const auto target = binding.update_target();
+    const auto event = Observations::scheduled();
+    host.staged_probe = target;
+    target.observe(&event, target.context);
+    WindowsWaterDiagnosticSession without_drain(binding, placements, ImageFile::read_image, &image,
+                                                host.registry(), host.sites(), {});
+    if (without_drain.install() || !without_drain.retire() || host.registered || host.writes || observed.reads) {
+        return false;
+    }
+
+    WindowsWaterDiagnosticSession session(binding, placements, ImageFile::read_image, &image,
+                                         host.registry(), host.sites(), host.paths());
+    if (!session.install() || session.state() != WindowsFieldRelayState::active || !host.exact(true)
+        || host.held || host.registered != plan.size() || binding.counts() || observed.reads) {
+        return false;
+    }
+    WindowsWaterDiagnosticSession duplicate(binding, placements, ImageFile::read_image, &image,
+                                           host.registry(), host.sites(), host.paths());
+    if (duplicate.install() || !duplicate.retire() || host.registered != plan.size()) {
+        return false;
+    }
+    auto unrelated = event;
+    unrelated.rip = image_base + support_scheduled_return;
+    std::jthread early([&] { target.observe(&unrelated, target.context); });
+    early.join();
+    if (binding.counts() || observed.reads) {
+        return false;
+    }
+    target.observe(&event, target.context);
+    auto count = binding.counts();
+    if (!count || count->scheduled != 1 || observed.reads != 1) {
+        return false;
+    }
+    std::jthread foreign([&] { target.observe(&event, target.context); });
+    foreign.join();
+    if (observed.reads != 1 || session.retire() || !host.exact(false) || host.registered != plan.size()
+        || host.drain_checks != 1 || host.held) {
+        return false;
+    }
+    target.observe(&event, target.context);
+    host.allow_drain = true;
+    host.fail_remove = 7;
+    if (observed.reads != 1 || session.retire() || host.registered != 8 || host.drain_checks != 2) {
+        return false;
+    }
+    host.fail_remove = no_failure;
+    return session.retire() && session.retire() && session.state() == WindowsFieldRelayState::retired
+        && host.exact(false) && !host.registered && !host.mixed_release;
+}
+
+bool verify_failed_install(ImageFile& image, const Placements& placements, const Plan& plan)
+{
+    for (std::size_t i = 0; i < plan.size(); ++i) {
+        Observations observed;
+        WindowsWaterDiagnosticBindings binding(image_base, 0, Observations::read, nullptr, &observed);
+        DetachedHost host(plan);
+        host.fail_redirect = i;
+        host.fail_restore = i == plan.size() - 1;
+        WindowsWaterDiagnosticSession session(binding, placements, ImageFile::read_image, &image,
+                                             host.registry(), host.sites(), host.paths());
+        if (session.install()) {
+            return false;
+        }
+        if (host.fail_restore) {
+            if (!host.held || host.registered != plan.size() || session.retire() || host.drain_checks
+                || session.state() != WindowsFieldRelayState::retiring) {
+                return false;
+            }
+            host.fail_restore = false;
+        }
+        const auto target = binding.update_target();
+        const auto event = Observations::scheduled();
+        target.observe(&event, target.context);
+        if (!session.retire() || !host.exact(false) || host.held || host.registered
+            || host.published || host.mixed_release || host.drain_checks || observed.reads) {
+            return false;
+        }
+    }
+
+    Observations observed;
+    WindowsWaterDiagnosticBindings binding(image_base, 0, Observations::read, nullptr, &observed);
+    DetachedHost host(plan);
+    host.fail_add = 9;
+    host.fail_remove = 6;
+    WindowsWaterDiagnosticSession session(binding, placements, ImageFile::read_image, &image,
+                                         host.registry(), host.sites(), host.paths());
+    if (session.install() || host.registered != 7 || host.writes || host.held || session.retire()) {
+        return false;
+    }
+    host.fail_remove = no_failure;
+    return session.retire() && host.exact(false) && !host.registered && !host.published;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    using namespace pywel;
+    if (argc != 2) {
+        return 1;
+    }
+    ImageFile image(argv[1]);
+    if (!image.open()) {
+        return 2;
+    }
+    constexpr std::array sites{
+        selected_player_guard_call, selected_player_guard_return,
+        support_movement_call, support_physics_update_call, support_physics_return_capture,
+        support_publisher_capture, support_after_key_store, support_subkey_tail_capture,
+        support_primary_key_load, support_primary_key_fallback, support_primary_key_dispatch,
+        support_movement_guard_return, support_scheduled_call, support_scheduled_return,
+        support_contact_call, support_selected_hit,
+        support_presence_entry, support_presence_row, support_presence_return,
+        active_shape_predicate_entry, active_shape_predicate_row, active_shape_return_positive,
+        active_shape_return_negative
+    };
+    static_assert(sites.size() == water_diagnostic_relay_count);
+    std::array<WindowsFieldRelayPlacement, sites.size()> placements{};
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        placements[i] = {sites[i], image_base - (i + 1) * 0x1000, 1024};
+    }
+    WindowsWaterDiagnosticBindings bindings(image_base, GetCurrentThreadId(), ImageFile::read_image, nullptr, &image);
+    const auto plan = bindings.plan(placements, ImageFile::read_image, &image);
+    if (!plan) {
+        std::puts("Pinned disk image did not admit the combined relay plan.");
+        return 3;
+    }
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if ((*plan)[i].code.site != image_base + sites[i] || (*plan)[i].gateway != placements[i].gateway
+            || !(*plan)[i].image.used) {
+            return 4;
+        }
+    }
+    image.alter(0x3cd0008);
+    if (bindings.plan(placements, ImageFile::read_image, &image)) {
+        return 5;
+    }
+    image.alter(0);
+    if (!verify_session(image, placements, *plan) || !verify_failed_install(image, placements, *plan)) {
+        std::puts("Detached water session ownership or rollback failed.");
+        return 6;
+    }
+    std::puts("Verified owner-thread admission, drain-gated retirement and rollback after each partial redirect.");
+    std::printf("Verified all %zu combined gateway images against read-only PE section bytes. Changed active row gate refused the complete plan.\n", sites.size());
+}
