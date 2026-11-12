@@ -637,7 +637,7 @@ bool verify_water_lifetime_source()
     std::array<std::uint8_t, 0x1b8> cold_bytes{};
     std::array<std::uint8_t, 0x1c8> summer_bytes{};
     std::array<std::uint8_t, 8> proxy_method{}, factory_method{}, shared_return{}, cold_return{}, world_return{}, result{};
-    std::array<std::uint8_t, 8> summer_shared_return{}, summer_result{};
+    std::array<std::uint8_t, 8> summer_shared_return{}, summer_result{}, cold_world_result{}, summer_world_result{};
     std::array<std::uint8_t, 0x10> scene_owner{}, weak_scene{}, weak_mesh{}, registration_parent{}, cold_parent{};
     std::array<std::uint8_t, 0x10> summer_parent{}, summer_helper{};
     std::array<std::uint8_t, 0x16> scene_owner_header{};
@@ -696,6 +696,7 @@ bool verify_water_lifetime_source()
     put(cold_return, 0, image_base + water_cold_alternate_token_store);
     put(world_return, 0, image_base + water_factory_proxy_return);
     put(result, 0, token);
+    put(cold_world_result, 0, token);
     put(summer_parent, 0, summer);
     put(summer_parent, 8, image_base + 0x39e58c6);
     put(summer_helper, 0, summer);
@@ -727,10 +728,10 @@ bool verify_water_lifetime_source()
         CopiedNativeBytes{image_base + 0x5fa4c90, proxy_method}, CopiedNativeBytes{image_base + 0x60df1f8, factory_method},
         CopiedNativeBytes{proxy_stack + 0x1b8, shared_return}, CopiedNativeBytes{root_stack - 8, cold_return},
         CopiedNativeBytes{proxy_stack - 8, world_return}, CopiedNativeBytes{proxy_output, result},
-        CopiedNativeBytes{world_output, result},
+        CopiedNativeBytes{world_output, cold_world_result},
         CopiedNativeBytes{summer_root + 0x9f0, summer_parent},
         CopiedNativeBytes{summer_proxy + 0x1b8, summer_shared_return}, CopiedNativeBytes{summer_proxy - 8, world_return},
-        CopiedNativeBytes{summer_proxy_output, summer_result}, CopiedNativeBytes{summer_world_output, summer_result},
+        CopiedNativeBytes{summer_proxy_output, summer_result}, CopiedNativeBytes{summer_world_output, summer_world_result},
         CopiedNativeBytes{summer_entries + 8, summer_result},
         CopiedNativeBytes{body_stack + 0x188, body_caller}, CopiedNativeBytes{body_stack + 0x1d8, body_wrapper},
         CopiedNativeBytes{body_stack + 0x218, body_consumer}, CopiedNativeBytes{body_stack + 0x1b0, body_guard},
@@ -902,10 +903,61 @@ bool verify_water_lifetime_source()
         }
         factory_target.observe(&snap, factory_target.context);
     };
-    const auto run_factory = [&] {
+    struct FactoryInvocation {
+        std::uint64_t output;
+        std::uint64_t descriptor;
+        std::span<std::uint8_t, 8> native_output;
+        std::uint64_t native_result;
+        unsigned calls = 0;
+        bool valid = false;
+        bool fail = false;
+        bool different_return = false;
+    };
+    static thread_local FactoryInvocation* invocation = nullptr;
+    const auto factory_method_fixture = [](void* self, std::uint64_t* out, void* input, std::uint64_t requested) -> std::uint64_t* {
+        auto& call = *invocation;
+        ++call.calls;
+        call.valid = reinterpret_cast<std::uintptr_t>(self) == world + 0x18
+            && reinterpret_cast<std::uintptr_t>(out) == call.output
+            && reinterpret_cast<std::uintptr_t>(input) == call.descriptor && requested == UINT64_MAX;
+        if (call.fail) {
+            throw 19;
+        }
+        std::memcpy(call.native_output.data(), &call.native_result, sizeof(call.native_result));
+        return call.different_return ? nullptr : out;
+    };
+    enum class FactoryResult { success, different_return, unwound, wrong_caller, sentinel };
+    const auto typed_factory = [&](std::uint64_t at, std::uint64_t output, std::uint64_t parent_stack,
+                                   std::span<std::uint8_t, 8> native_output, std::uint64_t value,
+                                   FactoryResult behavior = FactoryResult::success) {
+        const bool different_return = behavior == FactoryResult::different_return;
+        const bool fail = behavior == FactoryResult::unwound;
+        FactoryInvocation call{output, parent_stack + 0x40, native_output,
+                               behavior == FactoryResult::sentinel ? UINT64_MAX : value,
+                               0, false, fail, different_return};
+        put(native_output, 0, UINT64_MAX);
+        invocation = &call;
+        auto* const out = reinterpret_cast<std::uint64_t*>(output);
+        const auto caller = image_base + water_factory_world_return + (behavior == FactoryResult::wrong_caller ? 1 : 0);
+        bool returned = false;
+        try {
+            returned = factory_binding.forward_world_factory(
+                factory_method_fixture, caller, at - 8, reinterpret_cast<void*>(world + 0x18), out,
+                reinterpret_cast<void*>(call.descriptor), UINT64_MAX) == (different_return ? nullptr : out);
+            returned = returned && !fail;
+        } catch (int code) {
+            returned = fail && code == 19;
+        }
+        invocation = nullptr;
+        return returned && call.valid && call.calls == 1;
+    };
+    const auto enter_factory = [&] {
         emit_factory(water_cold_alternate_factory_call, root_stack, {{1, cold}, {2, cold}, {4, scene}});
         emit_factory(water_factory_proxy_capture, proxy_stack,
                      {{0, image_base + 0x5fa4c30}, {2, image_base + 0x6e90190}, {4, proxy_output - 0xc8}});
+    };
+    const auto run_factory = [&] {
+        enter_factory();
         emit_factory(water_factory_world_capture, factory_stack,
                      {{0, image_base + 0x60df198}, {2, world + 0x18}, {4, world_output - 0xe0}});
         emit_factory(water_factory_world_return, factory_stack, {{0, world_output}});
@@ -915,8 +967,26 @@ bool verify_water_lifetime_source()
         emit_factory(water_cold_alternate_token_store, root_stack, {{0, key}, {1, cold}, {4, scene}});
     };
     auto world_reads = memory.world_reads.load();
-    run_factory();
-    finish_factory(token);
+    const auto finish_typed_factory = [&] {
+        emit_factory(water_factory_proxy_return, proxy_stack, {{4, proxy_output - 0xc8}});
+        finish_factory(token);
+    };
+    for (const auto behavior : {FactoryResult::different_return, FactoryResult::unwound,
+                                FactoryResult::wrong_caller, FactoryResult::sentinel}) {
+        enter_factory();
+        if (!typed_factory(factory_stack, world_output, proxy_stack, cold_world_result, token, behavior)) {
+            return false;
+        }
+        finish_typed_factory();
+        if (memory.delivered) {
+            return false;
+        }
+    }
+    enter_factory();
+    if (!typed_factory(factory_stack, world_output, proxy_stack, cold_world_result, token) || memory.delivered) {
+        return false;
+    }
+    finish_typed_factory();
     if (!memory.delivered || memory.delivered->token.token != token || memory.delivered->token.attachment != *first_cold
         || memory.delivered->world != world || memory.delivered->world_generation != 1
         || memory.world_reads != world_reads) {
@@ -1006,21 +1076,28 @@ bool verify_water_lifetime_source()
         return false;
     }
     cold_parent = summer_helper;
-    const auto run_summer_factory = [&](std::uint64_t key) {
+    const auto run_summer_factory = [&](std::uint64_t key, bool typed = false) {
         memory.delivered.reset();
         put(summer_result, 0, key);
         emit_factory(water_summer_factory_call, summer_root, {{4, scene}, {14, summer}});
         emit_factory(water_factory_proxy_capture, summer_proxy,
                      {{0, image_base + 0x5fa4c30}, {2, image_base + 0x6e90190}, {4, summer_proxy_output - 0xc8}});
-        emit_factory(water_factory_world_capture, summer_world_stack,
-                     {{0, image_base + 0x60df198}, {2, world + 0x18}, {4, summer_world_output - 0xe0}});
-        emit_factory(water_factory_world_return, summer_world_stack, {{0, summer_world_output}});
+        if (typed) {
+            if (!typed_factory(summer_world_stack, summer_world_output, summer_proxy, summer_world_result, key)) {
+                return false;
+            }
+        } else {
+            put(summer_world_result, 0, key);
+            emit_factory(water_factory_world_capture, summer_world_stack,
+                         {{0, image_base + 0x60df198}, {2, world + 0x18}, {4, summer_world_output - 0xe0}});
+            emit_factory(water_factory_world_return, summer_world_stack, {{0, summer_world_output}});
+        }
         emit_factory(water_factory_proxy_return, summer_proxy, {{4, summer_proxy_output - 0xc8}});
         emit_factory(water_summer_token_store, summer_root,
                      {{0, summer_entries}, {3, 1}, {4, scene}, {5, summer + 0x1b8}, {6, key}, {14, summer}});
+        return true;
     };
-    run_summer_factory(summer_token);
-    if (!memory.delivered || memory.delivered->token.token != summer_token
+    if (!run_summer_factory(summer_token, true) || !memory.delivered || memory.delivered->token.token != summer_token
         || memory.delivered->token.attachment != *first_summer || memory.delivered->world_generation != 2
         || memory.world_reads != world_reads) {
         return false;
@@ -1072,6 +1149,7 @@ bool verify_water_lifetime_source()
     if (!source.factory_candidate(token)) {
         return false;
     }
+    put(cold_world_result, 0, summer_token);
     put(result, 0, summer_token);
     put(cold_bytes, 0x1b0, summer_token);
     run_factory();
@@ -1080,6 +1158,7 @@ bool verify_water_lifetime_source()
         || source.factory_candidate(token) || source.factory_candidate(summer_token)) {
         return false;
     }
+    put(cold_world_result, 0, token);
     put(result, 0, token);
     put(cold_bytes, 0x1b0, token);
     run_factory();
@@ -1284,7 +1363,33 @@ bool verify_water_factory_route(ImageFile& image, NonExecutingImage& mapped)
         }
     }
     image.alter(0);
-    return true;
+    constexpr NativeWaterWorldFactoryRoute route{
+        image_base + 0x60df1f8, image_base + water_factory_world_entry, image_base + water_factory_world_return,
+    };
+    if (inspect_native_water_world_factory_route(image_base, ImageFile::read_image, &image) != route
+        || inspect_native_water_world_factory_route(image_base, NonExecutingImage::read_image, &mapped) != route) {
+        return false;
+    }
+    for (const auto rva : {0x4532c85u, 0x4532cadu, 0x4532e94u, 0x453333au, 0x45337b1u, 0x45337e7u}) {
+        image.alter(rva);
+        if (inspect_native_water_world_factory_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    constexpr std::uint64_t stack = 0xb00000, output = stack + 0x1e0, descriptor = stack + 0x210;
+    return match_native_water_world_factory_invocation(image_base, route.caller_return, stack - 8,
+                                                        output, descriptor, UINT64_MAX) == stack
+        && !match_native_water_world_factory_invocation(image_base, route.caller_return, stack - 8,
+                                                        output + 8, descriptor, UINT64_MAX)
+        && !match_native_water_world_factory_invocation(image_base, route.caller_return, stack - 8,
+                                                        output, descriptor + 8, UINT64_MAX)
+        && !match_native_water_world_factory_invocation(image_base, route.caller_return, stack - 8,
+                                                        output, descriptor, UINT32_MAX)
+        && !match_native_water_world_factory_invocation(image_base, route.caller_return, stack - 16,
+                                                        output, descriptor, UINT64_MAX)
+        && !match_native_water_world_factory_invocation(image_base, route.caller_return, UINT64_MAX - 7,
+                                                        output, descriptor, UINT64_MAX);
 }
 
 bool verify_pami_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
@@ -2279,6 +2384,7 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Detached water session ownership or rollback failed.");
         return 6;
     }
+    std::puts("Verified typed World factory output transport through both detached attachment stores.");
     std::puts("Verified both native membership tables, body getter and shared guard against disk and mapped bytes.");
     std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
     std::puts("Verified the native removal slot, opcode and scoped call chain against disk and mapped bytes.");

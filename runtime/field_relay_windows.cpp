@@ -371,6 +371,64 @@ void WindowsWaterFactoryGatewayBinding::report_loss() noexcept
     }
 }
 
+std::uint64_t* WindowsWaterFactoryGatewayBinding::forward_world_factory(
+    WorldFactory original, std::uint64_t caller_return, std::uint64_t return_slot,
+    void* receiver, std::uint64_t* output, void* descriptor, std::uint64_t requested_token)
+{
+    const auto stack = match_native_water_world_factory_invocation(
+        image_, caller_return, return_slot, reinterpret_cast<std::uintptr_t>(output),
+        reinterpret_cast<std::uintptr_t>(descriptor), requested_token);
+    const auto owner = stack && (!thread_ || GetCurrentThreadId() == thread_) ? factory_thread_epoch() : 0;
+    bool admitted = false;
+    if (owner) {
+        const std::lock_guard lock{mutex_};
+        auto* slot = find_thread(owner);
+        if (slot && slot->owner_ == owner && slot->trace_) {
+            auto& trace = *slot->trace_;
+            if (const auto frame = trace.frame(water_factory_world_call, *stack)) {
+                const auto address = reinterpret_cast<std::uintptr_t>(receiver);
+                const auto world = address > 0x18 ? source_.world(source_.context, address - 0x18) : std::nullopt;
+                std::array<std::uint8_t, 8> caller{};
+                if (world && source_.read(source_.context, frame->caller_return, caller) == caller.size()) {
+                    admitted = trace.dispatch_world(
+                        {water_factory_world_call, *stack, address, image_ + water_factory_world_entry,
+                         reinterpret_cast<std::uintptr_t>(output), {frame->caller_return, caller}, {}}, *world);
+                }
+                if (!admitted) {
+                    clear(*slot);
+                }
+            }
+        }
+    }
+
+    std::uint64_t* result;
+    try {
+        result = original(receiver, output, descriptor, requested_token);
+    } catch (...) {
+        if (admitted) {
+            report_loss();
+        }
+        throw;
+    }
+
+    if (admitted) {
+        const std::lock_guard lock{mutex_};
+        auto* slot = find_thread(owner);
+        if (slot && slot->owner_ == owner && slot->trace_) {
+            auto& trace = *slot->trace_;
+            if (const auto frame = trace.frame(water_factory_world_return, *stack)) {
+                std::array<std::uint8_t, 8> token{};
+                if (result != output || source_.read(source_.context, frame->output, token) != token.size()
+                    || !trace.receive({water_factory_world_return, *stack, reinterpret_cast<std::uintptr_t>(result),
+                                       {frame->output, token}})) {
+                    clear(*slot);
+                }
+            }
+        }
+    }
+    return result;
+}
+
 void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
 {
     auto& binding = *static_cast<WindowsWaterFactoryGatewayBinding*>(context);

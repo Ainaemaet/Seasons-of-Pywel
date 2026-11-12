@@ -1455,7 +1455,6 @@ constexpr std::uint64_t world_output_offset = 0x1e0;
 constexpr std::uint64_t default_factory_proxy = 0x6e90190;
 constexpr std::uint64_t default_factory_proxy_table = 0x5fa4c30;
 constexpr std::uint32_t default_factory_proxy_entry = 0x35058f0;
-constexpr std::uint32_t default_factory_world_entry = 0x4532c80;
 constexpr std::uint32_t cold_shared_factory_return = 0x3a0356b;
 constexpr std::uint32_t summer_shared_factory_return = 0x3a316af;
 
@@ -1529,7 +1528,7 @@ bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader r
     };
     return matches_slot(default_factory_proxy, default_factory_proxy_table)
         && matches_slot(default_factory_proxy_table + 0x60, default_factory_proxy_entry)
-        && matches_slot(world_factory_vtable + 0x60, default_factory_world_entry)
+        && matches_slot(world_factory_vtable + 0x60, water_factory_world_entry)
         && matches_native_window(image, 0x3a03ba1, primary_call, read, context)
         && matches_native_window(image, 0x3a0413b, alternate_call, read, context)
         && matches_native_window(image, 0x3a02f60, cold_builder_frame, read, context)
@@ -1543,6 +1542,53 @@ bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader r
         && matches_native_window(image, 0x3505a50, world_dispatch, read, context)
         && matches_native_window(image, 0x39e2ab6, shared_result, read, context)
         && matches_native_window(image, 0x453337c, world_result, read, context);
+}
+
+std::optional<NativeWaterWorldFactoryRoute> inspect_native_water_world_factory_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint8_t save_output[]{0x48, 0x89, 0x5c, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x10};
+    constexpr std::uint8_t take_arguments[]{
+        0x49, 0x8b, 0xf1, 0x44, 0x8b, 0x0d, 0x99, 0x51, 0xba, 0x02, 0x4d, 0x8b, 0xe0,
+        0x41, 0xbd, 0x98, 0, 0, 0, 0x48, 0x8b, 0xfa, 0x4c, 0x8b, 0xf1,
+    };
+    constexpr std::uint8_t store_sentinel[]{0x4c, 0x89, 0x2f};
+    constexpr std::uint8_t store_output[]{0x48, 0x8b, 0x9d, 0xa8, 0x02, 0, 0, 0x48, 0x89, 0x3b};
+    constexpr std::uint8_t return_output[]{
+        0x48, 0x8b, 0xc3, 0x48, 0x8b, 0x9c, 0x24, 0xb8, 0x03, 0, 0, 0x48, 0x81, 0xc4,
+        0x60, 0x03, 0, 0, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5f, 0x5e, 0x5d, 0xc3,
+    };
+    if (!matches_native_water_factory_route(image, read, context)
+        || !matches_native_window(image, water_factory_world_entry, save_output, read, context)
+        || !matches_native_window(image, 0x4532cad, take_arguments, read, context)
+        || !matches_native_window(image, 0x4532e94, store_sentinel, read, context)
+        || !matches_native_window(image, 0x453333a, store_sentinel, read, context)
+        || !matches_native_window(image, 0x45337b1, store_output, read, context)
+        || !matches_native_window(image, 0x45337e7, return_output, read, context)) {
+        return std::nullopt;
+    }
+    return NativeWaterWorldFactoryRoute{
+        image + world_factory_vtable + 0x60, image + water_factory_world_entry, image + water_factory_world_return,
+    };
+}
+
+std::optional<std::uint64_t> match_native_water_world_factory_invocation(
+    std::uint64_t image, std::uint64_t caller_return, std::uint64_t return_slot,
+    std::uint64_t output, std::uint64_t descriptor, std::uint64_t requested_token) noexcept
+{
+    // The proxy passes on the descriptor built in the shared caller's frame.
+    constexpr auto descriptor_offset = world_factory_frame + 0x40;
+    constexpr auto return_bytes = sizeof(std::uint64_t);
+    if (image != pinned_water_image || caller_return != image + water_factory_world_return
+        || !return_slot || return_slot % 16 != 8 || return_slot > max_address - return_bytes - descriptor_offset
+        || requested_token != max_address) {
+        return std::nullopt;
+    }
+    const auto stack = return_slot + return_bytes;
+    if (output != stack + world_output_offset || descriptor != stack + descriptor_offset) {
+        return std::nullopt;
+    }
+    return stack;
 }
 
 bool NativeWaterFactoryTrace::begin(std::uint32_t rva, std::uint64_t stack, std::uint64_t attachment,
@@ -1639,7 +1685,7 @@ bool NativeWaterFactoryTrace::dispatch_world(
     const NativeWaterFactoryDispatch& event, NativeWaterWorldIdentity world) noexcept
 {
     if (!pending_ || pending_->stage != Stage::world_call || event.rva != water_factory_world_call
-        || event.stack != pending_->world_stack || event.target != image_ + default_factory_world_entry
+        || event.stack != pending_->world_stack || event.target != image_ + water_factory_world_entry
         || event.output != event.stack + world_output_offset
         || !matches_factory_stack_word(event.caller_return, pending_->proxy_stack - 8, image_ + water_factory_proxy_return)
         || !world.address || !world.generation || world.address > max_address - 0x18

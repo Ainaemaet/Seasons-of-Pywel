@@ -484,6 +484,7 @@ inline constexpr std::uint32_t water_factory_proxy_call = 0x39e2a97;
 inline constexpr std::uint32_t water_factory_proxy_return = 0x39e2a9a;
 inline constexpr std::uint32_t water_factory_world_call = 0x3505a7d;
 inline constexpr std::uint32_t water_factory_world_return = 0x3505a80;
+inline constexpr std::uint32_t water_factory_world_entry = 0x4532c80;
 
 struct NativeWaterFactoryAttachmentScope {
     std::uint32_t rva;
@@ -523,6 +524,23 @@ struct NativeWaterFactoryResult {
 };
 
 bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+struct NativeWaterWorldFactoryRoute {
+    std::uint64_t slot;
+    std::uint64_t original;
+    std::uint64_t caller_return;
+
+    bool operator==(const NativeWaterWorldFactoryRoute&) const = default;
+};
+
+std::optional<NativeWaterWorldFactoryRoute> inspect_native_water_world_factory_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Validate the typed invocation while the original proxy caller is active.
+// The returned address is the proxy's pre-call stack pointer.
+std::optional<std::uint64_t> match_native_water_world_factory_invocation(
+    std::uint64_t image, std::uint64_t caller_return, std::uint64_t return_slot,
+    std::uint64_t output, std::uint64_t descriptor, std::uint64_t requested_token) noexcept;
 
 // One in-flight creation on a serialized observer. Dispatch copies come from
 // the live call frame and the store is witnessed executing. At dispatch and

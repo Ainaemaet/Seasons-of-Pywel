@@ -185,6 +185,14 @@ public:
     FieldGatewayTarget target() noexcept;
     void report_loss() noexcept;
 
+    using WorldFactory = std::uint64_t* (*)(void*, std::uint64_t*, void*, std::uint64_t);
+
+    // Invoke the original exactly once. Observe only a matched World dispatch
+    // inside a previously witnessed proxy call on the same thread.
+    std::uint64_t* forward_world_factory(
+        WorldFactory original, std::uint64_t caller_return, std::uint64_t return_slot,
+        void* receiver, std::uint64_t* output, void* descriptor, std::uint64_t requested_token);
+
 private:
     friend class WindowsWaterDiagnosticBindings;
     friend class WindowsWaterDiagnosticSession;
