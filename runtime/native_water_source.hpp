@@ -243,6 +243,8 @@ struct NativeWaterQueuedRemovalScope {
     // Entry return slot of the concrete removal callback, before its prologue.
     std::uint64_t return_slot;
     std::uint64_t tls_vector;
+
+    bool operator==(const NativeWaterQueuedRemovalScope&) const = default;
 };
 
 // Identify the normal mode-zero queue call under its outer exclusive scope.
@@ -287,6 +289,35 @@ struct ObservedNativeWaterRow {
     std::uint32_t handle;
 
     bool operator==(const ObservedNativeWaterRow&) const = default;
+};
+
+// One synchronous forwarding call. The caller supplies fresh, protected
+// membership copies before and after forwarding, plus the original caller
+// frame. No native ranges are retained across the call.
+class NativeWaterQueuedRemovalTrace {
+public:
+    NativeWaterQueuedRemovalTrace() = default;
+    NativeWaterQueuedRemovalTrace(const NativeWaterQueuedRemovalTrace&) = delete;
+    NativeWaterQueuedRemovalTrace& operator=(const NativeWaterQueuedRemovalTrace&) = delete;
+
+    bool begin(const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world,
+               const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+               const NativeWaterMembershipSnapshot& membership, NativeRangeReader read, void* context) noexcept;
+    std::optional<ObservedNativeWaterRow> finish(
+        const BoundNativeWaterToken& current, const NativePhysicsWorldCopy& world,
+        const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+        const NativeWaterMembershipSnapshot& membership, NativeRangeReader read, void* context) noexcept;
+    void report_loss() noexcept { pending_.reset(); }
+
+private:
+    struct Pending {
+        BoundNativeWaterToken token;
+        NativeWaterQueuedRemovalScope scope;
+        ObservedNativeWaterRow row;
+        std::uint64_t record;
+        std::uint32_t lane;
+    };
+    std::optional<Pending> pending_;
 };
 
 struct ObservedNativeWaterActiveCheck {

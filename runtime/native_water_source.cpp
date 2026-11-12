@@ -974,6 +974,43 @@ bool matches_native_water_queued_removal_scope(
         && value_at<std::int64_t>(world.world.bytes, 0x10) > 0;
 }
 
+bool NativeWaterQueuedRemovalTrace::begin(
+    const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world,
+    const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+    const NativeWaterMembershipSnapshot& membership, NativeRangeReader read, void* context) noexcept
+{
+    if (pending_) {
+        report_loss();
+        return false;
+    }
+    if (!matches_native_water_queued_removal_scope(token, world, command, scope, read, context)
+        || read_copied_native_water_membership(token, membership, world) != NativeWaterMembership::active) {
+        return false;
+    }
+
+    const ObservedNativeWaterRow row{membership.body.address, value_at<std::uint32_t>(membership.body.bytes, 0x50)};
+    pending_ = Pending{token, scope, row, command.record.address, command.lane};
+    return true;
+}
+
+std::optional<ObservedNativeWaterRow> NativeWaterQueuedRemovalTrace::finish(
+    const BoundNativeWaterToken& current, const NativePhysicsWorldCopy& world,
+    const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+    const NativeWaterMembershipSnapshot& membership, NativeRangeReader read, void* context) noexcept
+{
+    const auto pending = std::exchange(pending_, std::nullopt);
+    if (!pending || current != pending->token || scope != pending->scope
+        || command.record.address != pending->record || command.lane != pending->lane
+        || !matches_native_water_queued_removal_scope(current, world, command, scope, read, context)
+        || read_copied_native_water_membership(current, membership, world) != NativeWaterMembership::present
+        || membership.body.address != pending->row.body
+        || value_at<std::uint32_t>(membership.body.bytes, 0x50) != pending->row.handle) {
+        return std::nullopt;
+    }
+
+    return pending->row;
+}
+
 bool NativeWaterActiveBodyTrace::begin(
     NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept
 {

@@ -1883,6 +1883,74 @@ struct WaterSourceFixture {
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
+    void verify_queued_removal_forwarding(BoundNativeWaterToken token, const NativePhysicsWorldCopy& world,
+                                          NativeWaterQueuedRemovalCopy command, NativeWaterQueuedRemovalScope scope,
+                                          NativeRangeReader read, void* context) const
+    {
+        constexpr std::uint32_t handle = 0x1200002c;
+        constexpr std::uint64_t page_address = 0x340000;
+        constexpr std::uint64_t row_address = page_address + 0x180;
+        token.token.token = (std::uint64_t{1} << 63) | handle;
+        std::array<std::uint8_t, 0x20> record{};
+        std::ranges::copy(command.record.bytes.first(record.size()), record.begin());
+        put(record, 8, token.token.token);
+        command.record.bytes = record;
+        std::array<std::uint8_t, 8> page{};
+        put(page, 0, page_address);
+        std::array<std::uint8_t, 0x8d> before{};
+        put(before, 0x50, handle);
+        before[0x54] = 2;
+        before[0x8c] = 5;
+        auto after = before;
+        after[0x8c] = 0;
+        const NativeWaterMembershipSnapshot initial{{}, {}, {0x330008, page}, {row_address, before}};
+        NativeWaterMembershipSnapshot returned = initial;
+        returned.body.bytes = after;
+        NativeWaterQueuedRemovalTrace trace;
+        const auto begin = [&] { return trace.begin(token, world, command, scope, initial, read, context); };
+        const auto finish = [&] { return trace.finish(token, world, command, scope, returned, read, context); };
+
+        require(!finish() && begin() && finish() == ObservedNativeWaterRow{row_address, handle},
+                "ordinary forwarding did not observe the same row become inactive");
+        require(!finish(), "queued forwarding result was used twice");
+        after[0x8c] = 1;
+        require(begin() && !finish(), "still-active row was reported deactivated");
+        after[0x8c] = 0;
+        after[0x54] = 0;
+        require(begin() && !finish(), "retired row was reported as present and inactive");
+        after[0x54] = 2;
+        put(after, 0x50, handle ^ 0x01000000u);
+        require(begin() && !finish(), "reused row was reported deactivated");
+        put(after, 0x50, handle);
+
+        require(begin(), "queued forwarding entry was refused");
+        auto replacement = token;
+        ++replacement.token.creation_id;
+        require(!trace.finish(replacement, world, command, scope, returned, read, context) && !finish(),
+                "forwarding accepted a replaced attachment token");
+        require(begin(), "queued forwarding entry could not be reused after rejection");
+        auto wrong_scope = scope;
+        ++wrong_scope.return_slot;
+        require(!trace.finish(token, world, command, wrong_scope, returned, read, context) && !finish(),
+                "forwarding accepted a different native frame");
+        require(begin(), "queued forwarding entry could not be reused after frame rejection");
+        auto next_command = command;
+        next_command.record.address += 0x20;
+        next_command.token_argument += 0x20;
+        require(!trace.finish(token, world, next_command, scope, returned, read, context) && !finish(),
+                "forwarding accepted another record for the same token");
+        require(begin(), "queued forwarding entry could not be reused after command rejection");
+        put(page, 0, page_address + 0x1000);
+        returned.body.address += 0x1000;
+        require(!finish(), "forwarding accepted a moved body page");
+        put(page, 0, page_address);
+        returned.body.address = row_address;
+        require(begin() && !begin() && !finish(), "overlapping queued forwarding calls admitted a result");
+        require(begin(), "queued forwarding entry could not be reused after overlap");
+        trace.report_loss();
+        require(!finish(), "queued forwarding reported a result after observation loss");
+    }
+
     void verify_queued_removal_scope(const BoundNativeWaterToken& token, NativePhysicsWorldCopy world,
                                      const NativeWaterQueuedRemovalCopy& command) const
     {
@@ -1944,6 +2012,8 @@ struct WaterSourceFixture {
         put(world_bytes, 0x10, std::uint64_t{2});
         put(world_bytes, 8, std::uint64_t{0});
         require(!matches(), "world with reference counting disabled was accepted");
+        put(world_bytes, 8, std::uint64_t{0x950000});
+        verify_queued_removal_forwarding(token, world, command, {stack, tls_vector}, read, &values);
     }
 
     void verify_queued_removal(const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world) const
