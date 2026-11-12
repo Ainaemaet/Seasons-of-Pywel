@@ -74,6 +74,8 @@ void verify_lineage()
     auto inspect = [&](auto id) { return inspect_nas_water_lineage(image, id, tls, Memory::read, &memory); };
     need(inspect(thread) == first.lineage, "typed default world");
     need(!inspect(thread + 1), "game main thread required");
+    need(inspect_nas_water_default_lineage(image, Memory::read, &memory) == first.lineage,
+         "typed default world is independently observable by the Scene initializer");
     memory.put(tls + 0xfa3e0 + 0xd4, std::uint32_t{1});
     memory.put(tls + 0xfa3e0 + 0x98, world + 8);
     need(!inspect(thread), "different TLS world refused");
@@ -184,6 +186,10 @@ void verify_donors()
     fixture = &state;
     auto& donors = state.donors;
     need(!donors.enter_queue(first, next), "matching before and after needed");
+    const auto observed = donors.observe_queue(first);
+    need(observed && observed->thread == thread && observed->manager == first.manager,
+         "publish a generation before forwarding the native queue");
+    need(!donors.admits(Action::Construct, *observed, first), "observation grants no PAMI calls");
     donors.prepare(api, liquid, solid);
     need(state.ctors == 0, "no calls outside queue");
     need(donors.enter_queue(first, first) && !donors.enter_queue(first, first), "serialized queue entry");
@@ -192,11 +198,13 @@ void verify_donors()
     donors.prepare(api, liquid, solid);
     need(state.ctors == 2 && state.loads == 2, "no duplicate load");
     const auto initial = state.last_phase;
+    need(initial.Same(*observed), "post-forward mutation interval uses the same generation");
     donors.leave();
     need(!donors.admits(Action::Inspect, initial, first), "owner interval expires");
 
     need(donors.enter_drain(thread, first.lineage), "matched pre-shutdown drain");
     need(!donors.admits(Action::Load, initial, first), "drain permits release only");
+    need(donors.draining_phase().Same(initial), "Scene release uses the original captured generation");
     need(donors.release() && state.releases == 2, "exact paired release");
     donors.leave();
     need(!donors.enter_queue(next, next), "native drain must return");

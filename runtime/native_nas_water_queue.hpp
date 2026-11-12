@@ -33,16 +33,21 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
     std::uint64_t image, std::uint32_t thread, std::uint64_t tls,
     NativeRangeReader read, void* context) noexcept;
 
+std::optional<NativeNasWaterLineage> inspect_nas_water_default_lineage(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
 bool matches_nas_water_queue_image(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
 // Serialized by the qualified native main thread. The host rechecks the
 // live lineage inside Api::admit during every synchronous owned operation.
 class NativeNasWaterDonors {
 public:
+    std::optional<water_pami::Phase> observe_queue(const NativeNasWaterOwner& owner) noexcept;
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& solid);
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
     const NativeNasWaterOwner* draining_owner() const noexcept;
+    water_pami::Phase draining_phase() const noexcept;
     void close() noexcept;
     bool release();
     void leave() noexcept;

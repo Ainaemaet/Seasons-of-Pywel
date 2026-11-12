@@ -3,6 +3,7 @@
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
 #include "native_nas_water_queue.hpp"
+#include "native_nas_water_scene.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -16,11 +17,28 @@ namespace {
 
 using Queue = void (*)(void*);
 using Drain = std::uintptr_t (*)(void*);
+using SceneInit = void (*)(void*, void*);
+using OwnerSet = void (*)(void*, void*);
+using OwnerRemove = std::uintptr_t (*)(void*, void*);
 Queue previous_queue = nullptr;
 Drain previous_drain = nullptr;
+SceneInit previous_scene_init = nullptr;
+OwnerSet previous_owner_set = nullptr;
+OwnerRemove previous_owner_remove = nullptr;
 std::uint64_t image = 0;
 water_pami::Api api;
 NativeNasWaterDonors donors;
+water_scene_lease::Native scene_api;
+NativeNasWaterSceneCapture scene_capture;
+SRWLOCK scene_lock = SRWLOCK_INIT;
+
+struct CaptureWindow {
+    water_pami::Phase phase;
+    NativeNasWaterLineage lineage;
+};
+
+std::optional<CaptureWindow> capture_window;
+constinit std::atomic<std::uintptr_t> captured_scene{0};
 constinit std::atomic<bool> installed{false};
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> foreign_shutdown{false};
@@ -40,6 +58,17 @@ struct OwnerScope {
         donors.leave();
     }
 };
+
+struct SceneLock {
+    SceneLock() noexcept { AcquireSRWLockExclusive(&scene_lock); }
+    ~SceneLock() { ReleaseSRWLockExclusive(&scene_lock); }
+};
+
+void set_capture_window(std::optional<CaptureWindow> window) noexcept
+{
+    const SceneLock lock;
+    capture_window = window;
+}
 
 bool copy_bytes(void* destination, std::uintptr_t from, std::size_t bytes) noexcept
 {
@@ -91,6 +120,85 @@ bool published(const water_pami::Family& family) noexcept
     return resources && resources->contains(family);
 }
 
+void scene_init_entry(void* scene, void* info)
+{
+    previous_scene_init(scene, info);
+    const auto error = GetLastError();
+    const auto address = reinterpret_cast<std::uintptr_t>(scene);
+    if (installed.load(std::memory_order_acquire) && !inside
+        && !foreign_shutdown.load(std::memory_order_acquire)
+        && !captured_scene.load(std::memory_order_acquire)
+        && inspect_nas_water_scene(image, address, read_bytes, nullptr)) {
+        const SceneLock lock;
+        const auto current = inspect_nas_water_default_lineage(image, read_bytes, nullptr);
+        if (capture_window && current && *current == capture_window->lineage
+            && !foreign_shutdown.load(std::memory_order_acquire)
+            && scene_capture.capture(capture_window->phase, GetCurrentThreadId(), image,
+                                     address, scene_api, read_bytes, nullptr)) {
+            captured_scene.store(address, std::memory_order_release);
+        }
+    }
+    SetLastError(error);
+}
+
+void owner_set_entry(void* scene, void* owner)
+{
+    const auto error = GetLastError();
+    const auto address = reinterpret_cast<std::uintptr_t>(scene);
+    if (address && captured_scene.load(std::memory_order_acquire) == address) {
+        const SceneLock lock;
+        if (capture_window) {
+            std::uintptr_t cell = 0;
+            if (copy_bytes(&cell, reinterpret_cast<std::uintptr_t>(owner), sizeof(cell))) {
+                scene_capture.owner_changing(address, cell);
+            } else {
+                scene_capture.removed(address);
+            }
+        }
+    }
+    SetLastError(error);
+    previous_owner_set(scene, owner);
+}
+
+std::uintptr_t owner_remove_entry(void* collection, void* scene)
+{
+    const auto error = GetLastError();
+    const auto address = reinterpret_cast<std::uintptr_t>(scene);
+    if (address && captured_scene.load(std::memory_order_acquire) == address) {
+        const SceneLock lock;
+        if (capture_window) {
+            scene_capture.removed(address);
+        }
+    }
+    SetLastError(error);
+    return previous_owner_remove(collection, scene);
+}
+
+void refresh_scene(const CaptureWindow& window)
+{
+    {
+        const SceneLock lock;
+        if (!capture_window || !capture_window->phase.Same(window.phase)
+            || foreign_shutdown.load(std::memory_order_acquire)
+            || scene_capture.refresh(window.phase, read_bytes, nullptr)
+            != NativeNasWaterSceneCapture::State::invalidated) {
+            return;
+        }
+        capture_window.reset();
+        captured_scene.store(0, std::memory_order_release);
+    }
+    // Native destruction can call back into Scene teardown. The closed window
+    // keeps workers off the slot while this main-queue call runs without the lock.
+    const auto current = current_lineage(window.phase.thread);
+    if (current && *current == window.lineage
+        && !foreign_shutdown.load(std::memory_order_acquire)
+        && scene_capture.release(window.phase)) {
+        set_capture_window(window);
+    } else {
+        donors.close();
+    }
+}
+
 void queue_entry(void* manager)
 {
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
@@ -101,22 +209,35 @@ void queue_entry(void* manager)
         && caller == image + nas_water_queue_return && is_main(thread)
         && !foreign_shutdown.load(std::memory_order_acquire);
     const auto before = eligible ? current_lineage(thread) : std::nullopt;
+    const auto owner = reinterpret_cast<std::uintptr_t>(manager);
+    std::optional<CaptureWindow> window;
+    if (before) {
+        if (const auto phase = donors.observe_queue({owner, thread, *before})) {
+            window = CaptureWindow{*phase, *before};
+        }
+    }
+    if (eligible) {
+        set_capture_window(window);
+    }
     SetLastError(error);
     previous_queue(manager);
     const auto forwarded_error = GetLastError();
 
-    if (before && !foreign_shutdown.load(std::memory_order_acquire)) {
+    if (window) {
         const auto after = current_lineage(thread);
         const auto* resources = current_nas_water_resources();
-        const auto owner = reinterpret_cast<std::uintptr_t>(manager);
-        if (after && resources && donors.enter_queue({owner, thread, *before}, {owner, thread, *after})) {
+        if (after && resources && !foreign_shutdown.load(std::memory_order_acquire)
+            && donors.enter_queue({owner, thread, window->lineage}, {owner, thread, *after})) {
             const NativeNasWaterOwner current{owner, thread, *after};
             const OwnerScope scope(current);
+            refresh_scene(*window);
             try {
                 donors.prepare(api, *resources->pami_family(0), *resources->pami_family(3));
             } catch (...) {
                 // Preserve any explicitly owned partial reference for the native drain.
             }
+        } else {
+            set_capture_window(std::nullopt);
         }
     }
     SetLastError(forwarded_error);
@@ -129,7 +250,9 @@ std::uintptr_t drain_entry(void* queue)
     Callback callback;
     const auto thread = GetCurrentThreadId();
     bool entered = false;
+    bool scene_released = false;
     if (installed.load(std::memory_order_acquire) && caller == image + nas_water_drain_return) {
+        set_capture_window(std::nullopt);
         if (!is_main(thread) || inside) {
             foreign_shutdown.store(true, std::memory_order_release);
         } else {
@@ -138,6 +261,8 @@ std::uintptr_t drain_entry(void* queue)
                 entered = donors.enter_drain(thread, *lineage);
                 if (entered) {
                     const OwnerScope scope(*donors.draining_owner());
+                    captured_scene.store(0, std::memory_order_release);
+                    scene_released = scene_capture.release(donors.draining_phase());
                     donors.release();
                 }
             } else {
@@ -149,7 +274,7 @@ std::uintptr_t drain_entry(void* queue)
     SetLastError(error);
     const auto result = previous_drain(queue);
     const auto forwarded_error = GetLastError();
-    if (entered) {
+    if (entered && scene_released) {
         donors.drain_forwarded();
     }
     SetLastError(forwarded_error);
@@ -167,6 +292,14 @@ constexpr Entry path_dtor{0x3e5fc0, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x2
 constexpr Entry path_assign{0x158cbd0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x30,0x4c}};
 constexpr Entry pami_load{0x3a37230, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7c,0x24,0x18,0x55}};
 constexpr Entry pami_dtor{0x2fe45e0, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x4c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b}};
+
+// Build 199 request lifetime and natural Scene lifecycle entries, rechecked
+// against the pinned executable before exposing any callback.
+constexpr Entry scene_copy{0x32ad2d0, {0x48,0x89,0x4c,0x24,0x08,0x53,0x56,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0xfa,0x48}};
+constexpr Entry scene_destroy{0x38e8450, {0xe9,0x3b,0xe9,0xd8,0x0c,0x6f,0xe9,0xd6,0xb1,0x37,0xff,0x2f,0x41,0xe9,0xed,0xed}};
+constexpr Entry scene_init{0x38e8760, {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57}};
+constexpr Entry owner_set{0x38ea9e0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48}};
+constexpr Entry owner_remove{0x3de6500, {0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,0x89,0x4c,0x24,0x08,0x55}};
 
 template<class Function>
 Function target(const Entry& entry) noexcept
@@ -194,7 +327,10 @@ bool install_nas_water_donors() noexcept
         copy_bytes, admit, published, image + 0x6015150, image + 0x6096520,
         image + 0x610edb8, image + 0x601c330,
     };
-    if (!api.Complete()) {
+    scene_api = {target<water_scene_lease::Native::Copy>(scene_copy),
+                 target<water_scene_lease::Native::Destroy>(scene_destroy),
+                 image + 0x5f66450, image + 0x590d1b8};
+    if (!api.Complete() || !scene_api.copy || !scene_api.destroy) {
         return false;
     }
 
@@ -202,34 +338,51 @@ bool install_nas_water_donors() noexcept
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return false;
     }
-    const auto queue = reinterpret_cast<void*>(image + nas_water_queue_rva);
-    const auto drain = reinterpret_cast<void*>(image + nas_water_drain_rva);
-    void* saved_queue = nullptr;
-    void* saved_drain = nullptr;
-    if (MH_CreateHook(queue, reinterpret_cast<void*>(queue_entry), &saved_queue) != MH_OK) {
+    struct Hook {
+        void* entry;
+        void* callback;
+        void* previous = nullptr;
+    };
+    std::array hooks{
+        Hook{reinterpret_cast<void*>(image + nas_water_queue_rva), reinterpret_cast<void*>(queue_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_drain_rva), reinterpret_cast<void*>(drain_entry)},
+        Hook{target<void*>(scene_init), reinterpret_cast<void*>(scene_init_entry)},
+        Hook{target<void*>(owner_set), reinterpret_cast<void*>(owner_set_entry)},
+        Hook{target<void*>(owner_remove), reinterpret_cast<void*>(owner_remove_entry)},
+    };
+    std::size_t created = 0;
+    for (auto& hook : hooks) {
+        if (!hook.entry || MH_CreateHook(hook.entry, hook.callback, &hook.previous) != MH_OK) {
+            break;
+        }
+        ++created;
+        if (!hook.previous) {
+            break;
+        }
+    }
+    if (created != hooks.size() || !hooks.back().previous) {
+        while (created) {
+            MH_RemoveHook(hooks[--created].entry);
+        }
         return false;
     }
-    if (MH_CreateHook(drain, reinterpret_cast<void*>(drain_entry), &saved_drain) != MH_OK) {
-        MH_RemoveHook(queue);
-        return false;
-    }
-    previous_queue = reinterpret_cast<Queue>(saved_queue);
-    previous_drain = reinterpret_cast<Drain>(saved_drain);
-    if (!previous_queue || !previous_drain) {
-        MH_RemoveHook(drain);
-        MH_RemoveHook(queue);
-        return false;
-    }
+    previous_queue = reinterpret_cast<Queue>(hooks[0].previous);
+    previous_drain = reinterpret_cast<Drain>(hooks[1].previous);
+    previous_scene_init = reinterpret_cast<SceneInit>(hooks[2].previous);
+    previous_owner_set = reinterpret_cast<OwnerSet>(hooks[3].previous);
+    previous_owner_remove = reinterpret_cast<OwnerRemove>(hooks[4].previous);
 
-    // The reader already pinned this module. Preserve the trampolines if a
-    // detour could have entered, and publish only after both are installed.
-    // Enable only these hooks, leaving the Almanac's queued state alone.
-    if (MH_EnableHook(drain) != MH_OK) {
-        return false;
-    }
-    if (MH_EnableHook(queue) != MH_OK) {
-        MH_DisableHook(drain);
-        return false;
+    // The reader pins this module. If a hook entered before a partial enable
+    // failed, it can still forward through the retained trampoline.
+    std::size_t enabled = 0;
+    for (const auto& hook : hooks) {
+        if (MH_EnableHook(hook.entry) != MH_OK) {
+            while (enabled) {
+                MH_DisableHook(hooks[--enabled].entry);
+            }
+            return false;
+        }
+        ++enabled;
     }
     installed.store(true, std::memory_order_release);
     return true;

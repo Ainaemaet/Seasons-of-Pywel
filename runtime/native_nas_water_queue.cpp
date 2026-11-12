@@ -68,6 +68,25 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
         return std::nullopt;
     }
 
+    const auto lineage = inspect_nas_water_default_lineage(image, read, context);
+    if (!lineage) {
+        return std::nullopt;
+    }
+    if (depth) {
+        std::uint64_t selected = 0;
+        if (!get(read, context, tls + tls_world, selected) || selected != lineage->world) {
+            return std::nullopt;
+        }
+    }
+    return lineage;
+}
+
+std::optional<NativeNasWaterLineage> inspect_nas_water_default_lineage(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (!read || !address(image, 0x13cc4000)) {
+        return std::nullopt;
+    }
     NativeNasWaterLineage lineage{};
     std::uint64_t type = 0, native_context = 0, fallback = 0;
     if (!get(read, context, image + owner_global, lineage.physics_owner)
@@ -81,12 +100,6 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
         || !get(read, context, lineage.world, type) || type != image + world_table
         || !get(read, context, lineage.world + 0x18, type) || type != image + interface_table) {
         return std::nullopt;
-    }
-    if (depth) {
-        std::uint64_t selected = 0;
-        if (!get(read, context, tls + tls_world, selected) || selected != lineage.world) {
-            return std::nullopt;
-        }
     }
     return lineage;
 }
@@ -108,29 +121,38 @@ bool matches_nas_water_queue_image(std::uint64_t image, NativeRangeReader read, 
         && matches(read, context, image, nas_water_drain_return - 5, drain_call);
 }
 
-bool NativeNasWaterDonors::enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept
+std::optional<water_pami::Phase> NativeNasWaterDonors::observe_queue(
+    const NativeNasWaterOwner& owner) noexcept
 {
-    if (interval_ != Interval::none || !valid_owner(before) || before != after) {
-        return false;
+    if (interval_ != Interval::none || !valid_owner(owner)) {
+        return std::nullopt;
     }
     if (closed_) {
-        if (!forwarded_ || (owner_ && owner_->lineage == before.lineage)) {
-            return false;
+        if (!forwarded_ || (owner_ && owner_->lineage == owner.lineage)) {
+            return std::nullopt;
         }
         owner_.reset();
         closed_ = released_ = forwarded_ = false;
     }
-    if (owner_ && *owner_ != before) {
+    if (owner_ && *owner_ != owner) {
         // A different world without its verified drain cannot release old leases.
         closed_ = true;
-        return false;
+        return std::nullopt;
     }
     if (!owner_) {
         if (phase_.generation == (std::numeric_limits<std::uint64_t>::max)()) {
-            return false;
+            return std::nullopt;
         }
-        owner_ = before;
-        phase_ = {before.manager, phase_.generation + 1, before.thread, true};
+        owner_ = owner;
+        phase_ = {owner.manager, phase_.generation + 1, owner.thread, true};
+    }
+    return phase_;
+}
+
+bool NativeNasWaterDonors::enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept
+{
+    if (before != after || !observe_queue(before)) {
+        return false;
     }
     interval_ = Interval::queue;
     return true;
@@ -178,6 +200,11 @@ bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWate
 const NativeNasWaterOwner* NativeNasWaterDonors::draining_owner() const noexcept
 {
     return interval_ == Interval::drain ? &*owner_ : nullptr;
+}
+
+water_pami::Phase NativeNasWaterDonors::draining_phase() const noexcept
+{
+    return interval_ == Interval::drain ? phase_ : water_pami::Phase{};
 }
 
 void NativeNasWaterDonors::close() noexcept
