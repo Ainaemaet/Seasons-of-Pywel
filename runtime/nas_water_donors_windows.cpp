@@ -21,11 +21,14 @@ using Drain = std::uintptr_t (*)(void*);
 using SceneInit = void (*)(void*, void*);
 using OwnerSet = void (*)(void*, void*);
 using OwnerRemove = std::uintptr_t (*)(void*, void*);
+using Completion = std::uintptr_t (*)(void*, void*, const void*, std::uint8_t);
 Queue previous_queue = nullptr;
 Drain previous_drain = nullptr;
 SceneInit previous_scene_init = nullptr;
 OwnerSet previous_owner_set = nullptr;
 OwnerRemove previous_owner_remove = nullptr;
+NativeNasWaterRegistration::Forwarding::Add previous_add = nullptr;
+Completion previous_completion = nullptr;
 std::uint64_t image = 0;
 water_pami::Api api;
 NativeNasWaterDonors donors;
@@ -165,11 +168,58 @@ void prepare_solid_graph(const water_pami::Phase& phase, const water_pami::Famil
     }
 }
 
+std::uint32_t native_error()
+{
+    return GetLastError();
+}
+
+void set_native_error(std::uint32_t value)
+{
+    SetLastError(value);
+}
+
+bool add_entry(void* manager, void* request)
+{
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    return NativeNasWaterRegistration::dispatch({previous_add, native_error, set_native_error},
+                                                caller, manager, request, read_bytes, nullptr);
+}
+
+bool completion_current(const NativeNasWaterRegistration::Target& target) noexcept
+{
+    const SceneLock lock;
+    if (!capture_window || !capture_window->phase.Same(target.phase)
+        || foreign_shutdown.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const auto lineage = inspect_nas_water_default_lineage(image, read_bytes, nullptr);
+    return lineage && *lineage == capture_window->lineage;
+}
+
+std::uintptr_t completion_entry(void* owner, void* context, const void* args, std::uint8_t result)
+{
+    const auto error = GetLastError();
+    auto& registration = stage.registration();
+    const auto observed = registration.completion_enter(reinterpret_cast<std::uintptr_t>(args), result,
+                                                        completion_current, read_bytes, nullptr);
+    SetLastError(error);
+    const auto returned = previous_completion(owner, context, args, result);
+    const auto forwarded_error = GetLastError();
+    if (observed) {
+        registration.completion_return(*observed, completion_current, read_bytes, nullptr);
+    }
+    SetLastError(forwarded_error);
+    return returned;
+}
+
 void scene_init_entry(void* scene, void* info)
 {
     previous_scene_init(scene, info);
     const auto error = GetLastError();
     const auto address = reinterpret_cast<std::uintptr_t>(scene);
+    if (installed.load(std::memory_order_acquire)) {
+        stage.registration().initialized(address, completion_current);
+    }
     if (installed.load(std::memory_order_acquire) && !inside
         && !foreign_shutdown.load(std::memory_order_acquire)
         && !captured_scene.load(std::memory_order_acquire)
@@ -281,6 +331,8 @@ void queue_entry(void* manager)
                 const auto& solid = *resources->pami_family(3);
                 donors.prepare(api, *resources->pami_family(0), solid);
                 prepare_solid_graph(window->phase, solid);
+                // Submission stays disabled until collision readiness and
+                // native retirement can complete a reversible transaction.
             } catch (...) {
                 // Preserve any explicitly owned partial reference for the native drain.
             }
@@ -406,6 +458,12 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
             stage_api = {};
         }
     }
+    const bool registration_ready = stage_api.current && matches_nas_water_registration_image(image, read_bytes, nullptr);
+    if (registration_ready) {
+        stage_api.create = reinterpret_cast<water_scene_graph::Api::CreateInternal>(image + nas_water_internal_create_rva);
+        stage_api.uuid = reinterpret_cast<water_scene_graph::Api::Uuid>(image + nas_water_uuid_rva);
+    }
+
     const auto init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return false;
@@ -415,13 +473,16 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         void* callback;
         void* previous = nullptr;
     };
-    std::array hooks{
+    std::array hook_storage{
         Hook{reinterpret_cast<void*>(image + nas_water_queue_rva), reinterpret_cast<void*>(queue_entry)},
         Hook{reinterpret_cast<void*>(image + nas_water_drain_rva), reinterpret_cast<void*>(drain_entry)},
         Hook{target<void*>(scene_init), reinterpret_cast<void*>(scene_init_entry)},
         Hook{target<void*>(owner_set), reinterpret_cast<void*>(owner_set_entry)},
         Hook{target<void*>(owner_remove), reinterpret_cast<void*>(owner_remove_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_add_rva), reinterpret_cast<void*>(add_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_completion_rva), reinterpret_cast<void*>(completion_entry)},
     };
+    auto hooks = std::span{hook_storage}.first(registration_ready ? hook_storage.size() : hook_storage.size() - 2);
     std::size_t created = 0;
     for (auto& hook : hooks) {
         if (!hook.entry || MH_CreateHook(hook.entry, hook.callback, &hook.previous) != MH_OK) {
@@ -443,6 +504,10 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
     previous_scene_init = reinterpret_cast<SceneInit>(hooks[2].previous);
     previous_owner_set = reinterpret_cast<OwnerSet>(hooks[3].previous);
     previous_owner_remove = reinterpret_cast<OwnerRemove>(hooks[4].previous);
+    if (registration_ready) {
+        previous_add = reinterpret_cast<NativeNasWaterRegistration::Forwarding::Add>(hooks[5].previous);
+        previous_completion = reinterpret_cast<Completion>(hooks[6].previous);
+    }
 
     // The reader pins this module. If a hook entered before a partial enable
     // failed, it can still forward through the retained trampoline.

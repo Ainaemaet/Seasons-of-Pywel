@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 namespace {
@@ -21,6 +22,8 @@ constexpr std::uintptr_t original_parent = 0x209028, original_child = 0x20a028;
 constexpr std::uintptr_t solid_parent = 0x20b028, solid_child = 0x20c028;
 constexpr std::uintptr_t original_text = 0x20d000, solid_text = 0x20e000;
 constexpr std::uintptr_t descriptor_table = image + 0x590bcf8;
+constexpr std::uintptr_t actual_request = 0x20e400, unrelated_request = 0x20e500;
+constexpr std::uintptr_t completion_args = 0x20e600, completion_list = 0x20e640, completion_value = 0x20e680;
 constexpr Phase phase{0x240000, 3, 17, true};
 constexpr Phase next_phase{phase.manager, phase.generation + 1, phase.thread, true};
 constexpr char solid_path[] = "pywel/water/v1/0123456789abcdef/surface.pami";
@@ -54,10 +57,15 @@ struct Fixture {
     water_scene_lease::Lease lease;
     Owner donor;
     void* donor_storage = nullptr;
+    std::uintptr_t held_weak_slot = 0;
+    std::uint32_t last_error = 0;
+    unsigned add_calls = 0, creates = 0, copied_add_destroys = 0, passthroughs = 0;
     unsigned copies = 0, clones = 0, begins = 0, ends = 0, binds = 0;
     std::vector<std::uintptr_t> destroyed;
     bool current = true, source_current = true, quiescent = true, ready = true;
     bool alias = false, wrong_binding = false, lose_phase = false;
+    bool wrong_add_caller = false, corrupt_copy = false, reject_add = false, skip_add = false;
+    bool completion_current = true, skip_completion = false, wrong_uuid = false;
 
     template<class T>
     void put(std::uintptr_t address, const T& value)
@@ -112,6 +120,10 @@ bool read(void* out, std::uintptr_t address, std::size_t size)
         std::memcpy(out, reinterpret_cast<const void*>(address), size);
         return true;
     }
+    if (f->held_weak_slot && address == f->held_weak_slot && size == sizeof(std::uintptr_t)) {
+        std::memcpy(out, reinterpret_cast<const void*>(address), size);
+        return true;
+    }
     if (address == descriptor_table + 0x10 && size == sizeof(std::uintptr_t)) {
         return false;
     }
@@ -142,6 +154,15 @@ void* copy_request(void* target, const void* source)
     need(field<std::uintptr_t>(source, 0) == request_type, "request type");
     ++f->copies;
     std::memcpy(target, source, 0x98);
+    const auto header = field<std::uintptr_t>(source, 0x10);
+    const auto cell = field<std::uintptr_t>(source, 0x18);
+    if (cell && !header) {
+        f->held_weak_slot = reinterpret_cast<std::uintptr_t>(target) + 0x18;
+    }
+    if (cell && header && f->corrupt_copy) {
+        store(target, 0x18, std::uintptr_t{0});
+    }
+    f->last_error = 400;
     return target;
 }
 
@@ -149,8 +170,14 @@ void destroy_request(void* request)
 {
     const auto header = field<std::uintptr_t>(request, 0x10);
     const auto cell = field<std::uintptr_t>(request, 0x18);
-    need(field<std::uintptr_t>(request, 0) == request_type && bool(header) != bool(cell),
-         "destroy one retained native object");
+    need(field<std::uintptr_t>(request, 0) == request_type, "destroy typed request");
+    f->last_error = 500;
+    if (header && (cell || f->corrupt_copy)) {
+        need(header == solid + 0x28 && (!cell || cell == owner_cell), "destroy the copied Add request");
+        ++f->copied_add_destroys;
+        return;
+    }
+    need(bool(header) != bool(cell), "destroy one retained native object");
     f->destroyed.push_back(header ? header - 0x28 : cell);
 }
 
@@ -255,13 +282,93 @@ std::uintptr_t donor_destroy(void* donor, std::uint32_t flags)
 bool admit(Action, const Phase& observed) { return current(observed); }
 bool published(const Family& candidate) { return candidate.mode == 3 && std::strcmp(candidate.parent, solid_path) == 0; }
 
+bool completion_observer(const NativeNasWaterRegistration::Target& target)
+{
+    return f->completion_current && phase.Same(target.phase) && target.scene == solid && target.collection == owner;
+}
+
+std::uint32_t get_error() { return f->last_error; }
+void set_error(std::uint32_t value) { f->last_error = value; }
+
+bool forward_add(void* manager, void* raw)
+{
+    need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager && get_error() == 200,
+         "native Add receives the original error state");
+    const auto pointer = reinterpret_cast<std::uintptr_t>(raw);
+    if (pointer == unrelated_request || pointer == actual_request) {
+        ++f->passthroughs;
+        set_error(201);
+        return true;
+    }
+    ++f->add_calls;
+    need(field<std::uintptr_t>(raw, 0) == request_type && field<std::uintptr_t>(raw, 0x10) == solid + 0x28
+        && field<std::uintptr_t>(raw, 0x18) == owner_cell
+        && field<std::uint32_t>(raw, 0x38) == 0xdeadbeef, "Add receives retained original collection and caller payload");
+    if (!f->skip_completion) {
+        auto& registration = f->stage.registration();
+        const auto entry = registration.completion_enter(completion_args, f->reject_add ? 0 : 1, completion_observer,
+                                                          read_range, nullptr);
+        need(entry && !registration.receipt().completion, "completion entry alone grants no returned receipt");
+        f->put(solid + 0x58, std::uint8_t{5});
+        registration.completion_return(*entry, completion_observer, read_range, nullptr);
+    }
+    set_error(202);
+    return !f->reject_add;
+}
+
+constexpr NativeNasWaterRegistration::Forwarding forwarding{forward_add, get_error, set_error};
+
+void* uuid(void* destination)
+{
+    std::memset(destination, 0x61, 16);
+    return f->wrong_uuid ? nullptr : destination;
+}
+
+std::uintptr_t create(void* manager, void* unused, const void* callback, const void* descriptor_data, void* candidate,
+                      std::uint8_t clone_flag, const void* identifier, const float* transform,
+                      std::uint8_t mode, std::uint8_t add_flag, std::uint8_t option)
+{
+    ++f->creates;
+    need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager
+        && reinterpret_cast<std::uintptr_t>(candidate) == solid && !unused && callback && descriptor_data
+        && !clone_flag && !mode && add_flag == 1 && !option && field<std::uint8_t>(identifier, 15) == 0x61,
+        "internal create receives the exact manager, fresh Scene and UUID");
+    need(transform[0] == 1 && transform[6] == 1 && transform[7] == -10175.39453125f
+        && transform[8] == 512.2406005859375f && transform[9] == -4408.37255859375f,
+        "native creation receives the original authored world transform");
+    if (f->skip_add) {
+        return solid;
+    }
+    set_error(200);
+    need(NativeNasWaterRegistration::dispatch(forwarding, image + 0x100, manager,
+        reinterpret_cast<void*>(unrelated_request), read_range, nullptr) && get_error() == 201,
+        "unrelated Add remains pass-through inside private route");
+    set_error(200);
+    const auto caller = image + nas_water_add_return + (f->wrong_add_caller ? 1 : 0);
+    const bool added = NativeNasWaterRegistration::dispatch(forwarding, caller, manager,
+        reinterpret_cast<void*>(actual_request), read_range, nullptr);
+    const bool should_forward = !f->wrong_add_caller && !f->corrupt_copy;
+    need(added == (should_forward && !f->reject_add) && get_error() == (should_forward ? 202u : 200u),
+         "forwarded Add result and error survive temporary request cleanup");
+    need(f->get<std::uintptr_t>(actual_request + 0x18) == 0x210000
+        && f->get<std::uint32_t>(actual_request + 0x38) == 0xdeadbeef,
+        "borrowed caller request remains untouched");
+    set_error(200);
+    need(!NativeNasWaterRegistration::dispatch(forwarding, image + nas_water_add_return, manager,
+        reinterpret_cast<void*>(actual_request), read_range, nullptr) && get_error() == 200,
+        "the scoped native request can be forwarded at most once");
+    // The pinned factory does not branch on the Add result before destruction.
+    return solid;
+}
+
 constexpr water_scene_lease::Native request{copy_request, destroy_request, request_type, scene_type};
 constexpr NativeNasWaterStage::Api api{image, request, current, source_current, metadata,
-                                       clone, quiescent, guard_begin, guard_end, bind};
+                                       clone, quiescent, guard_begin, guard_end, bind, create, uuid};
 constexpr water_pami::Api pami{donor_ctor, path_ctor, path_destroy, path_assign, load, donor_destroy,
                                read, admit, published, reference_type, image + 0x6096520,
                                image + 0x610edb8, mesh_type};
-constexpr NativeNasWaterScene source{scene, mesh, {}};
+constexpr NativeNasWaterScene source{scene, mesh,
+    {{1, 1, 1}, {0, 0, 0, 1}, {-175.39453125f, 512.2406005859375f, -408.37255859375f}, -10, -4}};
 using State = NativeNasWaterStage::State;
 
 void initialize(Fixture& state)
@@ -284,6 +391,14 @@ void initialize(Fixture& state)
     f->put(solid_text + 0x80, solid_path);
     f->resource(original_parent, original_child);
     f->resource(solid_parent, solid_child);
+    f->put(actual_request, request_type);
+    f->put(actual_request + 0x10, solid + 0x28);
+    f->put(actual_request + 0x18, std::uintptr_t{0x210000});
+    f->put(actual_request + 0x38, std::uint32_t{0xdeadbeef});
+    f->put(completion_args + 4, std::uint32_t{1});
+    f->put(completion_args + 0x10, completion_list);
+    f->put(completion_list, completion_value);
+    f->put(completion_value + 0x10, solid);
     need(f->lease.AcquireBorrowedScene(phase, request, scene, read), "capture natural Scene");
     need(f->donor.Init(pami, phase, family) && f->donor.Request(phase, family), "prepare Solid donor");
 }
@@ -299,9 +414,98 @@ void finish()
     need(f->lease.Release(phase) && f->donor.Release(phase), "release outer source and donor references");
 }
 
+void verify_pinned_image(const char* filename)
+{
+    std::ifstream exe(filename, std::ios::binary);
+    const auto read_disk = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& file = *static_cast<std::ifstream*>(context);
+        file.clear();
+        file.seekg(static_cast<std::streamoff>(at - image - 0xc00));
+        return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
+    };
+    need(matches_nas_water_registration_image(image, read_disk, &exe), "pinned create, UUID, Add, completion and caller bytes");
+}
+
+void verify_registration()
+{
+    using Add = NativeNasWaterRegistration::Add;
+    for (unsigned scenario = 0; scenario < 6; ++scenario) {
+        Fixture state;
+        state.wrong_add_caller = scenario == 1;
+        state.corrupt_copy = scenario == 2;
+        state.reject_add = scenario == 3;
+        state.skip_add = scenario == 4;
+        state.wrong_uuid = scenario == 5;
+        initialize(state);
+        need(prepare() == State::staged, "ready detached stage");
+        need(!state.stage.submit(next_phase, family, read_range, nullptr) && !state.creates, "stale generation cannot create");
+        need(state.stage.submit(phase, family, read_range, nullptr) == (scenario == 0), "native route exact verdict");
+        auto& registration = state.stage.registration();
+        const auto receipt = registration.receipt();
+        need(receipt.scene == solid && receipt.factory_attempted == !state.wrong_uuid
+            && receipt.factory_returned_scene == !state.wrong_uuid, "factory receipt is independent of Add");
+        const auto expected = scenario == 0 ? Add::accepted : scenario == 3 ? Add::rejected
+            : scenario >= 4 ? Add::none : Add::refused;
+        need(receipt.add == expected && bool(receipt.completion) == (scenario == 0 || scenario == 3)
+            && !receipt.initialization_completed, "factory, Add, completion and natural Init are distinct");
+        if (receipt.completion) {
+            need(receipt.completion->status == (state.reject_add ? 0 : 1)
+                && receipt.completion->scene_before == 0 && receipt.completion->scene_after == 5,
+                "completion records exact native status and returned Scene state");
+        }
+        const unsigned copies = scenario == 0 || scenario == 2 || scenario == 3 ? 1 : 0;
+        need(state.copied_add_destroys == copies, "balance every constructed temporary request");
+        need(!state.stage.submit(phase, family, read_range, nullptr), "one-shot staged candidate");
+        set_error(200);
+        need(NativeNasWaterRegistration::dispatch(forwarding, image + nas_water_add_return,
+            reinterpret_cast<void*>(phase.manager), reinterpret_cast<void*>(actual_request), read_range, nullptr)
+            && get_error() == 201, "native Add forwards normally after private route exits");
+        if (state.wrong_uuid) {
+            finish();
+        } else {
+            need(!state.stage.release(phase, read_range, nullptr) && state.stage.owned() && state.destroyed.empty(),
+                "attempted graph awaits a real retirement receipt");
+        }
+    }
+    {
+        Fixture state;
+        state.skip_completion = true;
+        initialize(state);
+        need(prepare() == State::staged && state.stage.submit(phase, family, read_range, nullptr), "Add can return before completion");
+        auto& reg = state.stage.registration();
+        need(!reg.receipt().completion, "accepted Add is not completion");
+        reg.initialized(keeper, completion_observer);
+        state.completion_current = false;
+        reg.initialized(solid, completion_observer);
+        need(!reg.receipt().initialization_completed, "unrelated or stale Init cannot witness the candidate");
+        state.completion_current = true;
+        reg.initialized(solid, completion_observer);
+        need(reg.receipt().initialization_completed && !reg.receipt().completion,
+             "natural initializer return is independent of native completion");
+        state.put(completion_args + 4, std::uint32_t{17});
+        need(!reg.completion_enter(completion_args, 1, completion_observer, read_range, nullptr), "malformed callback args refused");
+        state.put(completion_args + 4, std::uint32_t{1});
+        state.put(completion_value + 0x10, keeper);
+        need(!reg.completion_enter(completion_args, 1, completion_observer, read_range, nullptr), "unrelated Scene ignored");
+        state.put(completion_value + 0x10, solid);
+        const auto first = reg.completion_enter(completion_args, 0, completion_observer, read_range, nullptr);
+        const auto second = reg.completion_enter(completion_args, 1, completion_observer, read_range, nullptr);
+        need(first && second, "retain separate completion entry serials");
+        state.completion_current = false;
+        reg.completion_return(*second, completion_observer, read_range, nullptr);
+        need(!reg.receipt().completion, "stale native World refused after forwarding");
+        state.completion_current = true;
+        state.put(solid + 0x58, std::uint8_t{5});
+        reg.completion_return(*second, completion_observer, read_range, nullptr);
+        reg.completion_return(*first, completion_observer, read_range, nullptr);
+        need(reg.receipt().completion->status == 1 && reg.receipt().completion->serial == second->serial,
+             "older callback return cannot replace the current receipt");
+    }
+}
+
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     {
         Fixture state;
@@ -356,5 +560,8 @@ int main()
         finish();
         need(state.ends == 1 && state.destroyed.size() == 4, "original qualified phase can unwind partial bind");
     }
-    std::puts("Nas River Solid staging, detached Mesh binding, alias refusal and ordered release checks passed");
+    need(argc == 2, "pinned executable argument");
+    verify_pinned_image(argv[1]);
+    verify_registration();
+    std::puts("Nas River Solid staging, exact factory/Add routing, completion and ownership checks passed");
 }

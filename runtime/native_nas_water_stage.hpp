@@ -1,12 +1,14 @@
 #pragma once
 
 #include "native_nas_water_scene.hpp"
+#include "native_nas_water_registration.hpp"
 #include "native_water_fresh_mesh.hpp"
+#include "native_water_scene_walk.hpp"
 
 namespace pywel {
 
 // One collection, an unchanged rollback template and an isolated Solid graph.
-// Neither clone is submitted to the game by this stage.
+// Submission requires the separately qualified internal create route.
 class NativeNasWaterStage {
 public:
     using Phase = water_pami::Phase;
@@ -26,11 +28,15 @@ public:
         Quiescent quiescent = nullptr;
         water_fresh_mesh::Api::Change begin = nullptr, end = nullptr;
         Bind bind = nullptr;
+        water_scene_graph::Api::CreateInternal create = nullptr;
+        water_scene_graph::Api::Uuid uuid = nullptr;
     };
 
     State prepare(const Api& api, const Phase& phase, const NativeNasWaterScene& source,
                   const water_scene_lease::Lease& lease, const water_pami::Owner& donor,
                   const water_pami::Family& family, NativeRangeReader read, void* context);
+    bool submit(const Phase& phase, const water_pami::Family& family, NativeRangeReader read, void* context);
+    NativeNasWaterRegistration& registration() noexcept { return registration_; }
     bool release(const Phase& phase, NativeRangeReader read, void* context);
     bool owned() const noexcept;
 
@@ -42,6 +48,10 @@ private:
     water_scene_graph::Owner owner_;
     water_scene_graph::Graph keeper_, solid_;
     water_fresh_mesh::Scope guard_;
+    NativeNasWaterRegistration registration_;
+    NativeNasWaterScene original_{};
+    water_scene_walk::Graph solid_members_;
+    water_pami::Evidence solid_binding_{};
     std::uintptr_t solid_mesh_ = 0;
     State state_ = State::waiting;
 };

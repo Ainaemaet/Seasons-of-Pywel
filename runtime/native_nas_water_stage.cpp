@@ -114,6 +114,10 @@ struct Operation {
     Graph* clone_output = nullptr;
     const water_scene_graph::Graph* target = nullptr;
     std::uintptr_t mesh = 0;
+    NativeNasWaterRegistration* registration = nullptr;
+    const water_scene_graph::Owner* owner = nullptr;
+    const water_pami::Family* family = nullptr;
+    const water_pami::Evidence* binding = nullptr;
 };
 
 thread_local const Operation* operation = nullptr;
@@ -137,6 +141,52 @@ bool clone_source(std::uintptr_t scene, const Phase& phase)
         && walk(op.api, op.read, scene, !natural, current) && same_objects(*op.clone_members, current);
 }
 
+bool still_bound(const Operation& op)
+{
+    Inputs current;
+    return op.binding && op.family && op.family->parent && op.family->mode == 3
+        && op.family->role == water_pami::Role::WaterSurface && inputs(op.api, op.read, op.mesh, current)
+        && current == Inputs{op.binding->parent, op.binding->child}
+        && matches_nas_water_mesh_reference(op.api.image, op.mesh, op.family->parent,
+                                             op.read.provider, op.read.context);
+}
+
+bool route_current(const NativeNasWaterRegistration::Target& target)
+{
+    if (!operation || !operation->registration) {
+        return false;
+    }
+    const auto& op = *operation;
+    return op.api.current(target.phase) && op.api.source_current(op.original->scene, target.phase)
+        && op.target->Scene(target.phase, op.read) == target.scene
+        && op.owner->Collection(target.phase, op.read) == target.collection
+        && op.owner->WeakSlot(target.phase, op.read) == target.weak_slot
+        && still_bound(op);
+}
+
+bool route_root(std::uintptr_t manager, const Phase& phase)
+{
+    return operation && operation->registration && manager == phase.manager && operation->api.current(phase);
+}
+
+bool route_begin(std::uintptr_t scene, std::uintptr_t weak, const Phase& phase)
+{
+    if (!operation || !operation->registration) {
+        return false;
+    }
+    const auto& op = *operation;
+    const auto collection = op.owner->Collection(phase, op.read);
+    return collection && op.registration->begin({op.api.image, op.api.request, route_current},
+                                                {phase, scene, collection, weak});
+}
+
+void route_end(std::uintptr_t scene, const Phase&)
+{
+    if (operation && operation->registration) {
+        operation->registration->end(scene);
+    }
+}
+
 bool fresh_output(std::uintptr_t scene, const Phase& phase)
 {
     if (!operation || !operation->clone_members || !operation->api.current(phase)) {
@@ -144,6 +194,11 @@ bool fresh_output(std::uintptr_t scene, const Phase& phase)
     }
     const auto& op = *operation;
     Graph current;
+    if (op.registration) {
+        return op.target->Scene(phase, op.read) == scene && still_bound(op)
+            && walk(op.api, op.read, scene, true, current) && same_objects(*op.clone_members, current)
+            && op.api.source_current(op.original->scene, phase);
+    }
     if (!op.clone_output || !walk(op.api, op.read, scene, true, current) || !root_mesh(current)
         || !water_scene_walk::EquivalentFresh(*op.clone_members, current)
         || (op.original_members != op.clone_members
@@ -220,6 +275,13 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
         graph_api.fresh = fresh_output;
         graph_api.native = api.request;
         graph_api.descriptorVt = api.image + descriptor_table;
+        if (api.create && api.uuid) {
+            graph_api.createInternal = api.create;
+            graph_api.uuid = api.uuid;
+            graph_api.root = route_root;
+            graph_api.routeBegin = route_begin;
+            graph_api.routeEnd = route_end;
+        }
 
         const auto stage_graph = [&] {
             if (!graph_api.CanClone() || !owner_.Acquire(owner_api, phase, lease, read)
@@ -254,7 +316,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
             water_pami::Evidence expected{};
             Inputs bound, unchanged;
             Graph after, keeper_after, solid_after;
-            return bind_allowed && ended && donor.Ready(phase, family, &expected)
+            const bool bound_verified = bind_allowed && ended && donor.Ready(phase, family, &expected)
                 && inputs(api, read, solid_mesh_, bound) && bound == Inputs{expected.parent, expected.child}
                 && matches_nas_water_mesh_reference(api.image, solid_mesh_, family.parent, provider, context)
                 && source_ready(api, phase, read, source) && owner_.Collection(phase, read) == owner
@@ -264,6 +326,12 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
                 && matches_nas_water_mesh_reference(api.image, root_mesh(keeper_after), nas_water_original_path,
                                                     provider, context)
                 && walk(api, read, solid_.Scene(phase, read), true, solid_after) && same_objects(solid, solid_after);
+            if (bound_verified) {
+                original_ = source;
+                solid_members_ = std::move(solid_after);
+                solid_binding_ = expected;
+            }
+            return bound_verified;
         };
         if (stage_graph()) {
             state_ = State::staged;
@@ -275,6 +343,33 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
         release_graphs(provider, context);
     }
     return state_;
+}
+
+bool NativeNasWaterStage::submit(
+    const Phase& phase, const water_pami::Family& family, NativeRangeReader provider, void* context)
+{
+    if (operation || state_ != State::staged || !phase_.Same(phase) || !api_.create || !api_.uuid
+        || !api_.current(phase) || solid_.Attempted() || registration_.receipt().scene) {
+        return false;
+    }
+    const Read read{provider, context};
+    const auto scene = solid_.Scene(phase, read);
+    if (!scene) {
+        return false;
+    }
+    const Operation op{api_, read, &original_, nullptr, &solid_members_, nullptr, &solid_, solid_mesh_,
+                       &registration_, &owner_, &family, &solid_binding_};
+    const OperationScope scope(op);
+    bool returned = false;
+    try {
+        returned = solid_.Submit(phase.manager, owner_, original_.transform, phase, read);
+    } catch (...) {
+        // A failed preflight or native return never grants a second registration.
+        registration_.end(scene);
+    }
+    registration_.factory_result(solid_.Attempted(), returned);
+    const auto receipt = registration_.receipt();
+    return receipt.factory_returned_scene && receipt.add == NativeNasWaterRegistration::Add::accepted;
 }
 
 bool NativeNasWaterStage::owned() const noexcept
@@ -308,11 +403,17 @@ bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, vo
     if (state_ == State::waiting) {
         return true;
     }
-    if (!phase_.Same(phase) || !release_graphs(read, context)) {
+    // An attempted native create needs an explicit retirement receipt, even
+    // when Add refused or the factory did not return its candidate.
+    if (!phase_.Same(phase) || solid_.Attempted() || !registration_.reset_unattempted()
+        || !release_graphs(read, context)) {
         return false;
     }
     api_ = {};
     phase_ = {};
+    original_ = {};
+    solid_members_ = {};
+    solid_binding_ = {};
     solid_mesh_ = 0;
     state_ = State::waiting;
     return true;
