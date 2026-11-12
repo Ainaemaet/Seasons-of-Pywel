@@ -230,7 +230,14 @@ void WaterDiagnostic::on(NativeWaterPrimaryKeyLoad event, const WaterDiagnosticC
 
 void WaterDiagnostic::on(NativeWaterPrimaryKeyRead event, const WaterDiagnosticCopies&) noexcept
 {
-    if (call_ && support_.confirm_primary_key(event) && event.rva == support_primary_key_dispatch) {
+    if (!call_) {
+        return;
+    }
+    const bool dispatch = event.rva == support_primary_key_dispatch;
+    if (dispatch) {
+        call_->presence.reset();
+    }
+    if (support_.confirm_primary_key(event) && dispatch) {
         ++counts_.primary_key_dispatches;
     }
 }
@@ -262,6 +269,32 @@ void WaterDiagnostic::on(NativeWaterSupportPresenceReturn event, const WaterDiag
     }
 }
 
+void WaterDiagnostic::on(NativeWaterGuardedBodyReturn event, const WaterDiagnosticCopies& copies) noexcept
+{
+    // Scheduler to movement (0x40), movement to consumer (0x80), and
+    // consumer to the guarded lookup (0x220).
+    constexpr std::uint64_t guarded_body_frame_distance = 0x40 + 0x80 + 0x220;
+    if (!call_ || !copies.current || !copies.guarded_body_world
+        || call_->begin.stack <= guarded_body_frame_distance
+        || event.stack != call_->begin.stack - guarded_body_frame_distance
+        || !call_->presence || !call_->presence->row || !call_->presence->support
+        || call_->presence->key != event.token_argument || call_->presence->row->body != event.body
+        || call_->presence->receiver <= 0x20 || call_->presence->receiver - 0x20 != copies.current->world) {
+        return;
+    }
+
+    const auto& presence = *call_->presence;
+    const auto membership = capture_guarded_native_water_body(
+        presence.support->support.hit.token, copies.current, *copies.guarded_body_world, event,
+        presence.row->handle, read_, context_);
+    if (membership) {
+        ++counts_.guarded_body_checks;
+        record_active_check({presence.receiver, presence.key,
+                             *membership == NativeWaterMembership::active ? presence.row : std::nullopt,
+                             copies.current});
+    }
+}
+
 void WaterDiagnostic::on(NativeWaterActivePredicateEntry event, const WaterDiagnosticCopies& copies) noexcept
 {
     if (copies.current) {
@@ -282,20 +315,24 @@ void WaterDiagnostic::on(NativeWaterActiveShapeReturn event, const WaterDiagnost
     if (call_) {
         counts_.active_positive_in_scheduler += event.rva == active_shape_return_positive && event.al == 1;
     }
-    if (!check) {
-        return;
+    if (check) {
+        record_active_check(*check);
     }
-    counts_.native_active_rows += check->row.has_value();
-    counts_.active_rows += check->row && check->token;
+}
+
+void WaterDiagnostic::record_active_check(const ObservedNativeWaterActiveCheck& check) noexcept
+{
+    counts_.native_active_rows += check.row.has_value();
+    counts_.active_rows += check.row && check.token;
     if (!call_) {
         return;
     }
 
     auto& active = call_->active;
     auto slot = std::ranges::find_if(active, [&](const auto& previous) {
-        return previous && previous->receiver == check->receiver && previous->key == check->key;
+        return previous && previous->receiver == check.receiver && previous->key == check.key;
     });
-    if (!check->row) {
+    if (!check.row) {
         if (slot != active.end()) {
             slot->reset();
         }

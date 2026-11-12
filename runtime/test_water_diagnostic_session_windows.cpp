@@ -347,6 +347,20 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
         }
     }
     image.alter(0);
+    if (!matches_native_water_guarded_body_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_guarded_body_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_guarded_body_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_guarded_body_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0xb02777u, 0x5c29dfu, 0x5c2a25u, 0x3d0c940u, 0x3d0c982u, 0x3514e14u,
+                          0x3514e3au, 0x3515139u, 0x3515181u, 0x35151e1u, guarded_water_body_return, 0x35152f9u}) {
+        image.alter(rva);
+        if (matches_native_water_guarded_body_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
     return true;
 }
 
@@ -502,47 +516,61 @@ bool verify_guarded_presence()
     const auto replay = [&] {
         return replay_guarded_native_water_membership(expected, current, copied_world, result, read, &fixture);
     };
-    std::array<std::uint8_t, 8> copied_page{};
-    put(copied_page, 0, page);
-    const NativeWaterMembershipSnapshot snapshot{{}, {}, {table + 8, copied_page}, {row, fixture.body}};
-    NativeWaterGuardedBodyReturn body_return{0x35151e7, stack, vector, token, row};
-    const auto replay_body = [&] {
-        return replay_guarded_native_water_body(expected, current, copied_world, body_return, snapshot, read, &fixture);
+    NativeWaterGuardedBodyReturn body_return{guarded_water_body_return, stack, tls, token, row};
+    const auto capture_body = [&] {
+        return capture_guarded_native_water_body(expected, current, copied_world, body_return, handle, read, &fixture);
     };
-    if (replay_body() != NativeWaterMembership::active) {
+    if (capture_body() != NativeWaterMembership::active || fixture.page_reads != 1 || fixture.body_reads != 1) {
         return false;
     }
     fixture.body[0x8c] = 0;
-    if (replay_body() != NativeWaterMembership::present) {
+    if (capture_body() != NativeWaterMembership::present || fixture.page_reads != 2 || fixture.body_reads != 2) {
         return false;
     }
     fixture.body[0x8c] = 1;
     for (auto* changed : {&fixture.body_caller, &fixture.wrapper_caller, &fixture.movement_caller,
-                          &body_return.body, &body_return.token_argument}) {
+                          &body_return.token_argument, &body_return.tls_block}) {
         ++*changed;
-        if (replay_body()) {
+        if (capture_body() || fixture.page_reads != 2 || fixture.body_reads != 2) {
             return false;
         }
         --*changed;
     }
     fixture.descriptor = 0x43;
-    if (replay_body()) {
+    if (capture_body()) {
         return false;
     }
     fixture.descriptor = 0x47;
     fixture.mode = 1;
-    if (replay_body()) {
+    if (capture_body()) {
         return false;
     }
     fixture.mode = 0;
     ++current->world_generation;
-    if (replay_body()) {
+    if (capture_body() || fixture.page_reads != 2 || fixture.body_reads != 2) {
         return false;
     }
     current = expected;
+    ++body_return.body;
+    if (capture_body() || fixture.page_reads != 3 || fixture.body_reads != 2) {
+        return false;
+    }
+    --body_return.body;
+    fixture.page_address = page + 0x1000;
+    if (capture_body() || fixture.page_reads != 4 || fixture.body_reads != 2) {
+        return false;
+    }
+    fixture.page_address = page;
+    --fixture.row_size;
+    if (capture_body() || fixture.page_reads != 5 || fixture.body_reads != 3) {
+        return false;
+    }
+    ++fixture.row_size;
+    fixture.page_reads = 0;
+    fixture.body_reads = 0;
 
     ++copied_world.generation;
-    if (replay() || replay_body()) {
+    if (replay() || capture_body()) {
         return false;
     }
     copied_world = world_copy;
@@ -902,7 +930,7 @@ int wmain(int argc, wchar_t** argv)
         support_contact_call, support_selected_hit,
         support_presence_entry, support_presence_row, support_presence_return,
         active_shape_predicate_entry, active_shape_predicate_row, active_shape_return_positive,
-        active_shape_return_negative
+        active_shape_return_negative, guarded_water_body_return
     };
     static_assert(sites.size() == water_diagnostic_relay_count);
     WindowsFieldGatewayPages pages;

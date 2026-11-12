@@ -217,6 +217,11 @@ WaterUpdateEvent copy_water_update_event(const GatewaySnapshot& snapshot, std::u
     case support_presence_return:
         return NativeWaterSupportPresenceReturn{support_presence_return, snapshot.rsp,
                                                 static_cast<std::uint8_t>(snapshot.gpr[0])};
+    case guarded_water_body_return:
+        // RAX is the native returned row, RBX the lookup token, RSI the TLS block.
+        return NativeWaterGuardedBodyReturn{
+            guarded_water_body_return, snapshot.rsp, snapshot.gpr[5], snapshot.gpr[1], snapshot.gpr[0]
+        };
     case active_shape_predicate_entry:
         return NativeWaterActivePredicateEntry{active_shape_predicate_entry, snapshot.rsp,
                                                snapshot.gpr[2], snapshot.gpr[3]};
@@ -281,6 +286,14 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     NativeRangeReader read, void* context) noexcept
 {
     return generate_relay_plan(plan_water_active_relays, binding.image(), placements, binding.target(), read, context);
+}
+
+std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_guarded_body_relay, binding.image(), placements,
+                               binding.target(), read, context);
 }
 
 bool WindowsFieldRelayPlan::matches_binding(const WindowsFieldGatewayBinding& binding) const noexcept

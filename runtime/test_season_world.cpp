@@ -809,7 +809,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     diagnostic_tail.packet = diagnostic_packet;
 
     struct DiagnosticMemory {
-        std::array<CopiedNativeBytes, 23> ranges;
+        std::array<CopiedNativeBytes, 29> ranges;
         unsigned hit_reads = 0;
         unsigned record_reads = 0;
         bool release_hit = false;
@@ -1195,6 +1195,60 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(completed_support, 0x1d0, subkey);
     reject_completed_record([&] { emit_raw(later_publisher); }, 0,
                             "a later reset reused an earlier record even though its bytes still matched");
+
+    constexpr std::uint64_t body_tls = 0x910000;
+    const auto body_stack = dispatch_read.stack - 0x220;
+    NativeWaterGuardedBodyReturn body_return{
+        guarded_water_body_return, body_stack, body_tls, token.token.token, active.body.address
+    };
+    std::array<std::uint8_t, 1> body_guard{0x47};
+    std::array<std::uint8_t, 4> body_tls_mode{};
+    std::array<std::uint8_t, 0x8d> guarded_body_bytes{};
+    std::ranges::copy(active.body.bytes.first(guarded_body_bytes.size()), guarded_body_bytes.begin());
+    require(body_stack + 0x188 == diagnostic_addresses[7]
+                && body_stack + 0x1d8 == diagnostic_addresses[8]
+                && body_stack + 0x218 == diagnostic_addresses[9],
+            "the guarded lookup did not reuse the native presence return slots");
+    diagnostic_memory.ranges[23] = {body_stack + 0x1b0, body_guard};
+    diagnostic_memory.ranges[24] = {body_tls + 0xfa4b0, body_tls_mode};
+    diagnostic_memory.ranges[25] = world.context_slot;
+    diagnostic_memory.ranges[26] = {world.context.address + 0x60, world.context.bytes.subspan(0x60, 8)};
+    diagnostic_memory.ranges[27] = active.page_pointer;
+    diagnostic_memory.ranges[28] = {active.body.address, guarded_body_bytes};
+    auto body_copies = diagnostic_copies;
+    body_copies.guarded_body_world = &world;
+    const auto emit_body = [&](NativeWaterGuardedBodyReturn body_event, const WaterDiagnosticCopies& copies) {
+        // The second native call reuses the first call's return slot.
+        put(diagnostic_words[7], 0, image + 0x3d0c987);
+        diagnostic.observe(body_event, copies);
+        put(diagnostic_words[7], 0, diagnostic_values[7]);
+    };
+    const auto guarded_baseline = diagnostic.counts();
+    emit_support();
+    diagnostic.selected(diagnostic_actor);
+    auto wrong_stack = body_return;
+    ++wrong_stack.stack;
+    emit_body(wrong_stack, body_copies);
+    emit(body_return);
+    auto stale_body_copies = body_copies;
+    ++stale_body_copies.current->world_generation;
+    emit_body(body_return, stale_body_copies);
+    require(diagnostic.counts().guarded_body_checks == guarded_baseline.guarded_body_checks,
+            "an unrelated callback, missing lifetime or retired world reached the guarded body reader");
+    emit_body(body_return, body_copies);
+    emit(scheduled_return);
+    require(diagnostic.counts().guarded_body_checks == guarded_baseline.guarded_body_checks + 1
+                && diagnostic.counts().same_call_overlap == guarded_baseline.same_call_overlap + 1,
+            "the guarded movement body did not join current selection and completed support");
+    emit_support();
+    diagnostic.selected(diagnostic_actor);
+    emit_body(body_return, body_copies);
+    guarded_body_bytes[0x8c] = 0;
+    emit_body(body_return, body_copies);
+    emit(scheduled_return);
+    require(diagnostic.counts().guarded_body_checks == guarded_baseline.guarded_body_checks + 3
+                && diagnostic.counts().same_call_overlap == guarded_baseline.same_call_overlap + 1,
+            "a newer inactive guarded body did not clear the earlier active observation");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

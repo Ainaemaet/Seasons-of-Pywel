@@ -223,21 +223,29 @@ std::optional<NativeWaterMembership> replay_guarded_native_water_membership(
     const NativePhysicsWorldCopy& world, NativeWaterGuardedPresenceResult result,
     NativeRangeReader read, void* context) noexcept;
 
+inline constexpr std::uint32_t guarded_water_body_return = 0x35151e7;
+
 struct NativeWaterGuardedBodyReturn {
     std::uint32_t rva;
     std::uint64_t stack;
-    std::uint64_t tls_vector;
+    std::uint64_t tls_block;
     std::uint64_t token_argument;
     std::uint64_t body;
 };
 
-// Replay the guarded body lookup on the normal movement consumer path.
-// The current binding and snapshot must be copied within the same owned
-// native observation. The return checks do not acquire those lifetimes.
-std::optional<NativeWaterMembership> replay_guarded_native_water_body(
+// Check the mapped call chain, its TLS and shared scope, and the body getter.
+// This supplies the instruction contract for a detached or installed observer.
+bool matches_native_water_guarded_body_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Read one page slot and one body row only after the current token and exact
+// guarded lookup are qualified. The caller owns the protected world and row
+// ranges for this callback, including the current generation. The handle
+// comes from the preceding successful presence check in the same lookup.
+std::optional<NativeWaterMembership> capture_guarded_native_water_body(
     const BoundNativeWaterToken& expected, const std::optional<BoundNativeWaterToken>& current,
-    const NativePhysicsWorldCopy& world, NativeWaterGuardedBodyReturn result,
-    const NativeWaterMembershipSnapshot& snapshot, NativeRangeReader read, void* context) noexcept;
+    const NativePhysicsWorldCopy& world, NativeWaterGuardedBodyReturn result, std::uint32_t observed_handle,
+    NativeRangeReader read, void* context) noexcept;
 
 struct NativeWaterQueuedRemovalCopy {
     std::uint32_t dispatch_call_rva;

@@ -151,6 +151,10 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
+std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
+    NativeRangeReader read, void* context) noexcept;
+
 struct FieldGatewayRegistry {
     void* context;
     // Seal the gateway and register all of its unwind ranges. A false

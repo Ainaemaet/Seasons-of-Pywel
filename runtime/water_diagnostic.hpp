@@ -14,7 +14,7 @@ using WaterUpdateEvent = std::variant<std::monostate, NativeWaterSchedulerBounda
                                      NativeWaterSupportStoreResult, NativeWaterSupportStoreTail,
                                      NativeWaterPrimaryKeyLoad, NativeWaterPrimaryKeyRead,
                                      NativeWaterSupportPresenceEntry, NativeWaterSupportPresenceRow,
-                                     NativeWaterSupportPresenceReturn,
+                                     NativeWaterSupportPresenceReturn, NativeWaterGuardedBodyReturn,
                                      NativeWaterActivePredicateEntry, NativeWaterActivePredicateResult,
                                      NativeWaterActiveShapeReturn>;
 
@@ -41,6 +41,8 @@ struct WaterDiagnosticCopies {
     const WaterDiagnosticCompletion* completion = nullptr;
     // The callback owner protects the raw physics and record ranges only.
     bool copy_completed_record = false;
+    // Supplied only while the guarded body callback owns the world and row.
+    const NativePhysicsWorldCopy* guarded_body_world = nullptr;
 };
 
 struct WaterDiagnosticCounts {
@@ -64,6 +66,7 @@ struct WaterDiagnosticCounts {
     std::uint64_t active_positive_in_scheduler = 0;
     std::uint64_t active_rows = 0;
     std::uint64_t native_active_rows = 0;
+    std::uint64_t guarded_body_checks = 0;
     std::uint64_t active_row_overflow = 0;
     std::uint64_t same_call_native_selection = 0;
     std::uint64_t same_call_native_row = 0;
@@ -100,6 +103,7 @@ private:
         bool selection_changed = false;
     };
     void reset_call() noexcept;
+    void record_active_check(const ObservedNativeWaterActiveCheck& check) noexcept;
 
     void on(std::monostate, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSchedulerBoundary, const WaterDiagnosticCopies&) noexcept;
@@ -116,6 +120,7 @@ private:
     void on(NativeWaterSupportPresenceEntry, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportPresenceRow, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterSupportPresenceReturn, const WaterDiagnosticCopies&) noexcept;
+    void on(NativeWaterGuardedBodyReturn, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterActivePredicateEntry, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterActivePredicateResult, const WaterDiagnosticCopies&) noexcept;
     void on(NativeWaterActiveShapeReturn, const WaterDiagnosticCopies&) noexcept;

@@ -15,7 +15,7 @@ inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
 inline constexpr auto water_diagnostic_relay_count =
-    selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count;
+    selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count + 1;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
@@ -59,6 +59,11 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
     NativeRangeReader read, void* context) noexcept;
 
 std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_active_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+// Plans the single guarded movement body-return observer.
+std::optional<std::array<FieldRelayCode, 1>> plan_water_guarded_body_relay(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

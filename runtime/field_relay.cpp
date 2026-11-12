@@ -75,6 +75,10 @@ constexpr std::array<Site, water_active_relay_count> water_active_sites{{
     {active_shape_return_negative, 5, {0xc4, 0xc1, 0x78, 0x28, 0xc1}},
 }};
 
+constexpr std::array<Site, 1> water_guarded_body_site{{
+    {guarded_water_body_return, 9, {0x8b, 0x50, 0x54, 0x81, 0xe2, 0, 0, 0, 0x04}},
+}};
+
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
                         std::uint64_t other_begin, std::uint64_t other_end) noexcept
 {
@@ -103,6 +107,7 @@ static_assert(valid_sites(selected_actor_sites));
 static_assert(valid_sites(water_update_sites));
 static_assert(valid_sites(water_presence_sites));
 static_assert(valid_sites(water_active_sites));
+static_assert(valid_sites(water_guarded_body_site));
 static_assert(support_physics_update_call + branch_size == support_physics_update_return);
 static_assert(support_movement_call + branch_size == support_movement_return);
 
@@ -423,6 +428,16 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
         return std::nullopt;
     }
     return relays;
+}
+
+std::optional<std::array<FieldRelayCode, 1>> plan_water_guarded_body_relay(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (!matches_native_water_guarded_body_route(image_base, read, context)) {
+        return std::nullopt;
+    }
+    return plan_relays(water_guarded_body_site, image_base, placements, read, context);
 }
 
 }  // namespace pywel

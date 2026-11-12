@@ -165,7 +165,8 @@ std::optional<std::array<WindowsFieldRelay, water_diagnostic_relay_count>> Windo
         placements.subspan<presence_begin, water_presence_relay_count>(), update_, read_code, code_context);
     const auto active = plan_windows_water_active_relays(
         placements.subspan<active_begin, water_active_relay_count>(), update_, read_code, code_context);
-    if (!selection || !update || !presence || !active) {
+    const auto body = plan_windows_water_guarded_body_relay(placements.last<1>(), update_, read_code, code_context);
+    if (!selection || !update || !presence || !active || !body) {
         return std::nullopt;
     }
     std::array<WindowsFieldRelay, water_diagnostic_relay_count> result{};
@@ -173,6 +174,7 @@ std::optional<std::array<WindowsFieldRelay, water_diagnostic_relay_count>> Windo
     std::ranges::copy(*update, result.begin() + update_begin);
     std::ranges::copy(*presence, result.begin() + presence_begin);
     std::ranges::copy(*active, result.begin() + active_begin);
+    result.back() = body->front();
     return result;
 }
 
