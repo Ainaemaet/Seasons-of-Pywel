@@ -590,6 +590,263 @@ bool verify_water_lifetime_event()
     return !state.event && state.reads == 2;
 }
 
+bool verify_water_lifetime_source()
+{
+    constexpr std::uint64_t stack = 0xb00000, owner = 0x410000, context = 0x420000, world = 0x430000;
+    constexpr std::uint64_t scene = 0x510000, mesh = 0x520000, parent = 0x530000, cold = 0x540000, summer = 0x550000;
+    constexpr std::uint64_t scene_link = 0x560000, scene_header = 0x570028, incoming_link = 0x580000;
+    constexpr std::uint64_t mesh_link = 0x590000, attachment_link = 0x5a0000, components = 0x5b0000;
+    constexpr std::uint64_t path_string = 0x5c0000, path_bytes = 0x5d0000;
+    constexpr std::string_view path = "leveldata/hda/hda_water_river_fixture.pami";
+    constexpr std::array<std::uint8_t, 16> uuid{1, 2, 3, 4};
+    std::array<std::uint8_t, 8> owner_slot{}, owner_table{}, context_link{}, context_slot{}, world_slot{};
+    std::array<std::uint8_t, 0x68> context_bytes{};
+    std::array<std::uint8_t, 0x28> world_bytes{};
+    std::array<std::uint8_t, 0x21c> scene_bytes{};
+    std::array<std::uint8_t, 0x250> mesh_bytes{};
+    std::array<std::uint8_t, 0x1e0> parent_bytes{};
+    std::array<std::uint8_t, 0x30> cold_bytes{}, summer_bytes{};
+    std::array<std::uint8_t, 0x10> scene_owner{}, weak_scene{}, weak_mesh{};
+    std::array<std::uint8_t, 0x16> scene_owner_header{};
+    std::array<std::uint8_t, 8> new_link{}, list{}, string{};
+    std::array<std::uint8_t, path.size() + 1> text{};
+    const auto put = [](auto& dest, std::size_t offset, auto value) {
+        std::memcpy(dest.data() + offset, &value, sizeof(value));
+    };
+    put(owner_slot, 0, owner);
+    put(owner_table, 0, image_base + 0x60e16a0);
+    put(context_link, 0, context);
+    put(context_slot, 0, context);
+    put(world_slot, 0, world);
+    put(context_bytes, 0x60, world);
+    put(world_bytes, 0, image_base + 0x60df460);
+    put(world_bytes, 0x18, image_base + 0x60df198);
+    put(world_bytes, 0x20, image_base + 0x60def90);
+    put(scene_bytes, 0, image_base + 0x590d1b8);
+    put(scene_bytes, 0x78, scene_link);
+    put(scene_bytes, 0x200, uuid);
+    put(scene_bytes, 0x210, components);
+    put(scene_bytes, 0x218, std::uint32_t{1});
+    put(mesh_bytes, 0, image_base + 0x601c330);
+    put(mesh_bytes, 0x60, mesh_link);
+    put(mesh_bytes, 0x138, image_base + 0x6015150);
+    put(mesh_bytes, 0x160, path_string);
+    put(mesh_bytes, 0x168, parent + 0x28);
+    put(mesh_bytes, 0x240, cold);
+    put(mesh_bytes, 0x248, summer);
+    put(parent_bytes, 0, image_base + 0x6096520);
+    put(parent_bytes, 0x28, image_base + 0x6096508);
+    put(parent_bytes, 0x1d8, path_string);
+    parent_bytes[0x58] = 5;
+    put(cold_bytes, 0, image_base + 0x6094e38);
+    put(summer_bytes, 0, image_base + 0x6093528);
+    put(cold_bytes, 0x28, attachment_link);
+    put(summer_bytes, 0x28, attachment_link);
+    cold_bytes[0x16] = summer_bytes[0x16] = 1;
+    put(new_link, 0, scene_link);
+    put(scene_owner, 8, scene_header);
+    put(weak_scene, 8, scene + 0x28);
+    put(weak_mesh, 8, mesh + 0x28);
+    put(list, 0, mesh);
+    put(string, 0, path_bytes);
+    std::memcpy(text.data(), path.data(), path.size());
+
+    const std::array ranges{
+        CopiedNativeBytes{image_base + 0x70ddac8, owner_slot}, CopiedNativeBytes{owner, owner_table},
+        CopiedNativeBytes{owner + 0x340, context_link}, CopiedNativeBytes{image_base + 0x70dc2f0, context_slot},
+        CopiedNativeBytes{image_base + 0x71ac260, world_slot}, CopiedNativeBytes{context, context_bytes},
+        CopiedNativeBytes{world, world_bytes}, CopiedNativeBytes{scene, scene_bytes},
+        CopiedNativeBytes{mesh, mesh_bytes}, CopiedNativeBytes{parent, parent_bytes}, CopiedNativeBytes{cold, cold_bytes},
+        CopiedNativeBytes{summer, summer_bytes}, CopiedNativeBytes{scene_link, scene_owner},
+        CopiedNativeBytes{scene_header, scene_owner_header}, CopiedNativeBytes{incoming_link, new_link},
+        CopiedNativeBytes{mesh_link, weak_scene}, CopiedNativeBytes{attachment_link, weak_mesh},
+        CopiedNativeBytes{components, list}, CopiedNativeBytes{path_string, string}, CopiedNativeBytes{path_bytes, text},
+    };
+    struct Memory {
+        std::span<const CopiedNativeBytes> ranges;
+        std::atomic<unsigned> reads{0};
+    } memory{ranges};
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& memory = *static_cast<Memory*>(context);
+        ++memory.reads;
+        for (const auto& range : memory.ranges) {
+            if (address < range.address || address - range.address > range.bytes.size()) {
+                continue;
+            }
+            const auto offset = static_cast<std::size_t>(address - range.address);
+            if (out.size() <= range.bytes.size() - offset) {
+                std::ranges::copy(range.bytes.subspan(offset, out.size()), out.begin());
+                return out.size();
+            }
+        }
+        return 0;
+    };
+    std::array<PamiResourceLifetime, 2> resources{};
+    std::array<NativeWaterSceneLifetimeTrace::Slot, 2> scenes{};
+    WindowsWaterLifetimeSource source(image_base, {WaterArchiveRoot::base, path, uuid}, resources, scenes, read, &memory,
+                                      WindowsWaterLifetimeSource::WorldEntry::inline_relay);
+    const auto target = source.target();
+    if (!target.observe) {
+        return false;
+    }
+    using Register = std::pair<std::size_t, std::uint64_t>;
+    const auto emit = [&](std::uint32_t rva, std::initializer_list<Register> registers, std::uint64_t flags = 0) {
+        GatewaySnapshot snap{};
+        snap.rip = image_base + rva;
+        snap.rsp = stack;
+        snap.flags = flags;
+        for (const auto& [index, value] : registers) {
+            snap.gpr[index] = value;
+        }
+        target.observe(&snap, target.context);
+    };
+    const auto begin = [&] { emit(water_world_init_capture, {{2, owner}, {10, stack + 0x138}}); };
+    const auto ready = [&] { emit(water_world_ready_capture, {{13, owner}}, 0x40); };
+    NativeWaterWorldOwnerStorage storage{};
+    begin();
+    std::jthread(ready).join();
+    if (memory.reads || source.copy_world(world, storage)) {
+        return false;
+    }
+    begin();
+    ready();
+    const auto observed_world = source.copy_world(world, storage);
+    if (!observed_world || observed_world->generation != 1 || observed_world->world.address != world
+        || source.copy_world(world + 8, storage)) {
+        return false;
+    }
+
+    const auto publish_scene = [&] {
+        emit(water_scene_owner_release, {{1, scene + 0x78}, {2, scene + 0x78}, {5, incoming_link}, {6, scene}});
+        emit(water_scene_owner_retained, {{6, scene}});
+    };
+    const auto cold_identity = [&] { return source.observed_attachment(NativeWaterAttachmentRole::cold); };
+    const auto summer_identity = [&] { return source.observed_attachment(NativeWaterAttachmentRole::summer); };
+    const auto select = [&] { emit(water_mesh_update_selector_return, {{1, mesh}}); };
+    std::jthread([&] {
+        emit(water_pami_construct_capture, {{1, parent}});
+        publish_scene();
+    }).join();
+    select();
+    const auto first_cold = cold_identity();
+    const auto first_summer = summer_identity();
+    if (!first_cold || !first_summer || first_cold->address != cold || first_summer->address != summer
+        || first_cold->source != first_summer->source || first_cold->source.scene_address != scene) {
+        return false;
+    }
+    emit(water_mesh_update_selector_return, {{1, mesh + 8}});
+    if (cold_identity() != first_cold || summer_identity() != first_summer) {
+        return false;
+    }
+    std::jthread([&] { emit(water_cold_cleanup_capture, {{2, cold}}); }).join();
+    if (cold_identity() || summer_identity() != first_summer) {
+        return false;
+    }
+    select();
+    const auto next_cold = cold_identity();
+    if (!next_cold || next_cold->generation <= first_cold->generation || summer_identity() != first_summer) {
+        return false;
+    }
+    emit(water_pami_destroy_capture, {{2, parent}});
+    select();
+    if (cold_identity() || summer_identity()) {
+        return false;
+    }
+    emit(water_pami_construct_capture, {{1, parent}});
+    select();
+    const auto reused = summer_identity();
+    if (!reused || reused->source.resource.generation <= first_summer->source.resource.generation) {
+        return false;
+    }
+    emit(water_scene_remove_capture, {{3, scene}});
+    select();
+    if (cold_identity() || summer_identity()) {
+        return false;
+    }
+    emit(water_world_context_delete_call, {{2, context}});
+    if (source.copy_world(world, storage)) {
+        return false;
+    }
+    begin();
+    ready();
+    source.report_loss();
+    if (source.copy_world(world, storage) || cold_identity() || summer_identity()) {
+        return false;
+    }
+
+    WindowsWaterLifetimeSource wrapped(image_base, {WaterArchiveRoot::base, path, uuid}, resources, scenes, read, &memory,
+                                       WindowsWaterLifetimeSource::WorldEntry::typed_initializer);
+    struct Forwarding {
+        WindowsWaterLifetimeSource& source;
+        void* temporary = nullptr;
+        std::uint64_t configuration = 7;
+        unsigned calls = 0;
+        std::uint8_t result = 1;
+        bool valid = true;
+        bool cancel = false;
+        bool fail = false;
+    } fixture{wrapped};
+    const auto original = [](void* receiver, std::uint8_t mode, void** temporary, std::uint64_t argument,
+                             void* configuration) -> std::uint8_t {
+        auto& data = *reinterpret_cast<Forwarding*>(argument);
+        ++data.calls;
+        NativeWaterWorldOwnerStorage storage{};
+        data.valid &= reinterpret_cast<std::uint64_t>(receiver) == owner && mode == 0xa5
+            && temporary == &data.temporary && configuration == &data.configuration
+            && !data.source.copy_world(world, storage);
+        if (*temporary) {
+            *temporary = nullptr;
+        }
+        if (data.cancel) {
+            const auto target = data.source.target();
+            GatewaySnapshot snap{};
+            snap.rip = image_base + water_world_teardown_call;
+            snap.rsp = stack;
+            snap.gpr[2] = owner;
+            target.observe(&snap, target.context);
+        }
+        if (data.fail) {
+            throw 17;
+        }
+        return data.result;
+    };
+    const auto invoke = [&] {
+        return wrapped.forward_world_initializer(original, reinterpret_cast<void*>(owner), 0xa5,
+            &fixture.temporary, reinterpret_cast<std::uint64_t>(&fixture), &fixture.configuration);
+    };
+    fixture.temporary = &fixture.configuration;
+    if (invoke() != 1 || fixture.temporary || fixture.calls != 1
+        || !wrapped.copy_world(world, storage) || !fixture.valid) {
+        return false;
+    }
+    fixture.result = 2;
+    const auto before_failure = memory.reads.load();
+    if (invoke() != 2 || wrapped.copy_world(world, storage) || memory.reads != before_failure) {
+        return false;
+    }
+    fixture.result = 1;
+    fixture.cancel = true;
+    if (invoke() != 1 || wrapped.copy_world(world, storage)) {
+        return false;
+    }
+    fixture.cancel = false;
+    fixture.fail = true;
+    try {
+        invoke();
+        return false;
+    } catch (int result) {
+        if (result != 17 || wrapped.copy_world(world, storage)) {
+            return false;
+        }
+    }
+    fixture.fail = false;
+    if (invoke() != 1) {
+        return false;
+    }
+    const auto after = wrapped.copy_world(world, storage);
+    return fixture.valid && fixture.calls == 5 && after && after->generation == 2;
+}
+
 bool verify_water_factory_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_factory_route(image_base, ImageFile::read_image, &image)
@@ -683,6 +940,18 @@ bool verify_world_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
                            water_world_context_delete_call, 0x3cf018cu, 0x34eb842u, 0x34ec27cu, 0x3ce9989u}) {
         image.alter(rva);
         if (matches_native_water_world_lifecycle_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    constexpr NativeWaterWorldInitializerRoute expected{image_base + 0x60e16a8, image_base + water_world_initialize};
+    if (inspect_native_water_world_initializer_route(image_base, ImageFile::read_image, &image) != expected
+        || inspect_native_water_world_initializer_route(image_base, NonExecutingImage::read_image, &mapped) != expected) {
+        return false;
+    }
+    for (const auto rva : {0x3ce9afbu, 0x3cea897u, 0x3ceabe1u, 0x3ceafdbu, 0x3ceaff5u}) {
+        image.alter(rva);
+        if (inspect_native_water_world_initializer_route(image_base, ImageFile::read_image, &image)) {
             return false;
         }
     }
@@ -1396,8 +1665,9 @@ int wmain(int argc, wchar_t** argv)
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
     }
-    if (!verify_water_lifetime_plan(image, mapped) || !verify_water_lifetime_event()) {
-        std::puts("The detached native water lifetime relay or origin checks failed.");
+    if (!verify_water_lifetime_plan(image, mapped) || !verify_water_lifetime_event()
+        || !verify_water_lifetime_source()) {
+        std::puts("The detached native water lifetime relay, source, or origin checks failed.");
         return 22;
     }
     if (!verify_water_factory_plan(image, mapped)) {

@@ -1703,6 +1703,42 @@ bool matches_native_water_world_lifecycle_route(
         && matches(0x34ec27c, clear_context) && matches(0x3ce9989, clear_world);
 }
 
+std::optional<NativeWaterWorldInitializerRoute> inspect_native_water_world_initializer_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint8_t fifth_argument[]{
+        0x4c, 0x8b, 0xac, 0x24, 0x60, 0x01, 0, 0, 0x4c, 0x89, 0xa9, 0xd8, 0x05, 0, 0,
+    };
+    constexpr std::uint8_t transfer_argument[]{
+        0x4c, 0x8b, 0xac, 0x24, 0x50, 0x01, 0, 0, 0x49, 0x8b, 0x45, 0,
+        0x49, 0x89, 0x86, 0xd0, 0x05, 0, 0, 0x4d, 0x89, 0x65, 0,
+    };
+    constexpr std::uint8_t fourth_argument[]{
+        0x48, 0x8b, 0x84, 0x24, 0x58, 0x01, 0, 0, 0x48, 0x89, 0x81, 0xb0, 0, 0, 0,
+    };
+    constexpr std::uint8_t final_cleanup[]{
+        0x49, 0x8b, 0x4d, 0, 0x48, 0x85, 0xc9, 0x74, 0x0e, 0x48, 0x8b, 0x01,
+        0xba, 0x01, 0, 0, 0, 0xff, 0x10, 0x49, 0x89, 0x7d, 0,
+    };
+    constexpr std::uint8_t return_tail[]{0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5f, 0x5e, 0x5b, 0xc3};
+    if (!matches_native_water_world_lifecycle_route(image, read, context)
+        || !matches_native_window(image, 0x3ce9afb, fifth_argument, read, context)
+        || !matches_native_window(image, 0x3cea897, transfer_argument, read, context)
+        || !matches_native_window(image, 0x3ceabe1, fourth_argument, read, context)
+        || !matches_native_window(image, 0x3ceafca, final_cleanup, read, context)
+        || !matches_native_window(image, 0x3ceafea, return_tail, read, context)) {
+        return std::nullopt;
+    }
+    return NativeWaterWorldInitializerRoute{image + physics_owner_vtable + 8, image + water_world_initialize};
+}
+
+bool NativeWaterWorldLifetimeTrace::start() noexcept
+{
+    const bool overlap = pending_.has_value() || invocation_.has_value();
+    report_loss();
+    return !overlap;
+}
+
 bool NativeWaterWorldLifetimeTrace::begin(NativeWaterWorldLifecycleBoundary event) noexcept
 {
     constexpr std::uint64_t initializer_frame = 0x138;
@@ -1710,28 +1746,35 @@ bool NativeWaterWorldLifetimeTrace::begin(NativeWaterWorldLifecycleBoundary even
         || event.stack <= initializer_frame) {
         return false;
     }
-    const bool reentered = pending_.has_value();
-    report_loss();
-    if (reentered) {
+    if (!start()) {
         return false;
     }
     pending_ = event;
     return true;
 }
 
+bool NativeWaterWorldLifetimeTrace::matches_pending(
+    NativeWaterWorldLifecycleBoundary begin, NativeWaterWorldLifecycleBoundary end) noexcept
+{
+    constexpr std::uint64_t initializer_frame = 0x138;
+    return end.stack == begin.stack - initializer_frame && end.receiver == begin.receiver && end.thread == begin.thread;
+}
+
 bool NativeWaterWorldLifetimeTrace::complete(NativeWaterWorldLifecycleBoundary event,
                                              const NativeWaterWorldOwnerCopy& copy) noexcept
 {
-    constexpr std::uint64_t initializer_frame = 0x138;
     if (event.rva != water_world_initialized || !pending_) {
         return false;
     }
     const auto begin = *std::exchange(pending_, std::nullopt);
-    if (event.stack != begin.stack - initializer_frame || event.receiver != begin.receiver
-        || copy.owner.address != event.receiver || generation_ == max_address) {
+    return matches_pending(begin, event) && copy.owner.address == event.receiver && publish(copy);
+}
+
+bool NativeWaterWorldLifetimeTrace::publish(const NativeWaterWorldOwnerCopy& copy) noexcept
+{
+    if (generation_ == max_address) {
         return false;
     }
-
     auto world = copy.physics;
     world.generation = generation_ + 1;
     if (!matches_world_lifetime_copy(image_, copy, world)) {
@@ -1742,13 +1785,53 @@ bool NativeWaterWorldLifetimeTrace::complete(NativeWaterWorldLifecycleBoundary e
     return true;
 }
 
+bool NativeWaterWorldLifetimeTrace::capture_completed(
+    NativeWaterWorldLifecycleBoundary event, NativeRangeReader read, void* context) noexcept
+{
+    if (event.rva != water_world_initialized || !pending_) {
+        return false;
+    }
+    if (!matches_pending(*pending_, event)) {
+        pending_.reset();
+        return false;
+    }
+    NativeWaterWorldOwnerStorage storage{};
+    const auto copy = copy_native_water_world_owner(image_, event.receiver, read, context, storage);
+    return complete(event, copy.value_or(NativeWaterWorldOwnerCopy{}));
+}
+
+bool NativeWaterWorldLifetimeTrace::begin_initializer(NativeWaterWorldInitializerInvocation invocation) noexcept
+{
+    if (image_ != pinned_water_image || !invocation.marker || !invocation.receiver || !invocation.thread || !start()) {
+        return false;
+    }
+    invocation_ = invocation;
+    return true;
+}
+
+bool NativeWaterWorldLifetimeTrace::complete_initializer(NativeWaterWorldInitializerInvocation invocation,
+    std::uint8_t result, NativeRangeReader read, void* context) noexcept
+{
+    if (invocation_ != invocation) {
+        return false;
+    }
+    invocation_.reset();
+    if (result != 1) {
+        return false;
+    }
+    NativeWaterWorldOwnerStorage storage{};
+    const auto copy = copy_native_water_world_owner(image_, invocation.receiver, read, context, storage);
+    return copy && publish(*copy);
+}
+
 bool NativeWaterWorldLifetimeTrace::retire(NativeWaterWorldLifecycleBoundary event) noexcept
 {
     if (!event.stack || !event.receiver) {
         return false;
     }
     const bool owner_teardown = event.rva == water_world_teardown_call
-        && ((active_ && event.receiver == active_->owner) || (pending_ && event.receiver == pending_->receiver));
+        && ((active_ && event.receiver == active_->owner) || (pending_ && event.receiver == pending_->receiver)
+            || (invocation_ && event.receiver == invocation_->receiver));
     const bool context_deleted = event.rva == water_world_context_delete_call
         && active_ && event.receiver == active_->context;
     if (!owner_teardown && !context_deleted) {
@@ -1763,6 +1846,7 @@ void NativeWaterWorldLifetimeTrace::report_loss() noexcept
 {
     active_.reset();
     pending_.reset();
+    invocation_.reset();
 }
 
 std::optional<std::uint64_t> NativeWaterWorldLifetimeTrace::active_generation() const noexcept
@@ -1781,6 +1865,16 @@ std::optional<NativePhysicsWorldCopy> NativeWaterWorldLifetimeTrace::current(
         return std::nullopt;
     }
     return world;
+}
+
+std::optional<NativePhysicsWorldCopy> NativeWaterWorldLifetimeTrace::copy_current(
+    std::uint64_t receiver, NativeRangeReader read, void* context, NativeWaterWorldOwnerStorage& storage) const noexcept
+{
+    if (!active_ || receiver != active_->address) {
+        return std::nullopt;
+    }
+    const auto copy = copy_native_water_world_owner(image_, active_->owner, read, context, storage);
+    return copy ? current(generation_, *copy) : std::nullopt;
 }
 
 bool matches_native_water_guarded_body_route(

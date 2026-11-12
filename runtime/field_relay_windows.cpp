@@ -559,6 +559,167 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
     }
 }
 
+WindowsWaterLifetimeSource::WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
+    std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
+    NativeRangeReader read, void* context, WorldEntry world_entry) noexcept
+    : named_(target), world_entry_(world_entry), read_(read), context_(context), pami_(image, pami_slots),
+      scenes_(image, scene_slots), world_(image), binding_(image, read_range, deliver, this)
+{}
+
+FieldGatewayTarget WindowsWaterLifetimeSource::target() noexcept
+{
+    return read_ && !named_.pami_path.empty() ? binding_.target() : FieldGatewayTarget{};
+}
+
+std::size_t WindowsWaterLifetimeSource::read_range(
+    void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
+{
+    const auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+    return source.read_(source.context_, address, bytes);
+}
+
+void WindowsWaterLifetimeSource::clear_mesh() noexcept
+{
+    mesh_.reset();
+    cold_.report_loss();
+    summer_.report_loss();
+}
+
+void WindowsWaterLifetimeSource::report_loss() noexcept
+{
+    const std::lock_guard lock{mutex_};
+    pami_.report_loss();
+    scenes_.report_loss();
+    world_.report_loss();
+    clear_mesh();
+}
+
+std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::observed_attachment(
+    NativeWaterAttachmentRole role) const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return role == NativeWaterAttachmentRole::cold ? cold_.observed() : summer_.observed();
+}
+
+std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_world(
+    std::uint64_t receiver, NativeWaterWorldOwnerStorage& storage) const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return world_.copy_current(receiver, read_, context_, storage);
+}
+
+std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
+    WorldInitializer original, void* owner, std::uint8_t mode, void** transferred, std::uint64_t argument,
+    void* configuration)
+{
+    std::byte marker{};
+    const NativeWaterWorldInitializerInvocation invocation{
+        reinterpret_cast<std::uint64_t>(&marker), reinterpret_cast<std::uint64_t>(owner), GetCurrentThreadId(),
+    };
+    bool observe = false;
+    if (world_entry_ == WorldEntry::typed_initializer && read_) {
+        const std::lock_guard lock{mutex_};
+        observe = world_.begin_initializer(invocation);
+    }
+    const auto complete = [&](std::uint8_t result) {
+        if (observe) {
+            const std::lock_guard lock{mutex_};
+            world_.complete_initializer(invocation, result, read_, context_);
+        }
+    };
+    try {
+        const auto result = original(owner, mode, transferred, argument, configuration);
+        complete(result);
+        return result;
+    } catch (...) {
+        complete(0);
+        throw;
+    }
+}
+
+void WindowsWaterLifetimeSource::select(NativeWaterMeshSelectorReturn event) noexcept
+{
+    NativeWaterSelectorStorage storage;
+    const auto selected = scenes_.capture_selector(event, pami_, read_, context_, storage);
+    if (!selected || selected->source.pami_path != named_.pami_path || selected->source.scene_uuid != named_.scene_uuid) {
+        if (mesh_ && event.mesh == mesh_->mesh_address) {
+            clear_mesh();
+        }
+        return;
+    }
+
+    mesh_ = selected->source.lifetime();
+    if (selected->cold) {
+        cold_.select(selected->source, *selected->cold);
+    } else {
+        cold_.report_loss();
+    }
+    if (selected->summer) {
+        summer_.select(selected->source, *selected->summer);
+    } else {
+        summer_.report_loss();
+    }
+}
+
+void WindowsWaterLifetimeSource::deliver(void* context, const WaterLifetimeGatewayEvent& event) noexcept
+{
+    auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+    const std::lock_guard lock{source.mutex_};
+    const auto object = event.object;
+    const NativeWaterSceneBoundary scene{event.rva, event.stack, object, event.thread};
+    const NativeWaterWorldLifecycleBoundary world{event.rva, event.stack, object, event.thread};
+    switch (event.rva) {
+    case water_world_initialize:
+        if (source.world_entry_ == WorldEntry::inline_relay) {
+            source.world_.begin(world);
+        }
+        break;
+    case water_world_initialized:
+        if (source.world_entry_ == WorldEntry::inline_relay) {
+            source.world_.capture_completed(world, source.read_, source.context_);
+        }
+        break;
+    case water_world_teardown_call:
+    case water_world_context_delete_call:
+        source.world_.retire(world);
+        break;
+    case water_pami_constructed:
+    case water_pami_destroy:
+        if (source.mesh_ && source.mesh_->resource.header > 0x28 && source.mesh_->resource.header - 0x28 == object) {
+            source.clear_mesh();
+        }
+        if (event.rva == water_pami_constructed) {
+            source.pami_.capture_constructed(event.rva, object, source.read_, source.context_);
+        } else {
+            source.pami_.retire(event.rva, object);
+        }
+        break;
+    case water_scene_owner_store:
+    case water_scene_remove:
+    case water_scene_destroy:
+        if (source.mesh_ && source.mesh_->scene_address == object) {
+            source.clear_mesh();
+        }
+        if (event.rva == water_scene_owner_store) {
+            source.scenes_.begin(scene, event.destination, event.link);
+        } else {
+            source.scenes_.retire(scene);
+        }
+        break;
+    case water_scene_owner_retained:
+        source.scenes_.capture_retained(scene, source.read_, source.context_);
+        break;
+    case water_mesh_init_selector_return:
+    case water_mesh_update_selector_return:
+        source.select({event.rva, object});
+        break;
+    default:
+        source.cold_.retire(event.rva, object);
+        source.summer_.retire(event.rva, object);
+        break;
+    }
+}
+
 std::optional<std::array<WindowsFieldRelay, water_lifetime_relay_count>> plan_windows_water_lifetime_relays(
     std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
     NativeRangeReader read, void* context) noexcept

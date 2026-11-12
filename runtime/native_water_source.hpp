@@ -230,6 +230,8 @@ public:
     std::optional<ObservedWaterAttachment> select(const ObservedWaterSource& source,
                                                   NativeWaterAttachmentCopy copy) noexcept;
     std::optional<std::uint64_t> active_generation() const noexcept;
+    // An identity witness for retirement and later fresh-copy matching.
+    std::optional<ObservedWaterAttachment> observed() const noexcept { return active_; }
     std::optional<ObservedWaterAttachment> current(const ObservedWaterSource& source,
                                                    const NativeWaterAttachmentCopy& copy) const noexcept;
     bool retire(std::uint32_t rva, std::uint64_t receiver) noexcept;
@@ -284,6 +286,7 @@ struct NativeWaterWorldLifecycleBoundary {
     std::uint32_t rva;
     std::uint64_t stack;
     std::uint64_t receiver;
+    std::uint32_t thread = 0;
 };
 
 struct NativeWaterWorldOwnerCopy {
@@ -308,6 +311,24 @@ std::optional<NativeWaterWorldOwnerCopy> copy_native_water_world_owner(
 bool matches_native_water_world_lifecycle_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
+struct NativeWaterWorldInitializerRoute {
+    std::uint64_t slot;
+    std::uint64_t original;
+
+    bool operator==(const NativeWaterWorldInitializerRoute&) const = default;
+};
+
+std::optional<NativeWaterWorldInitializerRoute> inspect_native_water_world_initializer_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+struct NativeWaterWorldInitializerInvocation {
+    std::uint64_t marker;
+    std::uint64_t receiver;
+    std::uint32_t thread;
+
+    bool operator==(const NativeWaterWorldInitializerInvocation&) const = default;
+};
+
 // Serialized callbacks from the qualified lifecycle sites. Copies must be
 // owned by the caller for the current observation. A generation describes
 // the observed lifetime and does not retain any native object or byte range.
@@ -317,6 +338,10 @@ public:
 
     bool begin(NativeWaterWorldLifecycleBoundary event) noexcept;
     bool complete(NativeWaterWorldLifecycleBoundary event, const NativeWaterWorldOwnerCopy& copy) noexcept;
+    bool capture_completed(NativeWaterWorldLifecycleBoundary event, NativeRangeReader read, void* context) noexcept;
+    bool begin_initializer(NativeWaterWorldInitializerInvocation invocation) noexcept;
+    bool complete_initializer(NativeWaterWorldInitializerInvocation invocation, std::uint8_t result,
+                              NativeRangeReader read, void* context) noexcept;
     bool retire(NativeWaterWorldLifecycleBoundary event) noexcept;
     void report_loss() noexcept;
 
@@ -324,8 +349,17 @@ public:
     std::optional<std::uint64_t> active_generation() const noexcept;
     std::optional<NativePhysicsWorldCopy> current(std::uint64_t sampled_generation,
                                                   const NativeWaterWorldOwnerCopy& copy) const noexcept;
+    // Call only inside a native scope that protects the current owner and world.
+    // A matching receiver alone does not supply that protection.
+    std::optional<NativePhysicsWorldCopy> copy_current(
+        std::uint64_t receiver, NativeRangeReader read, void* context,
+        NativeWaterWorldOwnerStorage& storage) const noexcept;
 
 private:
+    static bool matches_pending(NativeWaterWorldLifecycleBoundary begin, NativeWaterWorldLifecycleBoundary end) noexcept;
+    bool start() noexcept;
+    bool publish(const NativeWaterWorldOwnerCopy& copy) noexcept;
+
     struct World {
         std::uint64_t owner;
         std::uint64_t context;
@@ -334,6 +368,7 @@ private:
     const std::uint64_t image_;
     std::uint64_t generation_ = 0;
     std::optional<NativeWaterWorldLifecycleBoundary> pending_;
+    std::optional<NativeWaterWorldInitializerInvocation> invocation_;
     std::optional<World> active_;
 };
 

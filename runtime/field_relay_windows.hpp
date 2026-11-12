@@ -5,6 +5,7 @@
 #include "water_diagnostic.hpp"
 #include "season_world.hpp"
 
+#include <mutex>
 
 namespace pywel {
 
@@ -219,6 +220,53 @@ private:
     const NativeRangeReader read_;
     const WaterLifetimeGatewaySink deliver_;
     void* const context_;
+};
+
+// Consumes native lifecycle events synchronously and keeps scalar identities
+// under one lock. The authored name/UUID and storage must outlive the source.
+// The name/UUID select the private diagnostic target; they do not prove delivery
+// from its physical archive root.
+class WindowsWaterLifetimeSource {
+public:
+    enum class WorldEntry { inline_relay, typed_initializer };
+    using WorldInitializer = std::uint8_t (*)(void*, std::uint8_t, void**, std::uint64_t, void*);
+
+    WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
+        std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
+        NativeRangeReader read, void* context, WorldEntry world_entry) noexcept;
+    WindowsWaterLifetimeSource(const WindowsWaterLifetimeSource&) = delete;
+    WindowsWaterLifetimeSource& operator=(const WindowsWaterLifetimeSource&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+    void report_loss() noexcept;
+    // An observation can identify a candidate for a later protected copy.
+    std::optional<ObservedWaterAttachment> observed_attachment(NativeWaterAttachmentRole role) const noexcept;
+    // The caller owns the current native World scope and all copied ranges.
+    std::optional<NativePhysicsWorldCopy> copy_world(std::uint64_t receiver,
+                                                     NativeWaterWorldOwnerStorage& storage) const noexcept;
+    // Forward a call borrowed from the audited initializer slot. Only the
+    // successful native return can publish the World.
+    std::uint8_t forward_world_initializer(WorldInitializer original, void* owner, std::uint8_t mode,
+                                           void** transferred, std::uint64_t argument, void* configuration);
+
+private:
+    static std::size_t read_range(void*, std::uint64_t, std::span<std::uint8_t>) noexcept;
+    static void deliver(void*, const WaterLifetimeGatewayEvent&) noexcept;
+    void select(NativeWaterMeshSelectorReturn event) noexcept;
+    void clear_mesh() noexcept;
+
+    const AuthoredWaterIdentity named_;
+    const WorldEntry world_entry_;
+    const NativeRangeReader read_;
+    void* const context_;
+    mutable std::mutex mutex_;
+    NativeWaterPamiLifetimeTrace pami_;
+    NativeWaterSceneLifetimeTrace scenes_;
+    NativeWaterWorldLifetimeTrace world_;
+    NativeWaterAttachmentLifetimeTrace cold_{NativeWaterAttachmentRole::cold};
+    NativeWaterAttachmentLifetimeTrace summer_{NativeWaterAttachmentRole::summer};
+    std::optional<NativeWaterSceneLifetime> mesh_;
+    WindowsWaterLifetimeGatewayBinding binding_;
 };
 
 std::optional<std::array<WindowsFieldRelay, water_lifetime_relay_count>> plan_windows_water_lifetime_relays(
