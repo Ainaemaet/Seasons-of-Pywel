@@ -12,7 +12,7 @@ constexpr std::uint64_t image_base_pinned = 0x140000000;
 constexpr std::uint64_t image_end_pinned = image_base_pinned + 0x13cc4000;
 constexpr std::size_t branch_size = 5;
 
-enum class ReplayKind { plain, call, rip_data, store_before_observation };
+enum class ReplayKind { plain, call, rip_data, before_observation };
 
 struct Site {
     std::uint32_t rva;
@@ -84,9 +84,31 @@ constexpr std::array<Site, water_factory_relay_count> water_factory_sites{{
     {water_factory_world_capture, 7, {0x48, 0x8d, 0x95, 0xe0, 0, 0, 0}},
     {water_factory_world_return, 6, {0x48, 0x8b, 0x00, 0x48, 0x89, 0x06}},
     {water_factory_proxy_return, 7, {0x48, 0x8b, 0x9d, 0xc8, 0, 0, 0}},
-    {water_cold_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::store_before_observation},
-    {water_cold_alternate_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::store_before_observation},
-    {water_summer_token_store, 7, {0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46, 0x08}, ReplayKind::store_before_observation},
+    {water_cold_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::before_observation},
+    {water_cold_alternate_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::before_observation},
+    {water_summer_token_store, 7, {0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46, 0x08}, ReplayKind::before_observation},
+}};
+
+constexpr std::array<Site, water_lifetime_relay_count> water_lifetime_sites{{
+    {water_world_init_capture, 6, {0x4c, 0x8b, 0xf1, 0x45, 0x33, 0xff}},
+    {water_world_ready_capture, 7, {0x49, 0x8b, 0x4d, 0x00, 0x48, 0x85, 0xc9}, ReplayKind::before_observation},
+    {water_world_teardown_call, 5, {0xe8, 0x59, 0x05, 0x00, 0x00}, ReplayKind::call, 0x3ce96c0},
+    {water_world_context_delete_call, 5, {0xe8, 0x23, 0x65, 0x7c, 0xff}, ReplayKind::call, 0x34ec0e0},
+    {water_pami_construct_capture, 7, {0x48, 0x89, 0xbb, 0xf8, 0x01, 0x00, 0x00}, ReplayKind::before_observation},
+    {water_pami_destroy_capture, 6, {0x48, 0x89, 0xce, 0x45, 0x31, 0xe4}},
+    {water_scene_owner_release, 5, {0xe8, 0x1a, 0xd7, 0xae, 0xfc}, ReplayKind::call, 0x3d8120},
+    {water_scene_owner_retained, 7, {0x48, 0x8b, 0x9f, 0x30, 0x02, 0x00, 0x00}},
+    {water_scene_remove_capture, 6, {0x48, 0x8b, 0xf2, 0x48, 0x8b, 0xf9}},
+    {water_scene_destroy_capture, 5, {0x8b, 0xf2, 0x48, 0x8b, 0xf9}},
+    {water_mesh_init_selector_capture, 5, {0xe8, 0x5f, 0x11, 0x00, 0x00}, ReplayKind::call, 0x36e4960},
+    {water_mesh_update_selector_return, 6, {0x48, 0x8b, 0x0f, 0x48, 0x85, 0xc9}},
+    {water_mesh_release_primary, 5, {0xe8, 0xbc, 0x34, 0xcf, 0xfc}, ReplayKind::call, 0x3d7fa0},
+    {water_mesh_release_companion, 5, {0xe8, 0x73, 0x34, 0xcf, 0xfc}, ReplayKind::call, 0x3d7fa0},
+    {water_mesh_destroy_capture, 5, {0x89, 0xd7, 0x48, 0x89, 0xcb}},
+    {water_cold_cleanup_capture, 7, {0x48, 0x8b, 0x91, 0xb0, 0x01, 0x00, 0x00}},
+    {water_summer_cleanup_capture, 7, {0x48, 0x8b, 0x99, 0xb8, 0x01, 0x00, 0x00}},
+    {water_cold_destroy_capture, 5, {0x89, 0xd7, 0x48, 0x89, 0xcb}},
+    {water_summer_destroy_capture, 5, {0x89, 0xd3, 0x48, 0x89, 0xcf}},
 }};
 
 constexpr std::array<Site, 1> water_guarded_body_site{{
@@ -123,6 +145,7 @@ static_assert(valid_sites(water_presence_sites));
 static_assert(valid_sites(water_active_sites));
 static_assert(valid_sites(water_guarded_body_site));
 static_assert(valid_sites(water_factory_sites));
+static_assert(valid_sites(water_lifetime_sites));
 static_assert(support_physics_update_call + branch_size == support_physics_update_return);
 static_assert(support_movement_call + branch_size == support_movement_return);
 
@@ -161,9 +184,9 @@ bool encode_branch(std::span<std::uint8_t, branch_size> bytes, std::uint8_t opco
 bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldRelayCode& code) noexcept
 {
     const bool call = site.kind == ReplayKind::call;
-    const bool observe_after_store = site.kind == ReplayKind::store_before_observation;
-    const auto prefix = observe_after_store ? site.size : std::uint8_t{0};
-    const auto replay_prefix = call || observe_after_store ? std::size_t{0} : site.size;
+    const bool observe_after_replay = site.kind == ReplayKind::before_observation;
+    const auto prefix = observe_after_replay ? site.size : std::uint8_t{0};
+    const auto replay_prefix = call || observe_after_replay ? std::size_t{0} : site.size;
     const auto resume_size = replay_prefix + (call ? branch_size : 1);
     if (placement.site_rva != site.rva || placement.replay_offset == 0
         || placement.replay_offset > placement.capacity || prefix > placement.capacity - placement.replay_offset
@@ -456,6 +479,21 @@ std::optional<std::array<FieldRelayCode, water_factory_relay_count>> plan_water_
         return std::nullopt;
     }
     return plan_relays(water_factory_sites, image_base, placements, read, context);
+}
+
+std::optional<std::array<FieldRelayCode, water_lifetime_relay_count>> plan_water_lifetime_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements, NativeRangeReader read,
+    void* context) noexcept
+{
+    constexpr std::array<std::uint8_t, 2> ready_without_cleanup{0x74, 0x0e};
+    if (!matches_native_water_world_lifecycle_route(image_base, read, context)
+        || !matches_native_water_pami_lifecycle_route(image_base, read, context)
+        || !matches_native_water_scene_lifecycle_route(image_base, read, context)
+        || !matches_native_water_attachment_lifecycle_route(image_base, read, context)
+        || !match_original(water_world_ready_capture + 7, ready_without_cleanup, read, context)) {
+        return std::nullopt;
+    }
+    return plan_relays(water_lifetime_sites, image_base, placements, read, context);
 }
 
 std::optional<std::array<FieldRelayCode, 1>> plan_water_guarded_body_relay(

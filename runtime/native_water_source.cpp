@@ -19,8 +19,6 @@ bool matches_native_window(std::uint64_t image, std::uint32_t rva, const std::ui
 }
 
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
-constexpr std::uint32_t mesh_init_selector_return = 0x36e37f9;
-constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
 constexpr std::uint32_t cold_cleanup_queue_call = 0x10912944;
 constexpr std::uint32_t summer_cleanup_queue_call = 0x109992b9;
 constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
@@ -183,7 +181,7 @@ using native_bytes::value_at;
 
 bool is_mesh_selector_return(std::uint32_t rva) noexcept
 {
-    return rva == mesh_init_selector_return || rva == mesh_update_selector_return;
+    return rva == water_mesh_init_selector_return || rva == water_mesh_update_selector_return;
 }
 
 bool has_client_actor_vtable(CopiedNativeBytes actor, std::uint64_t image_base) noexcept
@@ -1398,6 +1396,47 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         }
     }
     return route;
+}
+
+std::optional<NativeWaterWorldOwnerCopy> copy_native_water_world_owner(
+    std::uint64_t image, std::uint64_t owner, NativeRangeReader read, void* context,
+    NativeWaterWorldOwnerStorage& storage) noexcept
+{
+    constexpr std::uint64_t owner_context_offset = 0x340;
+    if (image != pinned_water_image || !read || !owner || owner > max_address - owner_context_offset - 7) {
+        return std::nullopt;
+    }
+    const auto copy = [&](std::uint64_t address, auto& bytes) {
+        return address && address <= max_address - (bytes.size() - 1)
+            && read(context, address, bytes) == bytes.size();
+    };
+    const auto owner_slot = image + physics_owner_slot;
+    const auto context_slot = image + physics_context_slot;
+    const auto fallback_slot = image + fallback_world_slot;
+    const auto context_link = owner + owner_context_offset;
+    if (!copy(owner_slot, storage.published_owner)
+        || value_at<std::uint64_t>(storage.published_owner, 0) != owner
+        || !copy(owner, storage.owner) || value_at<std::uint64_t>(storage.owner, 0) != image + physics_owner_vtable
+        || !copy(context_link, storage.context_link) || !copy(context_slot, storage.context_slot)) {
+        return std::nullopt;
+    }
+    const auto native_context = value_at<std::uint64_t>(storage.context_slot, 0);
+    if (native_context != value_at<std::uint64_t>(storage.context_link, 0)
+        || !copy(native_context, storage.context) || !copy(fallback_slot, storage.fallback_slot)) {
+        return std::nullopt;
+    }
+    const auto world = value_at<std::uint64_t>(storage.fallback_slot, 0);
+    if (world != value_at<std::uint64_t>(storage.context, 0x60) || !copy(world, storage.world)
+        || value_at<std::uint64_t>(storage.world, 0) != image + world_vtable
+        || value_at<std::uint64_t>(storage.world, 0x18) != image + world_factory_vtable
+        || value_at<std::uint64_t>(storage.world, 0x20) != image + world_membership_vtable) {
+        return std::nullopt;
+    }
+    return NativeWaterWorldOwnerCopy{
+        {owner_slot, storage.published_owner}, {owner, storage.owner}, {context_link, storage.context_link},
+        {0, {context_slot, storage.context_slot}, {native_context, storage.context},
+         {fallback_slot, storage.fallback_slot}, {world, storage.world}},
+    };
 }
 
 bool matches_native_water_world_lifecycle_route(

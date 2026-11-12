@@ -79,6 +79,8 @@ struct ObservedWaterSource {
     }
 };
 
+inline constexpr std::uint32_t water_mesh_init_selector_return = 0x36e37f9;
+inline constexpr std::uint32_t water_mesh_update_selector_return = 0x36e3d31;
 inline constexpr std::uint32_t water_scene_owner_store = 0x38eaa09;
 inline constexpr std::uint32_t water_scene_owner_retained = 0x38eaa1e;
 inline constexpr std::uint32_t water_scene_remove = 0x3de6500;
@@ -255,6 +257,18 @@ struct NativeWaterWorldOwnerCopy {
     CopiedNativeBytes context_link;
     NativePhysicsWorldCopy physics;
 };
+
+struct NativeWaterWorldOwnerStorage {
+    std::array<std::uint8_t, 8> published_owner, owner, context_link, context_slot, fallback_slot;
+    std::array<std::uint8_t, 0x68> context;
+    std::array<std::uint8_t, 0x28> world;
+};
+
+// Call only while the native callback owner protects the World and context.
+// The returned views are valid while the supplied storage remains unchanged.
+std::optional<NativeWaterWorldOwnerCopy> copy_native_water_world_owner(
+    std::uint64_t image, std::uint64_t owner, NativeRangeReader read, void* context,
+    NativeWaterWorldOwnerStorage& storage) noexcept;
 
 bool matches_native_water_world_lifecycle_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;

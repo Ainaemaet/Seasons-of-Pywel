@@ -188,6 +188,43 @@ std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_win
     std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
     NativeRangeReader read, void* context) noexcept;
 
+struct WaterLifetimeGatewayEvent {
+    std::uint32_t rva;
+    std::uint32_t thread;
+    std::uint64_t stack;
+    std::uint64_t object;
+    // Scene owner reassignment only. Zero link invalidates the prior owner.
+    std::uint64_t destination = 0;
+    std::uint64_t link = 0;
+};
+
+using WaterLifetimeGatewaySink = void (*)(void*, const WaterLifetimeGatewayEvent&) noexcept;
+
+// The sink receives scalars synchronously on the originating thread. It
+// must take protected copies before returning and serialize shared lifetimes.
+class WindowsWaterLifetimeGatewayBinding {
+public:
+    WindowsWaterLifetimeGatewayBinding(std::uint64_t image, NativeRangeReader read, WaterLifetimeGatewaySink deliver,
+                                        void* context) noexcept
+        : image_(image), read_(read), deliver_(deliver), context_(context) {}
+    WindowsWaterLifetimeGatewayBinding(const WindowsWaterLifetimeGatewayBinding&) = delete;
+    WindowsWaterLifetimeGatewayBinding& operator=(const WindowsWaterLifetimeGatewayBinding&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+
+private:
+    static void observe(const GatewaySnapshot*, void*) noexcept;
+
+    const std::uint64_t image_;
+    const NativeRangeReader read_;
+    const WaterLifetimeGatewaySink deliver_;
+    void* const context_;
+};
+
+std::optional<std::array<WindowsFieldRelay, water_lifetime_relay_count>> plan_windows_water_lifetime_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept;
+
 std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;

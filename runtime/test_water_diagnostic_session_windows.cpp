@@ -447,6 +447,149 @@ bool verify_water_factory_plan(ImageFile& image, NonExecutingImage& mapped)
     return registered.retire() && pages.release() && exact_ranges;
 }
 
+bool verify_water_lifetime_plan(ImageFile& image, NonExecutingImage& mapped)
+{
+    constexpr std::array sites{
+        water_world_init_capture, water_world_ready_capture, water_world_teardown_call,
+        water_world_context_delete_call, water_pami_construct_capture, water_pami_destroy_capture,
+        water_scene_owner_release, water_scene_owner_retained, water_scene_remove_capture,
+        water_scene_destroy_capture, water_mesh_init_selector_capture, water_mesh_update_selector_return,
+        water_mesh_release_primary, water_mesh_release_companion, water_mesh_destroy_capture,
+        water_cold_cleanup_capture, water_summer_cleanup_capture, water_cold_destroy_capture, water_summer_destroy_capture,
+    };
+    WindowsFieldGatewayPages pages;
+    if (!pages.reserve(image_base, image.image_bytes(), sites.size())) {
+        return false;
+    }
+    std::array<WindowsFieldRelayPlacement, water_lifetime_relay_count> placements{};
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto placement = pages.placement(i, sites[i]);
+        if (!placement) {
+            return false;
+        }
+        placements[i] = *placement;
+    }
+
+    const FieldGatewayTarget quiet{[](const GatewaySnapshot*, void*) noexcept {}, nullptr};
+    const auto plan = plan_windows_water_lifetime_relays(image_base, placements, quiet, ImageFile::read_image, &image);
+    const auto mapped_plan = plan_windows_water_lifetime_relays(image_base, placements, quiet, NonExecutingImage::read_image, &mapped);
+    if (!plan || !mapped_plan) {
+        return false;
+    }
+    for (auto changed : {water_world_ready_capture + 7, water_scene_destroy_capture}) {
+        image.alter(changed);
+        const bool refused = !plan_windows_water_lifetime_relays(image_base, placements, quiet, ImageFile::read_image, &image);
+        image.alter(0);
+        if (!refused) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < plan->size(); ++i) {
+        const auto& relay = (*plan)[i];
+        const auto& code = relay.code;
+        const auto& loaded = (*mapped_plan)[i].code;
+        const bool prefix = sites[i] == water_world_ready_capture || sites[i] == water_pami_construct_capture;
+        if (code.site != image_base + sites[i] || code.original != loaded.original
+            || code.redirect != loaded.redirect || code.resume != loaded.resume
+            || (code.prefix_size != 0) != prefix || relay.image.prefix.has_value() != prefix) {
+            return false;
+        }
+    }
+    FieldGatewayRegistrationSet registered(pages.registry());
+    if (!registered.prepare(*plan)) {
+        registered.retire();
+        return false;
+    }
+    bool exact_ranges = true;
+    for (const auto& relay : *plan) {
+        const auto lookup = [&](const GatewayUnwindRange& range) {
+            DWORD64 base = 0;
+            const auto* fn = RtlLookupFunctionEntry(relay.gateway + range.begin, &base, nullptr);
+            return fn && base == relay.gateway && fn->BeginAddress == range.begin && fn->EndAddress == range.end;
+        };
+        exact_ranges = exact_ranges && (!relay.image.prefix || lookup(*relay.image.prefix))
+            && std::ranges::all_of(relay.image.ranges, lookup);
+    }
+    return registered.retire() && pages.release() && exact_ranges;
+}
+
+bool verify_water_lifetime_event()
+{
+    constexpr std::uint64_t owner = 0x410000, source = 0x610000, stack = 0xb00000, link = 0x630000;
+    struct State {
+        std::optional<WaterLifetimeGatewayEvent> event;
+        unsigned reads = 0;
+        bool readable = true;
+    } state;
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> dest) noexcept -> std::size_t {
+        auto& state = *static_cast<State*>(context);
+        ++state.reads;
+        if (address != source || dest.size() != sizeof(link) || !state.readable) {
+            return 0;
+        }
+        const auto value = link;
+        std::memcpy(dest.data(), &value, sizeof(value));
+        return dest.size();
+    };
+    const auto sink = [](void* context, const WaterLifetimeGatewayEvent& event) noexcept {
+        static_cast<State*>(context)->event = event;
+    };
+    WindowsWaterLifetimeGatewayBinding binding(image_base, read, sink, &state);
+    const auto target = binding.target();
+    GatewaySnapshot snapshot{};
+    snapshot.rsp = stack;
+    const auto emit = [&](std::uint32_t rva) {
+        snapshot.rip = image_base + rva;
+        state.event.reset();
+        target.observe(&snapshot, target.context);
+    };
+
+    snapshot.gpr[2] = owner;
+    snapshot.gpr[10] = stack + 0x138;
+    emit(water_world_init_capture);
+    if (!state.event || state.event->thread != GetCurrentThreadId()
+        || state.event->rva != water_world_initialize || state.event->stack != stack + 0x138
+        || state.event->object != owner) {
+        return false;
+    }
+    snapshot.gpr[10] -= 8;
+    emit(water_world_init_capture);
+    if (state.event) {
+        return false;
+    }
+
+    snapshot.gpr[13] = owner;
+    snapshot.flags = 0x40;
+    emit(water_world_ready_capture);
+    if (state.event) {
+        return false;
+    }
+    snapshot.gpr[2] = 0;
+    emit(water_world_ready_capture);
+    if (!state.event || state.event->rva != water_world_initialized
+        || state.event->object != owner || state.event->stack != stack) {
+        return false;
+    }
+
+    snapshot.gpr[1] = owner + 0x78;
+    snapshot.gpr[2] = owner + 0x78;
+    snapshot.gpr[5] = source;
+    snapshot.gpr[6] = owner;
+    emit(water_scene_owner_release);
+    if (!state.event || state.event->rva != water_scene_owner_store || state.event->object != owner
+        || state.event->destination != owner + 0x78 || state.event->link != link || state.reads != 1) {
+        return false;
+    }
+    state.readable = false;
+    emit(water_scene_owner_release);
+    if (!state.event || state.event->link || state.reads != 2) {
+        return false;
+    }
+    snapshot.gpr[2] = owner;
+    emit(water_scene_owner_release);
+    return !state.event && state.reads == 2;
+}
+
 bool verify_water_factory_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_factory_route(image_base, ImageFile::read_image, &image)
@@ -571,6 +714,34 @@ bool verify_world_lifetime()
          {image_base + 0x71ac260, fallback_slot}, {world, world_bytes}},
     };
 
+    const std::array inputs{copies.published_owner, copies.owner, copies.context_link,
+        copies.physics.context_slot, copies.physics.context, copies.physics.fallback_slot,
+        CopiedNativeBytes{world, std::span(world_bytes).first(0x28)}};
+    struct Reader {
+        std::span<const CopiedNativeBytes> copies;
+        unsigned reads = 0;
+    } reader{inputs};
+    const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        auto& reader = *static_cast<Reader*>(context);
+        ++reader.reads;
+        for (const auto& copy : reader.copies) {
+            if (copy.address == address && copy.bytes.size() == bytes.size()) {
+                std::ranges::copy(copy.bytes, bytes.begin());
+                return bytes.size();
+            }
+        }
+        return 0;
+    };
+    NativeWaterWorldOwnerStorage storage{};
+    if (copy_native_water_world_owner(image_base, owner + 8, read, &reader, storage) || reader.reads != 1) {
+        return false;
+    }
+    reader.reads = 0;
+    const auto owned = copy_native_water_world_owner(image_base, owner, read, &reader, storage);
+    if (!owned || reader.reads != 7 || owned->physics.generation || owned->physics.world.address != world) {
+        return false;
+    }
+
     NativeWaterWorldLifetimeTrace trace(image_base);
     const NativeWaterWorldLifecycleBoundary enter{water_world_initialize, stack, owner};
     const NativeWaterWorldLifecycleBoundary complete{water_world_initialized, stack - 0x138, owner};
@@ -588,7 +759,7 @@ bool verify_world_lifetime()
     }
 
     put(owner_context, 0, context);
-    if (!trace.begin(enter) || !trace.complete(complete, copies) || trace.active_generation() != 1
+    if (!trace.begin(enter) || !trace.complete(complete, *owned) || trace.active_generation() != 1
         || trace.retire({teardown.rva, stack, owner + 8})) {
         return false;
     }
@@ -1224,6 +1395,10 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_water_lifetime_plan(image, mapped) || !verify_water_lifetime_event()) {
+        std::puts("The detached native water lifetime relay or origin checks failed.");
+        return 22;
     }
     if (!verify_water_factory_plan(image, mapped)) {
         std::puts("The detached factory relays, return addresses or store unwind plan failed.");

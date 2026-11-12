@@ -452,6 +452,120 @@ std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_win
     return generate_relay_plan(plan_water_factory_relays, image, placements, target, read, context);
 }
 
+FieldGatewayTarget WindowsWaterLifetimeGatewayBinding::target() noexcept
+{
+    return image_ == 0x140000000 && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
+{
+    const auto& binding = *static_cast<WindowsWaterLifetimeGatewayBinding*>(context);
+    if (!snapshot || !snapshot->rsp || snapshot->rip < binding.image_
+        || snapshot->rip - binding.image_ > std::numeric_limits<std::uint32_t>::max()) {
+        return;
+    }
+
+    const auto& gpr = snapshot->gpr;
+    const auto rva = static_cast<std::uint32_t>(snapshot->rip - binding.image_);
+    WaterLifetimeGatewayEvent event{rva, GetCurrentThreadId(), snapshot->rsp, gpr[2]};
+    switch (rva) {
+    case water_world_init_capture:
+        // The native prologue retains its entry RSP in R11.
+        if (gpr[10] <= snapshot->rsp || gpr[10] - snapshot->rsp != 0x138) {
+            return;
+        }
+        event.rva = water_world_initialize;
+        event.stack = gpr[10];
+        break;
+    case water_world_ready_capture:
+        // The executed test must send the native branch directly to AL=1.
+        if (gpr[2] || !(snapshot->flags & 0x40)) {
+            return;
+        }
+        event.rva = water_world_initialized;
+        event.object = gpr[13];
+        break;
+    case water_world_teardown_call:
+    case water_world_context_delete_call:
+    case water_mesh_release_primary:
+    case water_mesh_release_companion:
+        break;
+    case water_pami_construct_capture:
+        event.rva = water_pami_constructed;
+        event.object = gpr[1];
+        break;
+    case water_pami_destroy_capture:
+        event.rva = water_pami_destroy;
+        break;
+    case water_scene_owner_release: {
+        constexpr std::uint64_t owner_offset = 0x78;
+        const auto scene = gpr[6];
+        const auto source = gpr[5];
+        const auto destination = gpr[1];
+        if (!scene || scene > std::numeric_limits<std::uint64_t>::max() - owner_offset - 7
+            || destination != scene + owner_offset || gpr[2] != destination || source == destination) {
+            return;
+        }
+        event.rva = water_scene_owner_store;
+        event.object = scene;
+        event.destination = destination;
+        std::array<std::uint8_t, 8> link{};
+        if (source && source <= std::numeric_limits<std::uint64_t>::max() - 7
+            && binding.read_(binding.context_, source, link) == link.size()) {
+            event.link = native_bytes::value_at<std::uint64_t>(link, 0);
+        }
+        break;
+    }
+    case water_scene_owner_retained:
+        event.object = gpr[6];
+        break;
+    case water_scene_remove_capture:
+        event.rva = water_scene_remove;
+        event.object = gpr[3];
+        break;
+    case water_scene_destroy_capture:
+        event.rva = water_scene_destroy;
+        break;
+    case water_mesh_init_selector_capture:
+        if (gpr[2] != gpr[1]) {
+            return;
+        }
+        event.rva = water_mesh_init_selector_return;
+        event.object = gpr[1];
+        break;
+    case water_mesh_update_selector_return:
+        event.object = gpr[1];
+        break;
+    case water_mesh_destroy_capture:
+        event.rva = water_mesh_destroy;
+        break;
+    case water_cold_cleanup_capture:
+        event.rva = water_cold_cleanup;
+        break;
+    case water_summer_cleanup_capture:
+        event.rva = water_summer_cleanup;
+        break;
+    case water_cold_destroy_capture:
+        event.rva = water_cold_destroy;
+        break;
+    case water_summer_destroy_capture:
+        event.rva = water_summer_destroy;
+        break;
+    default:
+        return;
+    }
+    if (event.object) {
+        binding.deliver_(binding.context_, event);
+    }
+}
+
+std::optional<std::array<WindowsFieldRelay, water_lifetime_relay_count>> plan_windows_water_lifetime_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_lifetime_relays, image, placements, target, read, context);
+}
+
 std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept
