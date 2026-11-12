@@ -13,7 +13,12 @@ namespace {
 
 constexpr std::uint64_t relative_limit = std::numeric_limits<std::int32_t>::max();
 constexpr auto range_count = std::tuple_size_v<decltype(GeneratedFieldGateway::ranges)>;
-using FunctionTable = std::array<RUNTIME_FUNCTION, range_count>;
+using FunctionTable = std::array<RUNTIME_FUNCTION, range_count + 1>;
+
+struct PreparedFunctionTable {
+    FunctionTable entries{};
+    DWORD count = 0;
+};
 
 void* reserve_between(std::uint64_t lower, std::uint64_t upper, std::uint64_t granularity,
                       std::size_t bytes) noexcept
@@ -46,23 +51,38 @@ void* reserve_between(std::uint64_t lower, std::uint64_t upper, std::uint64_t gr
     return nullptr;
 }
 
-std::optional<FunctionTable> make_function_table(const WindowsFieldRelay& relay,
-                                                 std::uint32_t capacity) noexcept
+std::optional<PreparedFunctionTable> make_function_table(const WindowsFieldRelay& relay,
+                                                         std::uint32_t capacity) noexcept
 {
     const auto& image = relay.image;
     if (image.used < 4 || image.used > image.bytes.size() || image.used > capacity) {
         return std::nullopt;
     }
-    FunctionTable functions{};
+    PreparedFunctionTable functions{};
     std::uint32_t previous_end = 0;
-    for (std::size_t i = 0; i < functions.size(); ++i) {
-        const auto range = image.ranges[i];
-        if (range.begin < previous_end || range.end <= range.begin || range.end > image.used
+    const auto append = [&](const GatewayUnwindRange& range) {
+        if (range.begin != previous_end || range.end <= range.begin || range.end > image.used
             || (range.unwind & 3) != 0 || range.unwind > image.used - 4) {
+            return false;
+        }
+        functions.entries[functions.count++] = {range.begin, range.end, range.unwind};
+        previous_end = range.end;
+        return true;
+    };
+    const auto prefix_size = relay.code.prefix_size;
+    if (image.prefix.has_value() != (prefix_size != 0)) {
+        return std::nullopt;
+    }
+    if (image.prefix && (prefix_size != relay.code.site_size || prefix_size > relay.code.original.size()
+        || image.prefix->end != prefix_size || !append(*image.prefix)
+        || relay.code.replay_size != 1 || relay.code.resume[0] != 0xc3
+        || !std::ranges::equal(std::span(image.bytes).first(prefix_size), std::span(relay.code.original).first(prefix_size)))) {
+        return std::nullopt;
+    }
+    for (const auto& range : image.ranges) {
+        if (!append(range)) {
             return std::nullopt;
         }
-        functions[i] = {range.begin, range.end, range.unwind};
-        previous_end = range.end;
     }
     const auto replay = image.ranges.back();
     if (relay.code.replay != relay.gateway + replay.begin || relay.code.replay_size != replay.end - replay.begin
@@ -149,10 +169,10 @@ bool WindowsFieldGatewayPages::add(void* context, std::size_t slot, const Window
         return false;
     }
     std::memcpy(page, relay.image.bytes.data(), relay.image.used);
-    std::memcpy(table, functions->data(), sizeof(FunctionTable));
+    std::memcpy(table, functions->entries.data(), sizeof(FunctionTable));
     if (!VirtualProtect(page, pages.page_bytes_, PAGE_EXECUTE_READ, &previous)
         || !FlushInstructionCache(GetCurrentProcess(), page, relay.image.used)
-        || !RtlAddFunctionTable(table, static_cast<DWORD>(functions->size()), relay.gateway)) {
+        || !RtlAddFunctionTable(table, functions->count, relay.gateway)) {
         return false;
     }
     ++pages.registered_;

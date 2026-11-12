@@ -21,9 +21,6 @@ bool matches_native_window(std::uint64_t image, std::uint32_t rva, const std::ui
 constexpr std::uint32_t scene_init_return = 0x3df53e4;
 constexpr std::uint32_t mesh_init_selector_return = 0x36e37f9;
 constexpr std::uint32_t mesh_update_selector_return = 0x36e3d31;
-constexpr std::uint32_t cold_token_store = 0x3a03ba9;
-constexpr std::uint32_t cold_alternate_token_store = 0x3a04143;
-constexpr std::uint32_t summer_count_increment = 0x3a316f4;
 constexpr std::uint32_t cold_cleanup_queue_call = 0x10912944;
 constexpr std::uint32_t summer_cleanup_queue_call = 0x109992b9;
 constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
@@ -996,8 +993,8 @@ std::optional<ObservedWaterToken> match_native_water_token_write(
 {
     const auto rva = copy.executed_store_rva;
     const bool typed_store = selected.role == NativeWaterAttachmentRole::cold
-        ? rva == cold_token_store || rva == cold_alternate_token_store
-        : selected.role == NativeWaterAttachmentRole::summer && rva == summer_count_increment;
+        ? rva == water_cold_token_store || rva == water_cold_alternate_token_store
+        : selected.role == NativeWaterAttachmentRole::summer && rva == water_summer_count_increment;
     if (!typed_store || selected.generation == 0 || copy.attachment_generation != selected.generation
         || copy.creation_id == 0
         || !matches_owned_attachment_token(selected, copy.factory_result, copy.attachment, copy.appended_token, std::nullopt)) {
@@ -1144,13 +1141,13 @@ bool NativeWaterFactoryTrace::begin(std::uint32_t rva, std::uint64_t stack, std:
     std::uint32_t store_rva;
     switch (rva) {
     case water_cold_factory_call:
-        store_rva = cold_token_store;
+        store_rva = water_cold_token_store;
         break;
     case water_cold_alternate_factory_call:
-        store_rva = cold_alternate_token_store;
+        store_rva = water_cold_alternate_token_store;
         break;
     case water_summer_factory_call:
-        store_rva = summer_count_increment;
+        store_rva = water_summer_count_increment;
         break;
     default:
         return false;
@@ -1169,6 +1166,45 @@ bool NativeWaterFactoryTrace::begin(std::uint32_t rva, std::uint64_t stack, std:
     pending_ = Pending{selected, store_rva, cold ? cold_shared_factory_return : summer_shared_factory_return,
                        stack, proxy_stack, proxy_stack - world_factory_frame};
     return true;
+}
+
+std::optional<NativeWaterFactoryFrame> NativeWaterFactoryTrace::frame(std::uint32_t rva, std::uint64_t stack) const noexcept
+{
+    if (!pending_) {
+        return std::nullopt;
+    }
+    const auto& pending = *pending_;
+    switch (pending.stage) {
+    case Stage::proxy_call:
+        if (rva == water_factory_proxy_call && stack == pending.proxy_stack) {
+            return NativeWaterFactoryFrame{
+                stack + proxy_output_offset, stack + shared_factory_frame - 8,
+                pending.selected.role == NativeWaterAttachmentRole::cold ? pending.root_stack - 8 : 0,
+            };
+        }
+        break;
+    case Stage::world_call:
+        if (rva == water_factory_world_call && stack == pending.world_stack) {
+            return NativeWaterFactoryFrame{stack + world_output_offset, pending.proxy_stack - 8};
+        }
+        break;
+    case Stage::world_return:
+        if (rva == water_factory_world_return && stack == pending.world_stack) {
+            return NativeWaterFactoryFrame{stack + world_output_offset};
+        }
+        break;
+    case Stage::proxy_return:
+        if (rva == water_factory_proxy_return && stack == pending.proxy_stack) {
+            return NativeWaterFactoryFrame{stack + proxy_output_offset};
+        }
+        break;
+    case Stage::store:
+        if (rva == pending.store_rva && stack == pending.root_stack) {
+            return NativeWaterFactoryFrame{};
+        }
+        break;
+    }
+    return std::nullopt;
 }
 
 bool NativeWaterFactoryTrace::dispatch_proxy(const NativeWaterFactoryDispatch& event) noexcept

@@ -327,10 +327,22 @@ std::optional<BoundNativeWaterToken> current_native_water_token(
 inline constexpr std::uint32_t water_cold_factory_call = 0x3a03ba4;
 inline constexpr std::uint32_t water_cold_alternate_factory_call = 0x3a0413e;
 inline constexpr std::uint32_t water_summer_factory_call = 0x3a316aa;
+inline constexpr std::uint32_t water_cold_token_store = 0x3a03ba9;
+inline constexpr std::uint32_t water_cold_alternate_token_store = 0x3a04143;
+inline constexpr std::uint32_t water_summer_token_store = 0x3a316f0;
+inline constexpr std::uint32_t water_summer_count_increment = 0x3a316f4;
+inline constexpr std::uint32_t water_factory_proxy_capture = 0x39e2a90;
+inline constexpr std::uint32_t water_factory_world_capture = 0x3505a76;
 inline constexpr std::uint32_t water_factory_proxy_call = 0x39e2a97;
 inline constexpr std::uint32_t water_factory_proxy_return = 0x39e2a9a;
 inline constexpr std::uint32_t water_factory_world_call = 0x3505a7d;
 inline constexpr std::uint32_t water_factory_world_return = 0x3505a80;
+
+struct NativeWaterFactoryFrame {
+    std::uint64_t output = 0;
+    std::uint64_t caller_return = 0;
+    std::uint64_t cold_builder_return = 0;
+};
 
 struct NativeWaterFactoryDispatch {
     std::uint32_t rva;
@@ -360,6 +372,8 @@ public:
 
     bool begin(std::uint32_t rva, std::uint64_t stack, std::uint64_t attachment,
                const ObservedWaterAttachment& selected) noexcept;
+    // These addresses are available only for the next exact native frame.
+    std::optional<NativeWaterFactoryFrame> frame(std::uint32_t rva, std::uint64_t stack) const noexcept;
     bool dispatch_proxy(const NativeWaterFactoryDispatch& event) noexcept;
     bool dispatch_world(const NativeWaterFactoryDispatch& event, const NativePhysicsWorldCopy& world) noexcept;
     bool receive(const NativeWaterFactoryResult& result) noexcept;

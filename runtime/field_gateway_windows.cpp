@@ -128,10 +128,11 @@ std::uint32_t windows_field_gateway_replay_offset() noexcept
 }
 
 std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
-    std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay) noexcept
+    std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay,
+    std::span<const std::uint8_t> prefix) noexcept
 {
     GeneratedFieldGateway result{};
-    const auto replay_begin = windows_field_gateway_replay_offset();
+    const auto template_size = windows_field_gateway_replay_offset();
     const auto flags_begin = template_offset(field_gateway_flags_begin);
     const auto site_slot = template_offset(field_gateway_site_value);
     const auto callback_slot = template_offset(field_gateway_callback_value);
@@ -139,8 +140,9 @@ std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
     const auto save_slot = template_offset(field_gateway_save_mask);
     const auto restore_slot = template_offset(field_gateway_restore_mask);
     if (original_site == 0 || !target.observe || replay.empty() || replay.size() > 16
-        || replay_begin == 0 || flags_begin >= replay_begin
-        || replay_begin - flags_begin != 1 || flags_begin < prologue.size() + release_frame.size()) {
+        || prefix.size() > 9 || (!prefix.empty() && (replay.size() != 1 || replay.front() != 0xc3))
+        || template_size == 0 || flags_begin >= template_size
+        || template_size - flags_begin != 1 || flags_begin < prologue.size() + release_frame.size()) {
         return std::nullopt;
     }
     constexpr std::array<std::uint8_t, 4> xsave{0x49, 0x0f, 0xae, 0x22};
@@ -157,6 +159,8 @@ std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
         || callback_slot + sizeof(std::uint64_t) > restore_slot) {
         return std::nullopt;
     }
+    const auto prefix_size = static_cast<std::uint32_t>(prefix.size());
+    const auto replay_begin = prefix_size + template_size;
     const auto replay_end = replay_begin + replay.size();
     const auto body_info = (replay_end + 3) & ~std::size_t{3};
     const auto flags_info = body_info + body_unwind.size();
@@ -170,22 +174,28 @@ std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
         return std::nullopt;
     }
 
-    std::memcpy(result.bytes.data(), field_gateway_template_begin, replay_begin);
-    std::memcpy(result.bytes.data() + save_slot, &*mask, sizeof(*mask));
-    std::memcpy(result.bytes.data() + restore_slot, &*mask, sizeof(*mask));
-    std::memcpy(result.bytes.data() + site_slot, &original_site, sizeof(original_site));
+    std::ranges::copy(prefix, result.bytes.begin());
+    auto* const generated_body = result.bytes.data() + prefix_size;
+    std::memcpy(generated_body, field_gateway_template_begin, template_size);
+    std::memcpy(generated_body + save_slot, &*mask, sizeof(*mask));
+    std::memcpy(generated_body + restore_slot, &*mask, sizeof(*mask));
+    std::memcpy(generated_body + site_slot, &original_site, sizeof(original_site));
     const auto callback = reinterpret_cast<std::uintptr_t>(target.observe);
     const auto context = reinterpret_cast<std::uintptr_t>(target.context);
     static_assert(sizeof(callback) == sizeof(std::uint64_t));
-    std::memcpy(result.bytes.data() + callback_slot, &callback, sizeof(callback));
-    std::memcpy(result.bytes.data() + context_slot, &context, sizeof(context));
+    std::memcpy(generated_body + callback_slot, &callback, sizeof(callback));
+    std::memcpy(generated_body + context_slot, &context, sizeof(context));
     std::copy(replay.begin(), replay.end(), result.bytes.begin() + replay_begin);
     std::copy(body_unwind.begin(), body_unwind.end(), result.bytes.begin() + body_info);
     std::copy(flags_unwind.begin(), flags_unwind.end(), result.bytes.begin() + flags_info);
     std::copy(replay_unwind.begin(), replay_unwind.end(), result.bytes.begin() + replay_info);
+    if (prefix_size) {
+        result.prefix = GatewayUnwindRange{0, prefix_size, static_cast<std::uint32_t>(replay_info)};
+    }
+    const auto flags_at = prefix_size + static_cast<std::uint32_t>(flags_begin);
     result.ranges = {{
-        {0, static_cast<std::uint32_t>(flags_begin), static_cast<std::uint32_t>(body_info)},
-        {static_cast<std::uint32_t>(flags_begin), replay_begin, static_cast<std::uint32_t>(flags_info)},
+        {prefix_size, flags_at, static_cast<std::uint32_t>(body_info)},
+        {flags_at, replay_begin, static_cast<std::uint32_t>(flags_info)},
         {replay_begin, static_cast<std::uint32_t>(replay_end), static_cast<std::uint32_t>(replay_info)},
     }};
     result.used = replay_info + replay_unwind.size();

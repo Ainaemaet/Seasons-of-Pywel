@@ -12,7 +12,7 @@ constexpr std::uint64_t image_base_pinned = 0x140000000;
 constexpr std::uint64_t image_end_pinned = image_base_pinned + 0x13cc4000;
 constexpr std::size_t branch_size = 5;
 
-enum class ReplayKind { plain, call, rip_data };
+enum class ReplayKind { plain, call, rip_data, store_before_observation };
 
 struct Site {
     std::uint32_t rva;
@@ -75,6 +75,20 @@ constexpr std::array<Site, water_active_relay_count> water_active_sites{{
     {active_shape_return_negative, 5, {0xc4, 0xc1, 0x78, 0x28, 0xc1}},
 }};
 
+constexpr std::array<Site, water_factory_relay_count> water_factory_sites{{
+    {water_cold_factory_call, 5, {0xe8, 0xb7, 0xf3, 0xff, 0xff}, ReplayKind::call, 0x3a02f60},
+    {water_cold_alternate_factory_call, 5, {0xe8, 0x1d, 0xee, 0xff, 0xff}, ReplayKind::call, 0x3a02f60},
+    {water_summer_factory_call, 5, {0xe8, 0x91, 0x0e, 0xfb, 0xff}, ReplayKind::call, 0x39e2540},
+    // Observe the preceding LEA so neither short virtual CALL is relocated.
+    {water_factory_proxy_capture, 7, {0x48, 0x8d, 0x95, 0xc8, 0, 0, 0}},
+    {water_factory_world_capture, 7, {0x48, 0x8d, 0x95, 0xe0, 0, 0, 0}},
+    {water_factory_world_return, 6, {0x48, 0x8b, 0x00, 0x48, 0x89, 0x06}},
+    {water_factory_proxy_return, 7, {0x48, 0x8b, 0x9d, 0xc8, 0, 0, 0}},
+    {water_cold_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::store_before_observation},
+    {water_cold_alternate_token_store, 7, {0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0}, ReplayKind::store_before_observation},
+    {water_summer_token_store, 7, {0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46, 0x08}, ReplayKind::store_before_observation},
+}};
+
 constexpr std::array<Site, 1> water_guarded_body_site{{
     {guarded_water_body_return, 9, {0x8b, 0x50, 0x54, 0x81, 0xe2, 0, 0, 0, 0x04}},
 }};
@@ -108,6 +122,7 @@ static_assert(valid_sites(water_update_sites));
 static_assert(valid_sites(water_presence_sites));
 static_assert(valid_sites(water_active_sites));
 static_assert(valid_sites(water_guarded_body_site));
+static_assert(valid_sites(water_factory_sites));
 static_assert(support_physics_update_call + branch_size == support_physics_update_return);
 static_assert(support_movement_call + branch_size == support_movement_return);
 
@@ -146,17 +161,20 @@ bool encode_branch(std::span<std::uint8_t, branch_size> bytes, std::uint8_t opco
 bool encode_relay(const Site& site, const FieldRelayPlacement& placement, FieldRelayCode& code) noexcept
 {
     const bool call = site.kind == ReplayKind::call;
-    const auto replay_prefix = call ? std::size_t{0} : site.size;
+    const bool observe_after_store = site.kind == ReplayKind::store_before_observation;
+    const auto prefix = observe_after_store ? site.size : std::uint8_t{0};
+    const auto replay_prefix = call || observe_after_store ? std::size_t{0} : site.size;
     const auto resume_size = replay_prefix + (call ? branch_size : 1);
     if (placement.site_rva != site.rva || placement.replay_offset == 0
-        || placement.replay_offset > placement.capacity
-        || resume_size > placement.capacity - placement.replay_offset) {
+        || placement.replay_offset > placement.capacity || prefix > placement.capacity - placement.replay_offset
+        || resume_size > placement.capacity - placement.replay_offset - prefix) {
         return false;
     }
     code.site = image_base_pinned + site.rva;
-    code.replay = placement.gateway + placement.replay_offset;
+    code.replay = placement.gateway + placement.replay_offset + prefix;
     code.site_size = site.size;
     code.replay_size = static_cast<std::uint8_t>(resume_size);
+    code.prefix_size = prefix;
     code.context_stack_bias = 8;
     std::fill_n(code.redirect.begin(), site.size, std::uint8_t{0x90});
     if (!encode_branch(std::span(code.redirect).first<branch_size>(), 0xe8, code.site, placement.gateway)) {
@@ -428,6 +446,16 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
         return std::nullopt;
     }
     return relays;
+}
+
+std::optional<std::array<FieldRelayCode, water_factory_relay_count>> plan_water_factory_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements, NativeRangeReader read,
+    void* context) noexcept
+{
+    if (!matches_native_water_factory_route(image_base, read, context)) {
+        return std::nullopt;
+    }
+    return plan_relays(water_factory_sites, image_base, placements, read, context);
 }
 
 std::optional<std::array<FieldRelayCode, 1>> plan_water_guarded_body_relay(

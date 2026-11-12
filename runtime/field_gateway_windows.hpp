@@ -34,6 +34,7 @@ struct GatewayUnwindRange {
 
 struct GeneratedFieldGateway {
     std::array<std::uint8_t, 1024> bytes{};
+    std::optional<GatewayUnwindRange> prefix;
     std::array<GatewayUnwindRange, 3> ranges{};
     std::size_t used = 0;
 };
@@ -41,9 +42,11 @@ struct GeneratedFieldGateway {
 // The planner uses this offset to address the replay from its gateway entry.
 std::uint32_t windows_field_gateway_replay_offset() noexcept;
 
-// The caller supplies the audited replay bytes. The generator refuses an
-// unsupported current OS user-state layout and produces data only.
+// The caller supplies audited instructions. A prefix executes before the
+// snapshot and must leave RSP unchanged. Prefix gateways return after the
+// callback without replaying the prefix again.
 std::optional<GeneratedFieldGateway> generate_windows_field_gateway(
-    std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay) noexcept;
+    std::uint64_t original_site, FieldGatewayTarget target, std::span<const std::uint8_t> replay,
+    std::span<const std::uint8_t> prefix = {}) noexcept;
 
 }  // namespace pywel

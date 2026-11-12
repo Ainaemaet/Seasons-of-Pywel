@@ -364,6 +364,89 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_water_factory_plan(ImageFile& image, NonExecutingImage& mapped)
+{
+    constexpr std::array sites{water_cold_factory_call, water_cold_alternate_factory_call, water_summer_factory_call,
+                               0x39e2a90u, 0x3505a76u, water_factory_world_return, water_factory_proxy_return,
+                               0x3a03ba9u, 0x3a04143u, 0x3a316f0u};
+    constexpr std::array targets{0x3a02f60u, 0x3a02f60u, 0x39e2540u};
+    WindowsFieldGatewayPages pages;
+    if (!pages.reserve(image_base, image.image_bytes(), sites.size())) {
+        return false;
+    }
+    std::array<WindowsFieldRelayPlacement, water_factory_relay_count> placements{};
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        const auto placement = pages.placement(i, sites[i]);
+        if (!placement) {
+            return false;
+        }
+        placements[i] = *placement;
+    }
+    const FieldGatewayTarget quiet{[](const GatewaySnapshot*, void*) noexcept {}, nullptr};
+    const auto plan = plan_windows_water_factory_relays(image_base, placements, quiet, ImageFile::read_image, &image);
+    const auto mapped_plan = plan_windows_water_factory_relays(image_base, placements, quiet, NonExecutingImage::read_image, &mapped);
+    if (!plan || !mapped_plan) {
+        return false;
+    }
+    image.alter(0x5fa4c90);
+    const bool altered_refused = !plan_windows_water_factory_relays(image_base, placements, quiet, ImageFile::read_image, &image);
+    image.alter(0);
+    if (!altered_refused) {
+        return false;
+    }
+
+    const auto registry = pages.registry();
+    FieldGatewayRegistrationSet registered(registry);
+    auto bad = (*plan)[7];
+    bad.image.bytes[0] ^= 1;
+    // Registry add checks slot order. Verify the malformed prefix at its real slot below.
+    for (std::size_t i = 0; i < plan->size(); ++i) {
+        const auto& relay = (*plan)[i];
+        const auto& code = relay.code;
+        const auto& loaded = (*mapped_plan)[i].code;
+        const bool prefix = i >= 7;
+        if (code.site != image_base + sites[i] || code.original != loaded.original
+            || code.redirect != loaded.redirect || code.resume != loaded.resume
+            || (code.prefix_size != 0) != prefix || relay.image.prefix.has_value() != prefix
+            || code.redirect[0] != 0xe8 || code.context_stack_bias != 8
+            || (prefix && (code.replay_size != 1 || code.resume[0] != 0xc3))) {
+            return false;
+        }
+        if (i < targets.size()) {
+            std::int32_t delta = 0;
+            std::memcpy(&delta, code.resume.data() + 1, sizeof(delta));
+            if (code.site_size != 5 || code.replay_size != 5 || code.resume[0] != 0xe9
+                || static_cast<std::int64_t>(code.replay + 5) + delta != static_cast<std::int64_t>(image_base + targets[i])) {
+                return false;
+            }
+        }
+    }
+    if (!registered.prepare(std::span(*plan).first(7))) {
+        registered.retire();
+        return false;
+    }
+    if (registry.add(registry.context, 7, bad)) {
+        registry.remove(registry.context, 7);
+        registered.retire();
+        return false;
+    }
+    if (!registered.retire() || !registered.prepare(*plan)) {
+        registered.retire();
+        return false;
+    }
+    bool exact_ranges = true;
+    for (const auto& relay : *plan) {
+        DWORD64 base = 0;
+        const auto lookup = [&](const GatewayUnwindRange& range) {
+            const auto* fn = RtlLookupFunctionEntry(relay.gateway + range.begin, &base, nullptr);
+            return fn && base == relay.gateway && fn->BeginAddress == range.begin && fn->EndAddress == range.end;
+        };
+        exact_ranges = exact_ranges && (!relay.image.prefix || lookup(*relay.image.prefix))
+            && std::ranges::all_of(relay.image.ranges, lookup);
+    }
+    return registered.retire() && pages.release() && exact_ranges;
+}
+
 bool verify_water_factory_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_factory_route(image_base, ImageFile::read_image, &image)
@@ -1141,6 +1224,10 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_water_factory_plan(image, mapped)) {
+        std::puts("The detached factory relays, return addresses or store unwind plan failed.");
+        return 21;
     }
     if (!verify_water_factory_route(image, mapped)) {
         std::puts("The pinned water attachment factory route did not match.");

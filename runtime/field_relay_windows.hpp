@@ -151,6 +151,43 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
+struct WaterFactoryGatewaySource {
+    void* context;
+    NativeRangeReader read;
+    // These callbacks qualify fresh owner-protected copies for the
+    // current native event. The returned spans must remain valid until
+    // the synchronous observer finishes.
+    std::optional<ObservedWaterAttachment> (*attachment)(void*, std::uint64_t) noexcept;
+    std::optional<NativePhysicsWorldCopy> (*world)(void*) noexcept;
+    void (*deliver)(void*, const BoundNativeWaterToken&) noexcept;
+};
+
+class WindowsWaterFactoryGatewayBinding {
+public:
+    WindowsWaterFactoryGatewayBinding(std::uint64_t image, std::uint32_t thread, WaterFactoryGatewaySource source) noexcept
+        : image_(image), thread_(thread), source_(source), trace_(image) {}
+    WindowsWaterFactoryGatewayBinding(const WindowsWaterFactoryGatewayBinding&) = delete;
+    WindowsWaterFactoryGatewayBinding& operator=(const WindowsWaterFactoryGatewayBinding&) = delete;
+
+    FieldGatewayTarget target() noexcept;
+    void report_loss() noexcept;
+
+private:
+    static void observe(const GatewaySnapshot*, void*) noexcept;
+    bool dispatch(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
+    bool receive(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
+    bool store(const GatewaySnapshot&, std::uint32_t) noexcept;
+
+    const std::uint64_t image_;
+    const std::uint32_t thread_;
+    const WaterFactoryGatewaySource source_;
+    NativeWaterFactoryTrace trace_;
+};
+
+std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_windows_water_factory_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept;
+
 std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;

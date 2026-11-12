@@ -14,6 +14,7 @@ inline constexpr std::size_t selected_actor_relay_count = 2;
 inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
+inline constexpr std::size_t water_factory_relay_count = 10;
 inline constexpr auto water_diagnostic_relay_count =
     selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count + 1;
 
@@ -29,6 +30,8 @@ struct FieldRelayCode {
     std::uint64_t replay = 0;
     std::uint8_t site_size = 0;
     std::uint8_t replay_size = 0;
+    // First bytes of original that execute before the gateway snapshot.
+    std::uint8_t prefix_size = 0;
     // Add to gateway-entry RSP to recover the original site stack.
     std::uint8_t context_stack_bias = 0;
     std::array<std::uint8_t, 9> original{};
@@ -59,6 +62,12 @@ std::optional<std::array<FieldRelayCode, water_presence_relay_count>> plan_water
     NativeRangeReader read, void* context) noexcept;
 
 std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_active_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+// Plans the three factory roots, shared and world dispatches and returns,
+// and the three observations after the original token stores execute.
+std::optional<std::array<FieldRelayCode, water_factory_relay_count>> plan_water_factory_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

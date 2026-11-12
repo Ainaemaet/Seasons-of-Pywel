@@ -36,6 +36,7 @@ PUBLIC generated_call_site
 PUBLIC generated_inline_site
 PUBLIC generated_wide_site
 PUBLIC run_generated_wide
+PUBLIC run_factory_store_fixture
 PUBLIC fixture_wide_observer
 
 .code
@@ -442,6 +443,38 @@ fixture_wide_observer PROC
     fninit
     ret
 fixture_wide_observer ENDP
+
+run_factory_store_fixture PROC FRAME
+    push rbx
+    .pushreg rbx
+    push rsi
+    .pushreg rsi
+    push rdi
+    .pushreg rdi
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov r10, rcx
+    mov rbx, rdx
+    mov rax, r8
+    cmp r9, -1
+    je factory_store_fixture_call
+    lea rsi, [rdx+1B8h]
+    mov rax, [rsi]
+    mov rdi, r8
+    mov rdx, r9
+factory_store_fixture_call:
+    xor ecx, ecx
+    stc
+    call r10
+    pushfq
+    pop rax
+    add rsp, 20h
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+run_factory_store_fixture ENDP
 
 generated_gateway_entry PROC
     jmp qword ptr [gateway_dynamic_entry]

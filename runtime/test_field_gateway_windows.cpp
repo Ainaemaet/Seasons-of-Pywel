@@ -38,6 +38,8 @@ void call_resume();
 void run_generated_call();
 void run_generated_inline();
 void run_generated_wide();
+std::uint64_t run_factory_store_fixture(std::uint64_t gateway, std::uint64_t attachment,
+                                        std::uint64_t token, std::uint64_t index);
 void fixture_wide_observer(const GatewaySnapshot*, void*) noexcept;
 extern const std::uint8_t generated_call_site[];
 extern const std::uint8_t generated_inline_site[];
@@ -207,12 +209,18 @@ public:
                 && FlushInstructionCache(GetCurrentProcess(), allocation_, image.used) != 0,
                 "could not seal standalone gateway as executable read-only");
 
-        for (std::size_t i = 0; i < functions_.size(); ++i) {
-            const auto& range = image.ranges[i];
-            functions_[i] = {range.begin, range.end, range.unwind};
+        DWORD count = 0;
+        const auto add = [&](const pywel::GatewayUnwindRange& range) {
+            functions_[count++] = {range.begin, range.end, range.unwind};
+        };
+        if (image.prefix) {
+            add(*image.prefix);
+        }
+        for (const auto& range : image.ranges) {
+            add(range);
         }
         const auto address = reinterpret_cast<std::uintptr_t>(allocation_);
-        registered_ = RtlAddFunctionTable(functions_.data(), static_cast<DWORD>(functions_.size()), address) != FALSE;
+        registered_ = RtlAddFunctionTable(functions_.data(), count, address) != FALSE;
         require(registered_, "Windows refused the generated unwind ranges");
         return address;
     }
@@ -228,7 +236,7 @@ public:
 
 private:
     void* allocation_ = nullptr;
-    std::array<RUNTIME_FUNCTION, 3> functions_{};
+    std::array<RUNTIME_FUNCTION, 4> functions_{};
     bool registered_ = false;
 };
 
@@ -319,6 +327,219 @@ void verify_exception_delivery()
                 && memory.unregister(), "the enclosing frame could not catch a generated gateway exception");
     }
     std::cout << "The enclosing Windows handler caught exceptions from the observer and generated replay.\n";
+}
+
+void verify_water_factory_gateway_binding()
+{
+    using namespace pywel;
+    constexpr std::uint64_t image = 0x140000000, root = 0x810000, address = 0x420000;
+    constexpr std::uint64_t world = 0x430000, context = 0x440000, entries = 0x450000, token = 0x1200002c;
+    for (const bool cold : {true, false}) {
+        const auto proxy = root - (cold ? 0x370 : 0x1c0);
+        const auto native_world = proxy - 0x1d0;
+        const auto proxy_output = proxy + 0x1c8;
+        const auto world_output = native_world + 0x1e0;
+        std::array<std::uint8_t, 8> proxy_target{}, world_target{}, builder_return{}, shared_return{}, world_return{};
+        std::array<std::uint8_t, 8> output{}, context_slot{}, fallback_slot{};
+        std::array<std::uint8_t, 0x68> context_bytes{};
+        std::array<std::uint8_t, 0x28> world_bytes{};
+        std::array<std::uint8_t, 0x1c8> attachment{};
+        const auto put = [](auto& buffer, std::size_t offset, auto value) {
+            std::memcpy(buffer.data() + offset, &value, sizeof(value));
+        };
+        put(proxy_target, 0, image + 0x35058f0);
+        put(world_target, 0, image + 0x4532c80);
+        put(builder_return, 0, image + water_cold_token_store);
+        put(shared_return, 0, image + (cold ? 0x3a0356b : 0x3a316af));
+        put(world_return, 0, image + water_factory_proxy_return);
+        put(output, 0, token);
+        put(context_slot, 0, context);
+        put(fallback_slot, 0, world);
+        put(context_bytes, 0x60, world);
+        put(world_bytes, 0, image + 0x60df460);
+        put(world_bytes, 0x18, image + 0x60df198);
+        put(world_bytes, 0x20, image + 0x60def90);
+        put(attachment, 0, image + (cold ? 0x6094e38 : 0x6093528));
+        put(attachment, 0x1b0, token);
+        put(attachment, 0x1b8, entries);
+        put(attachment, 0x1c0, std::uint32_t{2});
+        put(attachment, 0x1c4, std::uint32_t{3});
+        struct Fixture {
+            ObservedWaterAttachment attachment;
+            NativePhysicsWorldCopy world;
+            std::array<CopiedNativeBytes, 9> ranges;
+            std::optional<BoundNativeWaterToken> delivered;
+            unsigned reads = 0;
+            unsigned selections = 0;
+        } fixture{
+            {cold ? NativeWaterAttachmentRole::cold : NativeWaterAttachmentRole::summer,
+             image, address, 5, {{0x510028, 3}, 0x520000, 4, 0x530000}},
+            {6, {image + 0x70dc2f0, context_slot}, {context, context_bytes},
+             {image + 0x71ac260, fallback_slot}, {world, world_bytes}},
+            {{{image + 0x5fa4c90, proxy_target}, {image + 0x60df1f8, world_target},
+              {cold ? root - 8 : 0, builder_return}, {proxy + 0x1b8, shared_return}, {proxy - 8, world_return},
+              {world_output, output}, {proxy_output, output},
+              {address, std::span(attachment).first(cold ? 0x1b8 : 0x1c8)}, {entries + 8, output}}},
+            std::nullopt,
+        };
+        const WaterFactoryGatewaySource source{
+            &fixture,
+            [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+                auto& state = *static_cast<Fixture*>(context);
+                ++state.reads;
+                for (const auto& range : state.ranges) {
+                    if (range.address == at && range.bytes.size() == out.size()) {
+                        std::ranges::copy(range.bytes, out.begin());
+                        return out.size();
+                    }
+                }
+                return 0;
+            },
+            [](void* context, std::uint64_t at) noexcept -> std::optional<ObservedWaterAttachment> {
+                auto& state = *static_cast<Fixture*>(context);
+                ++state.selections;
+                return at == state.attachment.address ? std::optional{state.attachment} : std::nullopt;
+            },
+            [](void* context) noexcept -> std::optional<NativePhysicsWorldCopy> {
+                return static_cast<Fixture*>(context)->world;
+            },
+            [](void* context, const BoundNativeWaterToken& value) noexcept {
+                static_cast<Fixture*>(context)->delivered = value;
+            },
+        };
+        WindowsWaterFactoryGatewayBinding binding(image, GetCurrentThreadId(), source);
+        const auto target = binding.target();
+        require(target.observe != nullptr, "factory snapshot binding was not admitted");
+        const auto emit = [&](std::uint32_t rva, std::uint64_t stack, std::array<std::uint64_t, 15> regs) {
+            GatewaySnapshot snapshot{};
+            snapshot.rip = image + rva;
+            snapshot.rsp = stack;
+            snapshot.gpr = regs;
+            target.observe(&snapshot, target.context);
+        };
+
+        std::array<std::uint64_t, 15> root_regs{}, proxy_regs{}, world_regs{}, return_regs{}, store_regs{};
+        root_regs[cold ? 2 : 14] = address;
+        proxy_regs[0] = image + 0x5fa4c30;
+        proxy_regs[2] = image + 0x6e90190;
+        proxy_regs[4] = proxy_output - 0xc8;
+        world_regs[0] = image + 0x60df198;
+        world_regs[2] = world + 0x18;
+        world_regs[4] = world_output - 0xe0;
+        return_regs[0] = world_output;
+        store_regs[0] = cold ? token : entries;
+        store_regs[1] = address;
+        store_regs[3] = 1;
+        store_regs[5] = address + 0x1b8;
+        store_regs[6] = token;
+        store_regs[14] = address;
+
+        const auto root_site = cold ? water_cold_factory_call : water_summer_factory_call;
+        const auto store_site = cold ? water_cold_token_store : water_summer_token_store;
+        {
+            std::jthread unrelated([&] { emit(root_site, root, root_regs); });
+        }
+        require(fixture.selections == 0, "a foreign thread reached factory ownership");
+        const auto factory = [&] {
+            emit(root_site, root, root_regs);
+            const auto before = fixture.reads;
+            emit(water_factory_proxy_capture, proxy + 8, proxy_regs);
+            emit(water_factory_proxy_call, proxy, proxy_regs);
+            require(fixture.reads == before, "an unrelated or uninstalled factory frame caused a read");
+            emit(water_factory_proxy_capture, proxy, proxy_regs);
+            emit(water_factory_world_capture, native_world, world_regs);
+            emit(water_factory_world_return, native_world, return_regs);
+            emit(water_factory_proxy_return, proxy, proxy_regs);
+        };
+        factory();
+        ++fixture.world.generation;
+        emit(store_site, root, store_regs);
+        require(!fixture.delivered, "the Windows gateway delivered a token across world replacement");
+        factory();
+        if (!cold) {
+            auto wrong_append = store_regs;
+            wrong_append[3] = 0;
+            emit(store_site, root, wrong_append);
+            require(!fixture.delivered, "the gateway read an earlier Summer append");
+            factory();
+        }
+        emit(store_site, root, store_regs);
+        require(fixture.delivered && fixture.delivered->token.token == token
+                && fixture.delivered->world_generation == fixture.world.generation,
+                "the native register and stack adapters did not deliver the factory token");
+        fixture.delivered.reset();
+        emit(store_site, root, store_regs);
+        require(!fixture.delivered, "a store callback reused the previous factory result");
+    }
+}
+
+bool catch_factory_store_fault(std::uintptr_t entry, std::uintptr_t& fault) noexcept
+{
+    __try {
+        run_factory_store_fixture(entry, 0, 1, UINT64_MAX);
+    } __except (observe_exception(GetExceptionInformation(), EXCEPTION_ACCESS_VIOLATION, fault)) {
+        return true;
+    }
+    return false;
+}
+
+void verify_factory_store_order()
+{
+    constexpr std::array<std::uint8_t, 7> cold{0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0};
+    constexpr std::array<std::uint8_t, 7> summer{0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46, 0x08};
+    constexpr std::array<std::uint8_t, 1> return_only{0xc3};
+    constexpr std::uint64_t token = 0x8b1200002c;
+    constexpr std::uint64_t carry_and_zero = 0x41;
+    for (const bool is_cold : {true, false}) {
+        struct Capture {
+            alignas(8) std::array<std::uint8_t, 0x1c8> attachment{};
+            std::array<std::uint64_t, 2> entries{13, 0};
+            bool cold;
+            unsigned callbacks = 0;
+            std::uint64_t seen = 0;
+            std::uint32_t count = 0;
+            std::uint64_t flags = 0;
+        } capture{{}, {13, 0}, is_cold};
+        const auto entries = reinterpret_cast<std::uintptr_t>(capture.entries.data());
+        const std::uint32_t initial_count = 1;
+        std::memcpy(capture.attachment.data() + 0x1b8, &entries, sizeof(entries));
+        std::memcpy(capture.attachment.data() + 0x1c0, &initial_count, sizeof(initial_count));
+        const auto observe = [](const GatewaySnapshot* snapshot, void* context) noexcept {
+            auto& state = *static_cast<Capture*>(context);
+            ++state.callbacks;
+            if (state.cold) {
+                std::memcpy(&state.seen, state.attachment.data() + 0x1b0, sizeof(state.seen));
+            } else {
+                state.seen = state.entries[1];
+                std::memcpy(&state.count, state.attachment.data() + 0x1c0, sizeof(state.count));
+            }
+            state.flags = snapshot->flags;
+        };
+        const auto& prefix = is_cold ? cold : summer;
+        const auto image = pywel::generate_windows_field_gateway(0x140000000, {observe, &capture}, return_only, prefix);
+        require(image && image->prefix && image->prefix->begin == 0 && image->prefix->end == prefix.size()
+                && image->ranges[0].begin == prefix.size()
+                && std::ranges::equal(std::span(image->bytes).first(prefix.size()), prefix),
+                "factory store did not precede the gateway snapshot");
+        SyntheticGateway memory;
+        const auto entry = memory.install(*image);
+        const auto flags = run_factory_store_fixture(entry, reinterpret_cast<std::uintptr_t>(capture.attachment.data()),
+                                                     token, is_cold ? UINT64_MAX : 1);
+        std::uint32_t final_count = 0;
+        std::memcpy(&final_count, capture.attachment.data() + 0x1c0, sizeof(final_count));
+        require(capture.callbacks == 1 && capture.seen == token && capture.entries[0] == 13
+                && (is_cold ? final_count == 1 : capture.count == 2 && final_count == 2)
+                && (capture.flags & carry_and_zero) == (is_cold ? carry_and_zero : 1)
+                && (flags & carry_and_zero) == (capture.flags & carry_and_zero),
+                "the observer ran before its native store, replayed it twice or lost its flags");
+        if (is_cold) {
+            std::uintptr_t fault = 0;
+            require(catch_factory_store_fault(entry, fault) && fault == entry && capture.callbacks == 1,
+                    "a faulting store reached the observer or could not unwind through the prefix");
+        }
+        require(memory.unregister(), "the standalone factory store unwind range could not retire");
+    }
+    std::cout << "Both native store forms ran before the callback and preserved native flags and fault handling.\n";
 }
 
 void verify_wide_vector_preservation()
@@ -1095,6 +1316,8 @@ try {
     verify_water_presence_gateway();
     verify_water_diagnostic_bindings();
     verify_exception_delivery();
+    verify_factory_store_order();
+    verify_water_factory_gateway_binding();
     verify_wide_vector_preservation();
     std::cout << "The generated gateway forwarded copied context only to its live owner." << '\n';
     std::cout << "Static and generated gateways preserved the tested 256-bit vector state and unwound to their native returns.\n";

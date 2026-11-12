@@ -58,8 +58,8 @@ std::optional<std::array<WindowsFieldRelay, Count>> generate_relay_plan(
         const auto& relay = (*code)[i];
         const auto& place = placements[i];
         const auto image = generate_windows_field_gateway(relay.site, target,
-            std::span(relay.resume).first(relay.replay_size));
-        if (!image || image->used > place.capacity || image->ranges.back().begin != replay_offset) {
+            std::span(relay.resume).first(relay.replay_size), std::span(relay.original).first(relay.prefix_size));
+        if (!image || image->used > place.capacity || image->ranges.back().begin != replay_offset + relay.prefix_size) {
             return std::nullopt;
         }
         plan[i] = {relay, place.gateway, *image};
@@ -286,6 +286,170 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     NativeRangeReader read, void* context) noexcept
 {
     return generate_relay_plan(plan_water_active_relays, binding.image(), placements, binding.target(), read, context);
+}
+
+FieldGatewayTarget WindowsWaterFactoryGatewayBinding::target() noexcept
+{
+    return image_ && thread_ && source_.read && source_.attachment && source_.world && source_.deliver
+        ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
+}
+
+void WindowsWaterFactoryGatewayBinding::report_loss() noexcept
+{
+    if (GetCurrentThreadId() == thread_) {
+        trace_.report_loss();
+    }
+}
+
+void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot, void* context) noexcept
+{
+    auto& binding = *static_cast<WindowsWaterFactoryGatewayBinding*>(context);
+    if (GetCurrentThreadId() != binding.thread_) {
+        return;
+    }
+    if (!snapshot || snapshot->rip < binding.image_
+        || snapshot->rip - binding.image_ > std::numeric_limits<std::uint32_t>::max()) {
+        binding.trace_.report_loss();
+        return;
+    }
+    auto rva = static_cast<std::uint32_t>(snapshot->rip - binding.image_);
+    if (rva == water_cold_factory_call || rva == water_cold_alternate_factory_call || rva == water_summer_factory_call) {
+        // Cold passes RCX into its builder. Summer retains the attachment in R15.
+        const auto address = snapshot->gpr[rva == water_summer_factory_call ? 14 : 2];
+        const auto selected = address ? binding.source_.attachment(binding.source_.context, address) : std::nullopt;
+        if (selected) {
+            binding.trace_.begin(rva, snapshot->rsp, address, *selected);
+        } else {
+            binding.trace_.report_loss();
+        }
+        return;
+    }
+
+    if (rva == water_factory_proxy_capture) {
+        rva = water_factory_proxy_call;
+    } else if (rva == water_factory_world_capture) {
+        rva = water_factory_world_call;
+    } else if (rva == water_summer_token_store) {
+        rva = water_summer_count_increment;
+    } else if (rva != water_factory_world_return && rva != water_factory_proxy_return
+               && rva != water_cold_token_store && rva != water_cold_alternate_token_store) {
+        return;
+    }
+    const auto frame = binding.trace_.frame(rva, snapshot->rsp);
+    if (!frame) {
+        return;
+    }
+    bool accepted;
+    if (rva == water_factory_proxy_call || rva == water_factory_world_call) {
+        accepted = binding.dispatch(*snapshot, rva, *frame);
+    } else if (rva == water_factory_proxy_return || rva == water_factory_world_return) {
+        accepted = binding.receive(*snapshot, rva, *frame);
+    } else {
+        accepted = binding.store(*snapshot, rva);
+    }
+    if (!accepted) {
+        binding.trace_.report_loss();
+    }
+}
+
+bool WindowsWaterFactoryGatewayBinding::dispatch(
+    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
+{
+    const bool world_call = rva == water_factory_world_call;
+    const auto rbp_offset = world_call ? std::uint64_t{0xe0} : std::uint64_t{0xc8};
+    const auto table = snapshot.gpr[0];
+    const auto receiver = snapshot.gpr[2];
+    const auto rbp = snapshot.gpr[4];
+    if (table != image_ + (world_call ? 0x60df198 : 0x5fa4c30)
+        || frame.output <= rbp_offset || rbp != frame.output - rbp_offset) {
+        return false;
+    }
+
+    std::array<std::uint8_t, 8> method{}, caller{}, builder{};
+    const auto read_word = [&](std::uint64_t address, auto& bytes) {
+        return source_.read(source_.context, address, bytes) == bytes.size();
+    };
+    if (!read_word(table + 0x60, method) || !read_word(frame.caller_return, caller)
+        || (frame.cold_builder_return && !read_word(frame.cold_builder_return, builder))) {
+        return false;
+    }
+    const NativeWaterFactoryDispatch event{
+        rva, snapshot.rsp, receiver, native_bytes::value_at<std::uint64_t>(method, 0), frame.output,
+        {frame.caller_return, caller}, {frame.cold_builder_return, builder},
+    };
+    if (!world_call) {
+        return trace_.dispatch_proxy(event);
+    }
+    const auto world = source_.world(source_.context);
+    return world && trace_.dispatch_world(event, *world);
+}
+
+bool WindowsWaterFactoryGatewayBinding::receive(
+    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
+{
+    const auto returned = snapshot.gpr[0];
+    if ((rva == water_factory_world_return && returned != frame.output)
+        || (rva == water_factory_proxy_return && (frame.output <= 0xc8 || snapshot.gpr[4] != frame.output - 0xc8))) {
+        return false;
+    }
+    std::array<std::uint8_t, 8> token{};
+    return source_.read(source_.context, frame.output, token) == token.size()
+        && trace_.receive({rva, snapshot.rsp, returned, {frame.output, token}});
+}
+
+bool WindowsWaterFactoryGatewayBinding::store(const GatewaySnapshot& snapshot, std::uint32_t rva) noexcept
+{
+    const bool summer = rva == water_summer_count_increment;
+    const auto address = snapshot.gpr[summer ? 14 : 1];
+    if (!address || address > std::numeric_limits<std::uint64_t>::max() - 0x1c7) {
+        return false;
+    }
+    const auto selected = source_.attachment(source_.context, address);
+    if (!selected || selected->address != address) {
+        return false;
+    }
+    const auto world = source_.world(source_.context);
+    if (!world) {
+        return false;
+    }
+
+    std::array<std::uint8_t, 0x1c8> attachment{};
+    const auto bytes = std::span(attachment).first(summer ? attachment.size() : 0x1b8);
+    if (source_.read(source_.context, address, bytes) != bytes.size()) {
+        return false;
+    }
+    std::array<std::uint8_t, 8> entry{};
+    CopiedNativeBytes appended{};
+    if (summer) {
+        const auto entries = native_bytes::value_at<std::uint64_t>(bytes, 0x1b8);
+        const auto count = native_bytes::value_at<std::uint32_t>(bytes, 0x1c0);
+        const auto capacity = native_bytes::value_at<std::uint32_t>(bytes, 0x1c4);
+        if (!entries || !count || count > capacity || snapshot.gpr[5] != address + 0x1b8
+            || snapshot.gpr[0] != entries || snapshot.gpr[3] != count - 1) {
+            return false;
+        }
+        const auto offset = std::uint64_t{count - 1} * 8;
+        if (entries > std::numeric_limits<std::uint64_t>::max() - offset - 7
+            || source_.read(source_.context, entries + offset, entry) != entry.size()) {
+            return false;
+        }
+        appended = {entries + offset, entry};
+    }
+    const auto result = snapshot.gpr[summer ? 6 : 0];
+    const auto bound = trace_.store(snapshot.rsp, *selected,
+        {rva, selected->generation, 0, result, {address, bytes}, appended}, *world);
+    if (!bound) {
+        return false;
+    }
+    source_.deliver(source_.context, *bound);
+    return true;
+}
+
+std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_windows_water_factory_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_factory_relays, image, placements, target, read, context);
 }
 
 std::optional<std::array<WindowsFieldRelay, 1>> plan_windows_water_guarded_body_relay(
