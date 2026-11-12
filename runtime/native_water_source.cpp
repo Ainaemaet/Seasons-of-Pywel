@@ -883,6 +883,104 @@ std::optional<NativeWaterMembership> replay_guarded_native_water_membership(
     return membership;
 }
 
+std::optional<NativeWaterQueuedRemovalRoute> inspect_native_water_queued_removal_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image || !read) {
+        return std::nullopt;
+    }
+
+    constexpr std::uint8_t publish_factory[]{
+        0x48, 0x8d, 0x05, 0x3c, 0xf0, 0x3e, 0x02, 0x48, 0x89, 0x47, 0x18
+    };
+    constexpr std::uint8_t manager_prologue[]{
+        0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac,
+        0x24, 0xc0, 0xfd, 0xff, 0xff, 0x48, 0x81, 0xec, 0x40, 0x03, 0x00, 0x00
+    };
+    constexpr std::uint8_t interpreter_prologue[]{
+        0x55, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00
+    };
+    constexpr std::uint8_t removal_prologue[]{
+        0x44, 0x89, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4c, 0x24,
+        0x08
+    };
+    constexpr std::uint8_t signed_count[]{0x48, 0x8d, 0x41, 0xe8, 0x49, 0x63, 0xd8};
+    constexpr std::uint8_t scope_descriptor[]{
+        0xc6, 0x84, 0x24, 0x78, 0x02, 0x00, 0x00, 0x60, 0xc6, 0x84, 0x24, 0x78, 0x02, 0x00,
+        0x00, 0x60
+    };
+    constexpr std::uint8_t scope_acquire_and_dispatch[]{
+        0x48, 0x8d, 0x94, 0x24, 0x78, 0x02, 0x00, 0x00, 0x48, 0x8b, 0xcb, 0xe8, 0xf1, 0xe4,
+        0x7f, 0xff, 0x0f, 0xb6, 0x8c, 0x24, 0x78, 0x02, 0x00, 0x00, 0x80, 0xe1, 0xfe, 0x0a,
+        0xc8, 0x88, 0x8c, 0x24, 0x78, 0x02, 0x00, 0x00, 0x33, 0xd2, 0x49, 0x8b, 0x8e, 0x40,
+        0x03, 0x00, 0x00, 0xe8, 0x2f, 0x0c, 0x80, 0xff
+    };
+    constexpr std::uint8_t manager_world_and_dispatch[]{
+        0x49, 0x8b, 0x45, 0x60, 0x48, 0x8d, 0x50, 0x18, 0x48, 0x85, 0xc0, 0x48, 0x0f, 0x44,
+        0xd6, 0x48, 0x8b, 0x0b, 0xe8, 0xd9, 0xc8, 0x03, 0x01
+    };
+    constexpr std::uint8_t interpreter_dispatch[]{
+        0x48, 0x8b, 0x03, 0x49, 0x8d, 0x53, 0x08, 0x45, 0x0f, 0xb6, 0x4b, 0x10, 0x41, 0xb8,
+        0x01, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xcb, 0xff, 0x90, 0x80, 0x00, 0x00, 0x00, 0xe9,
+        0xc4, 0x08, 0x00, 0x00
+    };
+    constexpr std::uint8_t scope_release[]{
+        0x48, 0x8d, 0x94, 0x24, 0x78, 0x02, 0x00, 0x00, 0x48, 0x8b, 0xcb, 0xe8, 0x85, 0xe3,
+        0x7f, 0xff
+    };
+    constexpr std::uint8_t primary_lock_selection[]{
+        0x0f, 0xb6, 0x07, 0xa8, 0x04, 0x74, 0x4b, 0x0f, 0xb6, 0xd0, 0xd0, 0xea, 0x80, 0xe2,
+        0x01, 0x45, 0x0f, 0xb6, 0xc6, 0x48, 0x8d, 0x0d, 0x6e, 0xa5, 0xc8, 0x03, 0xa8, 0x10,
+        0x74, 0x0f, 0xe8, 0x3d, 0x9c, 0x06, 0xfe, 0x84, 0xc0, 0x0f, 0x84, 0x44, 0x01, 0x00,
+        0x00, 0xeb, 0x05, 0xe8, 0x5e, 0x9b, 0x06, 0xfe, 0x45, 0x84, 0xff
+    };
+    constexpr std::uint8_t secondary_lock_selection[]{
+        0x80, 0x0f, 0x80, 0x0f, 0xb6, 0x17, 0xd0, 0xea, 0x45, 0x0f, 0xb6, 0xc6, 0x80, 0xe2,
+        0x01, 0x48, 0x8d, 0x0d, 0x53, 0xa5, 0xc8, 0x03, 0xe8, 0x3e, 0x9b, 0x06, 0xfe
+    };
+    const auto matches = [&]<std::size_t Size>(std::uint32_t rva, const std::uint8_t (&expected)[Size]) {
+        return matches_native_window(image, rva, expected, read, context);
+    };
+    if (!matches(0x3cf0155, publish_factory)
+        || !matches(0x34ed1d5, manager_prologue)
+        || !matches(0x452a06f, interpreter_prologue)
+        || !matches(0x453db40, removal_prologue) || !matches(0x453db6a, signed_count)
+        || !matches(0x3cec4f9, scope_descriptor)
+        || !matches(0x3cec56f, scope_acquire_and_dispatch)
+        || !matches(0x34ed770, manager_world_and_dispatch)
+        || !matches(0x452a106, interpreter_dispatch)
+        || !matches(0x3ceca8b, scope_release)
+        || !matches(0x34eac40, primary_lock_selection)
+        || !matches(0x34eac77, secondary_lock_selection)) {
+        return std::nullopt;
+    }
+
+    constexpr std::uint32_t opcode_three_branch = 0x452aa50 + 3 * sizeof(std::uint32_t);
+    const NativeWaterQueuedRemovalRoute route{image + world_factory_vtable + 0x80,
+                                             image + default_world_remove_bodies};
+    if (read_native_at<std::uint64_t>(read, context, route.slot) != route.original
+        || read_native_at<std::uint32_t>(read, context, image + opcode_three_branch) != 0x452a106u) {
+        return std::nullopt;
+    }
+    return route;
+}
+
+namespace {
+
+std::optional<std::uint64_t> read_queued_water_removal_key(const NativeWaterQueuedRemovalCopy& copy) noexcept
+{
+    if (copy.token_count != 1 || copy.lane > 1 || !present(copy.record, 0x20)
+        || copy.record.address > max_address - 0x1f || copy.token_argument != copy.record.address + 8
+        || value_at<std::uint32_t>(copy.record.bytes, 0) != 0x02000020
+        || value_at<std::uint16_t>(copy.record.bytes, 4) != 3 || copy.record.bytes[0x10] != copy.lane) {
+        return std::nullopt;
+    }
+    const auto key = value_at<std::uint64_t>(copy.record.bytes, 8);
+    return key == max_address ? std::nullopt : std::optional{key};
+}
+
+}  // namespace
+
 bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
                                          const NativePhysicsWorldCopy& world,
                                          const NativeWaterQueuedRemovalCopy& copy) noexcept
@@ -891,13 +989,7 @@ bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
         && matches_bound_physics_world(token, world)
         && token.world <= max_address - 0x18 && copy.receiver == token.world + 0x18
         && copy.target == token.token.attachment.image_base + default_world_remove_bodies
-        && copy.token_count == 1 && copy.lane <= 1
-        && present(copy.record, 0x20) && copy.record.address <= max_address - 0x1f
-        && copy.token_argument == copy.record.address + 8 && token.token.token != max_address
-        && value_at<std::uint32_t>(copy.record.bytes, 0) == 0x02000020
-        && value_at<std::uint16_t>(copy.record.bytes, 4) == 3
-        && value_at<std::uint64_t>(copy.record.bytes, 8) == token.token.token
-        && copy.record.bytes[0x10] == copy.lane;
+        && read_queued_water_removal_key(copy) == token.token.token;
 }
 
 namespace {
@@ -937,25 +1029,59 @@ std::optional<ObservedNativeWaterRow> read_active_row(NativeWaterActivePredicate
 
 }  // namespace
 
+namespace {
+
+constexpr std::uint64_t interpreter_return_offset = 8 + 0x8 + 0xd0;
+constexpr std::uint64_t manager_return_offset = interpreter_return_offset + 8 + 0x38 + 0x340;
+
+bool matches_queued_removal_stack(std::uint64_t image, NativeWaterQueuedRemovalScope scope,
+                                  NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint64_t descriptor_offset = manager_return_offset + 8 + 0x278;
+    constexpr std::uint8_t fresh_primary_and_secondary_exclusive = 0xe5;
+    const auto stack = scope.return_slot;
+    return image == pinned_water_image && read && stack && stack <= max_address - descriptor_offset
+        && matches_stack_return(image, stack, {0x452a121}, read, context)
+        && matches_stack_return(image, stack + interpreter_return_offset, {0x34ed787}, read, context)
+        && matches_stack_return(image, stack + manager_return_offset, {0x3cec5a1}, read, context)
+        && read_native_at<std::uint8_t>(read, context, stack, descriptor_offset) == fresh_primary_and_secondary_exclusive
+        && matches_default_physics_tls(read, context, scope.tls_vector);
+}
+
+}  // namespace
+
+std::optional<NativeWaterQueuedRemovalRequest> read_native_water_queued_removal_request(
+    std::uint64_t image, NativeWaterRemovalArguments arguments, NativeWaterQueuedRemovalScope scope,
+    NativeRangeReader read, void* context) noexcept
+{
+    const auto receiver = reinterpret_cast<std::uintptr_t>(arguments.receiver);
+    const auto tokens = reinterpret_cast<std::uintptr_t>(arguments.tokens);
+    if (receiver <= 0x18 || tokens <= 8 || tokens > max_address - 0x17
+        || arguments.count != 1 || arguments.lane > 1 || !matches_queued_removal_stack(image, scope, read, context)) {
+        return std::nullopt;
+    }
+
+    const auto record_address = tokens - 8;
+    std::array<std::uint8_t, 0x20> record{};
+    if (read(context, record_address, record) != record.size()) {
+        return std::nullopt;
+    }
+    const NativeWaterQueuedRemovalCopy command{queued_removal_dispatch_call, receiver, image + default_world_remove_bodies,
+                                               tokens, 1, arguments.lane, {record_address, record}};
+    const auto key = read_queued_water_removal_key(command);
+    return key ? std::optional{NativeWaterQueuedRemovalRequest{receiver, *key, arguments.lane}} : std::nullopt;
+}
+
 bool matches_native_water_queued_removal_scope(
     const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world,
     const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
     NativeRangeReader read, void* context) noexcept
 {
-    constexpr std::uint64_t interpreter_return_offset = 8 + 0x8 + 0xd0;
-    constexpr std::uint64_t manager_return_offset = interpreter_return_offset + 8 + 0x38 + 0x340;
     constexpr std::uint64_t saved_owner_offset = manager_return_offset - 0x30;
-    constexpr std::uint64_t descriptor_offset = manager_return_offset + 8 + 0x278;
-    constexpr std::uint8_t fresh_primary_and_secondary_exclusive = 0xe5;
     const auto image = token.token.attachment.image_base;
     const auto stack = scope.return_slot;
-    if (image != pinned_water_image || !read || !stack || stack > max_address - descriptor_offset
-        || !matches_native_water_queued_removal(token, world, command)
-        || !matches_stack_return(image, stack, {0x452a121}, read, context)
-        || !matches_stack_return(image, stack + interpreter_return_offset, {0x34ed787}, read, context)
-        || !matches_stack_return(image, stack + manager_return_offset, {0x3cec5a1}, read, context)
-        || read_native_at<std::uint8_t>(read, context, stack, descriptor_offset) != fresh_primary_and_secondary_exclusive
-        || !matches_default_physics_tls(read, context, scope.tls_vector)) {
+    if (!matches_native_water_queued_removal(token, world, command)
+        || !matches_queued_removal_stack(image, scope, read, context)) {
         return false;
     }
 
@@ -1016,26 +1142,28 @@ std::optional<ObservedNativeWaterRow> forward_native_water_removal(
     NativeWaterRemovalCopySource copies, NativeRangeReader read, void* context)
 {
     NativeWaterQueuedRemovalTrace trace;
-    const auto observation = [&](NativeWaterRemovalPhase phase) -> std::optional<NativeWaterRemovalObservation> {
+    const auto observation = [&](NativeWaterRemovalPhase phase, const NativeWaterQueuedRemovalRequest& request)
+        -> std::optional<NativeWaterRemovalObservation> {
         auto copy = copies(context, phase, arguments, scope);
-        if (!copy || copy->command.receiver != reinterpret_cast<std::uintptr_t>(arguments.receiver)
+        if (!copy || copy->command.receiver != request.receiver || copy->token.token.token != request.token
             || copy->command.token_argument != reinterpret_cast<std::uintptr_t>(arguments.tokens)
-            || copy->command.token_count != static_cast<std::uint32_t>(arguments.count)
-            || copy->command.lane != arguments.lane) {
+            || copy->command.token_count != 1 || copy->command.lane != request.lane) {
             return std::nullopt;
         }
         return copy;
     };
 
+    const auto request = copies ? read_native_water_queued_removal_request(pinned_water_image, arguments, scope,
+                                                                         read, context) : std::nullopt;
     bool started = false;
-    if (copies && read && arguments.receiver && arguments.tokens && arguments.count == 1 && arguments.lane <= 1) {
-        if (const auto entry = observation(NativeWaterRemovalPhase::entry)) {
+    if (request) {
+        if (const auto entry = observation(NativeWaterRemovalPhase::entry, *request)) {
             started = trace.begin(entry->token, entry->world, entry->command, scope, entry->membership, read, context);
         }
     }
     original(arguments.receiver, arguments.tokens, arguments.count, arguments.lane);
-    if (started) {
-        if (const auto returned = observation(NativeWaterRemovalPhase::returned)) {
+    if (started && read_native_water_queued_removal_request(pinned_water_image, arguments, scope, read, context) == request) {
+        if (const auto returned = observation(NativeWaterRemovalPhase::returned, *request)) {
             return trace.finish(returned->token, returned->world, returned->command, scope, returned->membership,
                                 read, context);
         }

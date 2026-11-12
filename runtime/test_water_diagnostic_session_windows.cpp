@@ -350,6 +350,27 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_queued_removal_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    const auto disk = inspect_native_water_queued_removal_route(image_base, ImageFile::read_image, &image);
+    const auto loaded = inspect_native_water_queued_removal_route(image_base, NonExecutingImage::read_image, &mapped);
+    if (!disk || disk != loaded || disk->slot != image_base + 0x60df218 || disk->original != image_base + 0x453db40
+        || inspect_native_water_queued_removal_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || inspect_native_water_queued_removal_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x60df218u, 0x452aa5cu, 0x3cf015cu, 0x34ed1dcu, 0x452a070u, 0x453db40u, 0x453db6eu,
+                           0x3cec4f9u, 0x3cec57au, 0x3cec59cu, 0x34ed782u, 0x452a11bu, 0x3ceca96u,
+                           0x34eac53u, 0x34eac86u}) {
+        image.alter(rva);
+        if (inspect_native_water_queued_removal_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
 bool verify_guarded_presence()
 {
     constexpr std::uint64_t stack = 0xa20000, vector = 0xa40000, tls = 0xb20000;
@@ -879,6 +900,10 @@ int wmain(int argc, wchar_t** argv)
         std::puts("The native membership table or default-world shared guard did not match.");
         return 11;
     }
+    if (!verify_queued_removal_route(image, mapped)) {
+        std::puts("The native queued removal table or call chain did not match.");
+        return 13;
+    }
     if (!verify_actor_retention_route(image, mapped) || !verify_actor_retention_observation()) {
         std::puts("The selected actor virtual retain route or guarded stack observation failed.");
         return 12;
@@ -898,6 +923,7 @@ int wmain(int argc, wchar_t** argv)
     }
     std::puts("Verified both native membership tables, body getter and shared guard against disk and mapped bytes.");
     std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
+    std::puts("Verified the native removal slot, opcode and scoped call chain against disk and mapped bytes.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");

@@ -74,7 +74,7 @@ struct Fixture {
     void reset() noexcept
     {
         body[0x8c] = 1;
-        calls = entries = returns = 0;
+        calls = entries = returns = command_reads = 0;
         wrong_order = false;
         result.reset();
     }
@@ -90,8 +90,9 @@ struct Fixture {
     NativeWaterMembershipSnapshot membership{};
     NativeWaterRemovalArguments delivered{};
     std::uint64_t return_slot = 0;
-    unsigned calls = 0, entries = 0, returns = 0;
+    unsigned calls = 0, entries = 0, returns = 0, command_reads = 0;
     bool observe = true, wrong_order = false, skip_return = false, clear_active = true;
+    bool short_command = false, change_command = false, inherited_guard = false;
     std::optional<ObservedNativeWaterRow> result;
 };
 
@@ -99,13 +100,19 @@ Fixture* fixture = nullptr;
 
 std::size_t read(void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
 {
-    const auto& f = *static_cast<const Fixture*>(context);
+    auto& f = *static_cast<Fixture*>(context);
+    if (address == f.command.record.address && bytes.size() == f.record.size()) {
+        ++f.command_reads;
+        const auto copied = bytes.size() - static_cast<std::size_t>(f.short_command);
+        std::memcpy(bytes.data(), f.record.data(), copied);
+        return copied;
+    }
     const auto stack = f.return_slot;
     const std::array values{
         std::pair{stack, image + 0x452a121},
         std::pair{stack + 0xe0, image + 0x34ed787},
         std::pair{stack + 0x460, image + 0x3cec5a1},
-        std::pair{stack + 0x6e0, std::uint64_t{0xe5}},
+        std::pair{stack + 0x6e0, f.inherited_guard ? std::uint64_t{0x61} : std::uint64_t{0xe5}},
         std::pair{tls_vector, tls},
         std::pair{tls + 0xfa4b0, std::uint64_t{0}},
         std::pair{stack + 0x430, owner},
@@ -156,6 +163,9 @@ void native_removal(void* receiver, const std::uint64_t* tokens, std::int32_t co
 {
     ++fixture->calls;
     fixture->delivered = {receiver, tokens, count, lane};
+    if (fixture->change_command) {
+        put(fixture->record, 8, key + 1);
+    }
     if (fixture->clear_active && receiver == fixture->receiver() && tokens == fixture->tokens() && count == 1
         && lane == 1) {
         fixture->body[0x8c] = 0;
@@ -203,10 +213,26 @@ bool verify()
             && f.delivered.tokens == f.tokens() && f.delivered.count == count && f.delivered.lane == lane;
     };
 
-    if (!invoke(1, 1) || f.entries != 1 || f.returns != 1 || f.result != expected_row
-        || !invoke(-17, 0xf1234567u) || f.entries || f.returns || f.result) {
+    if (!invoke(1, 1) || f.command_reads != 2 || f.entries != 1 || f.returns != 1 || f.result != expected_row
+        || !invoke(-17, 0xf1234567u) || f.command_reads || f.entries || f.returns || f.result) {
         return false;
     }
+    f.inherited_guard = true;
+    if (!invoke(1, 1) || f.command_reads || f.entries || f.returns || f.result) {
+        return false;
+    }
+    f.inherited_guard = false;
+    f.short_command = true;
+    if (!invoke(1, 1) || f.command_reads != 1 || f.entries || f.returns || f.result) {
+        return false;
+    }
+    f.short_command = false;
+    f.change_command = true;
+    if (!invoke(1, 1) || f.command_reads != 2 || f.entries != 1 || f.returns || f.result) {
+        return false;
+    }
+    f.change_command = false;
+    put(f.record, 8, key);
     f.command.token_argument += 8;
     if (!invoke(1, 1) || f.entries != 1 || f.returns || f.result) {
         return false;
@@ -226,7 +252,7 @@ bool verify()
     const auto cached = load_slot();
     f.reset();
     cached(f.receiver(), f.tokens(), 1, 1);
-    if (f.calls != 1 || f.entries != 1 || f.returns || f.result || !slot.restore() || slot.needs_restore()
+    if (f.calls != 1 || f.command_reads || f.entries || f.returns || f.result || !slot.restore() || slot.needs_restore()
         || load_slot() != native_removal) {
         return false;
     }

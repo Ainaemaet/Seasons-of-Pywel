@@ -239,6 +239,18 @@ bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
                                          const NativePhysicsWorldCopy& world,
                                          const NativeWaterQueuedRemovalCopy& copy) noexcept;
 
+struct NativeWaterQueuedRemovalRoute {
+    std::uint64_t slot;
+    std::uint64_t original;
+
+    bool operator==(const NativeWaterQueuedRemovalRoute&) const = default;
+};
+
+// Qualify the default factory table and normal queue call chain on the pinned
+// image. This only inspects the image and never installs a callback.
+std::optional<NativeWaterQueuedRemovalRoute> inspect_native_water_queued_removal_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
 struct NativeWaterQueuedRemovalScope {
     // Entry return slot of the concrete removal callback, before its prologue.
     std::uint64_t return_slot;
@@ -326,6 +338,21 @@ struct NativeWaterRemovalArguments {
     std::int32_t count;
     std::uint32_t lane;
 };
+
+struct NativeWaterQueuedRemovalRequest {
+    std::uint64_t receiver;
+    std::uint64_t token;
+    std::uint32_t lane;
+
+    bool operator==(const NativeWaterQueuedRemovalRequest&) const = default;
+};
+
+// The ordinary interpreter owns this single command until the slot returns.
+// Copy it only after the stack and exclusive scope match. A request does not
+// establish body membership or deactivation.
+std::optional<NativeWaterQueuedRemovalRequest> read_native_water_queued_removal_request(
+    std::uint64_t image, NativeWaterRemovalArguments arguments, NativeWaterQueuedRemovalScope scope,
+    NativeRangeReader read, void* context) noexcept;
 
 enum class NativeWaterRemovalPhase { entry, returned };
 
