@@ -1206,12 +1206,12 @@ bool verify_water_lifetime_source()
         bool fail = false;
     } fixture{wrapped};
     const auto original = [](void* receiver, std::uint8_t mode, void** temporary, std::uint64_t argument,
-                             void* configuration) -> std::uint8_t {
+                             void* configuration, std::uint64_t sixth, std::uint64_t seventh) -> std::uint8_t {
         auto& data = *reinterpret_cast<Forwarding*>(argument);
         ++data.calls;
         NativeWaterWorldOwnerStorage storage{};
         data.valid &= reinterpret_cast<std::uint64_t>(receiver) == owner && mode == 0xa5
-            && temporary == &data.temporary && configuration == &data.configuration
+            && temporary == &data.temporary && configuration == &data.configuration && sixth == 6 && seventh == 7
             && !data.source.copy_world(world, storage);
         if (*temporary) {
             *temporary = nullptr;
@@ -1231,7 +1231,7 @@ bool verify_water_lifetime_source()
     };
     const auto invoke = [&] {
         return wrapped.forward_world_initializer(original, reinterpret_cast<void*>(owner), 0xa5,
-            &fixture.temporary, reinterpret_cast<std::uint64_t>(&fixture), &fixture.configuration);
+            &fixture.temporary, reinterpret_cast<std::uint64_t>(&fixture), &fixture.configuration, 6, 7);
     };
     fixture.temporary = &fixture.configuration;
     if (invoke() != 1 || fixture.temporary || fixture.calls != 1
@@ -1371,6 +1371,20 @@ bool verify_world_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
     for (const auto rva : {0x3ce9afbu, 0x3cea897u, 0x3ceabe1u, 0x3ceafdbu, 0x3ceaff5u}) {
         image.alter(rva);
         if (inspect_native_water_world_initializer_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    constexpr NativeWaterWorldOwnerRoute paired{
+        expected, image_base + 0x60e16a0, image_base + 0x3ce90b0, image_base + 0x40c8e85,
+    };
+    if (inspect_native_water_world_owner_route(image_base, ImageFile::read_image, &image) != paired
+        || inspect_native_water_world_owner_route(image_base, NonExecutingImage::read_image, &mapped) != paired) {
+        return false;
+    }
+    for (const auto rva : {0x3ce90b0u, 0x3ce90bfu, 0x3ce90edu, 0x3ce9100u, 0x40c8e17u, 0x40c8e83u}) {
+        image.alter(rva);
+        if (inspect_native_water_world_owner_route(image_base, ImageFile::read_image, &image)) {
             return false;
         }
     }

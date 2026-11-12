@@ -1,0 +1,235 @@
+#include "field_relay_windows.hpp"
+#include "water_world_capture_windows.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <latch>
+#include <thread>
+
+namespace {
+
+using namespace pywel;
+using Initialize = WindowsWaterLifetimeSource::WorldInitializer;
+using Destroy = void* (*)(void*, std::uint32_t);
+
+constexpr std::uint64_t image = 0x140000000, owner = 0x410000, context = 0x420000, world = 0x430000;
+constexpr std::uint64_t extra = 0x876543219abcdef0;
+constexpr std::uint64_t extra_sixth = 0x0123456789abcdef, extra_seventh = 0xfedcba9876543210;
+extern "C" std::uint8_t fixture_world_call(void*, std::uint8_t, void**, std::uint64_t, void*,
+                                           std::uint64_t, std::uint64_t, Initialize);
+extern "C" const std::uint8_t fixture_world_return;
+constexpr std::uint32_t destroy_flags = 0xf1234567;
+
+void put(std::span<std::uint8_t> bytes, std::size_t at, std::uint64_t value) noexcept
+{
+    std::memcpy(bytes.data() + at, &value, sizeof(value));
+}
+
+struct Fixture {
+    Fixture()
+    {
+        put(owner_slot, 0, owner);
+        put(owner_type, 0, image + 0x60e16a0);
+        put(owner_context, 0, context);
+        put(context_slot, 0, context);
+        put(world_slot, 0, world);
+        put(context_bytes, 0x60, world);
+        put(world_bytes, 0, image + 0x60df460);
+        put(world_bytes, 0x18, image + 0x60df198);
+        put(world_bytes, 0x20, image + 0x60def90);
+    }
+
+    static std::size_t read(void* opaque, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        auto& f = *static_cast<Fixture*>(opaque);
+        ++f.reads;
+        const std::array ranges{
+            CopiedNativeBytes{image + 0x70ddac8, f.owner_slot}, CopiedNativeBytes{owner, f.owner_type},
+            CopiedNativeBytes{owner + 0x340, f.owner_context}, CopiedNativeBytes{image + 0x70dc2f0, f.context_slot},
+            CopiedNativeBytes{image + 0x71ac260, f.world_slot}, CopiedNativeBytes{context, f.context_bytes},
+            CopiedNativeBytes{world, f.world_bytes},
+        };
+        for (const auto& range : ranges) {
+            if (range.address == address && range.bytes.size() == out.size()) {
+                std::ranges::copy(range.bytes, out.begin());
+                return out.size();
+            }
+        }
+        return 0;
+    }
+
+    std::optional<NativePhysicsWorldCopy> current() noexcept
+    {
+        return source->copy_world(world, storage);
+    }
+
+    std::array<std::uint8_t, 8> owner_slot{}, owner_type{}, owner_context{}, context_slot{}, world_slot{};
+    std::array<std::uint8_t, 0x68> context_bytes{};
+    std::array<std::uint8_t, 0x28> world_bytes{};
+    NativeWaterWorldOwnerStorage storage{};
+    WindowsWaterLifetimeSource* source = nullptr;
+    void* transfer = nullptr;
+    std::uint64_t configuration = 0;
+    std::uint8_t result = 1;
+    std::latch entered{1}, resume{1};
+    unsigned reads = 0, initializations = 0, destructions = 0;
+    bool valid = true, hold = false, fail = false, expect_retired = true;
+};
+
+Fixture* active = nullptr;
+
+std::uint8_t native_initialize(void* receiver, std::uint8_t mode, void** transfer,
+                                std::uint64_t argument, void* configuration,
+                                std::uint64_t sixth, std::uint64_t seventh)
+{
+    auto& f = *active;
+    ++f.initializations;
+    f.valid &= reinterpret_cast<std::uintptr_t>(receiver) == owner && mode == 0xa5
+        && transfer == &f.transfer && argument == extra && configuration == &f.configuration
+        && sixth == extra_sixth && seventh == extra_seventh;
+    if (transfer == &f.transfer) {
+        *transfer = nullptr;
+    }
+    if (f.hold) {
+        f.entered.count_down();
+        f.resume.wait();
+    }
+    if (f.fail) {
+        throw 73;
+    }
+    return f.result;
+}
+
+void* native_destroy(void* receiver, std::uint32_t flags)
+{
+    auto& f = *active;
+    ++f.destructions;
+    f.valid &= flags == destroy_flags && f.current().has_value() != f.expect_retired;
+    return receiver;
+}
+
+#pragma section(".pyworld", read)
+__declspec(allocate(".pyworld")) constinit Initialize initialize_slot = native_initialize;
+__declspec(allocate(".pyworld")) constinit Destroy destroy_slot = native_destroy;
+
+template<class Method>
+Method load(const Method& slot) noexcept
+{
+    return *static_cast<const volatile Method*>(&slot);
+}
+
+bool read_only(const void* slot) noexcept
+{
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(slot, &info, sizeof(info)) == sizeof(info)
+        && info.Type == MEM_IMAGE && info.Protect == PAGE_READONLY;
+}
+
+}  // namespace
+
+int main(int argc, char**)
+{
+    if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != image
+        || !read_only(&initialize_slot) || !read_only(&destroy_slot)) {
+        return 1;
+    }
+    Fixture f;
+    active = &f;
+    WindowsWaterLifetimeSource source(image, {WaterArchiveRoot::base, {}, {}}, {}, {}, Fixture::read, &f,
+                                       WindowsWaterLifetimeSource::WorldEntry::typed_initializer);
+    f.source = &source;
+    const NativeWaterWorldOwnerRoute route{
+        {reinterpret_cast<std::uintptr_t>(&initialize_slot), reinterpret_cast<std::uintptr_t>(native_initialize)},
+        reinterpret_cast<std::uintptr_t>(&destroy_slot), reinterpret_cast<std::uintptr_t>(native_destroy),
+        reinterpret_cast<std::uintptr_t>(&fixture_world_return),
+    };
+    if (argc > 1) {
+        auto changed = route;
+        changed.destroy_original = route.initialize.original;
+        if (install_windows_water_world_capture(image, changed, source) || !stop_windows_water_world_capture()
+            || load(initialize_slot) != native_initialize || load(destroy_slot) != native_destroy
+            || !read_only(&initialize_slot) || !read_only(&destroy_slot) || f.reads) {
+            return 2;
+        }
+        std::puts("Mismatched destructor slot refused the pair without publishing the initializer.");
+        return 0;
+    }
+
+    if (!install_windows_water_world_capture(image, route, source)
+        || !read_only(&initialize_slot) || !read_only(&destroy_slot)) {
+        return 3;
+    }
+    const auto initialize = load(initialize_slot);
+    const auto destroy = load(destroy_slot);
+    const auto receiver = reinterpret_cast<void*>(owner);
+    const auto invoke = [&] {
+        return fixture_world_call(receiver, 0xa5, &f.transfer, extra, &f.configuration,
+                                  extra_sixth, extra_seventh, initialize);
+    };
+    if (initialize(receiver, 0xa5, &f.transfer, extra, &f.configuration, extra_sixth, extra_seventh) != 1
+        || f.reads || f.current()) {
+        return 4;
+    }
+    f.transfer = &f.configuration;
+    if (initialize == native_initialize || destroy == native_destroy || invoke() != 1 || f.transfer
+        || !f.current() || f.current()->generation != 1 || !f.valid) {
+        return 4;
+    }
+
+    f.expect_retired = false;
+    auto* const other = reinterpret_cast<void*>(owner + 8);
+    if (destroy(other, destroy_flags) != other || !f.current() || !f.valid) {
+        return 5;
+    }
+    f.expect_retired = true;
+    if (destroy(receiver, destroy_flags) != receiver || f.current() || !f.valid) {
+        return 6;
+    }
+    f.result = 2;
+    const auto reads_after_destroy = f.reads;
+    if (invoke() != 2 || f.current() || f.reads != reads_after_destroy) {
+        return 7;
+    }
+    f.fail = true;
+    try {
+        invoke();
+        return 8;
+    } catch (int error) {
+        if (error != 73 || f.current()) {
+            return 8;
+        }
+    }
+    f.fail = false;
+    f.result = 1;
+    if (invoke() != 1 || !f.current() || f.current()->generation != 2) {
+        return 9;
+    }
+
+    f.hold = true;
+    std::uint8_t worker_result = 0;
+    std::jthread worker([&] { worker_result = invoke(); });
+    f.entered.wait();
+    const auto reads_before_close = f.reads;
+    const bool waiting = !stop_windows_water_world_capture() && load(initialize_slot) == native_initialize
+        && load(destroy_slot) == native_destroy && read_only(&initialize_slot) && read_only(&destroy_slot);
+    f.resume.count_down();
+    worker.join();
+    f.hold = false;
+    if (!waiting || worker_result != 1 || !stop_windows_water_world_capture() || f.current()
+        || f.reads != reads_before_close) {
+        return 10;
+    }
+    const auto reads_after_stop = f.reads;
+    if (invoke() != 1 || destroy(receiver, destroy_flags) != receiver || f.reads != reads_after_stop
+        || f.current() || f.initializations != 7 || f.destructions != 3 || !f.valid
+        || !stop_windows_water_world_capture()) {
+        return 11;
+    }
+    std::puts("Verified both typed World slots, original arguments and returns, owner retirement, unwind, and sealed cached forwards.");
+    return 0;
+}

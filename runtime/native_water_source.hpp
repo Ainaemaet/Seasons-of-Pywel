@@ -357,6 +357,18 @@ struct NativeWaterWorldInitializerRoute {
 std::optional<NativeWaterWorldInitializerRoute> inspect_native_water_world_initializer_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
+struct NativeWaterWorldOwnerRoute {
+    NativeWaterWorldInitializerRoute initialize;
+    std::uint64_t destroy_slot;
+    std::uint64_t destroy_original;
+    std::uint64_t initialize_return;
+
+    bool operator==(const NativeWaterWorldOwnerRoute&) const = default;
+};
+
+std::optional<NativeWaterWorldOwnerRoute> inspect_native_water_world_owner_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
 struct NativeWaterWorldInitializerInvocation {
     std::uint64_t marker;
     std::uint64_t receiver;
@@ -387,6 +399,7 @@ public:
     bool complete_initializer(NativeWaterWorldInitializerInvocation invocation, std::uint8_t result,
                               NativeRangeReader read, void* context) noexcept;
     bool retire(NativeWaterWorldLifecycleBoundary event) noexcept;
+    bool retire_owner(std::uint64_t receiver) noexcept;
     void report_loss() noexcept;
 
     // Sample the generation before collecting fresh owner/world copies.

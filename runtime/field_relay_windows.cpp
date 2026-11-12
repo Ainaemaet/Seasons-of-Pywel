@@ -910,9 +910,27 @@ std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_guarded_b
     return world_.copy_guarded_body_world({candidate.world, candidate.world_generation}, event, read_, context_, storage);
 }
 
+bool WindowsWaterLifetimeSource::accepts_world_slots(std::uint64_t image) const noexcept
+{
+    return image && image == image_ && world_entry_ == WorldEntry::typed_initializer && read_;
+}
+
+void WindowsWaterLifetimeSource::retire_world_owner(void* owner) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    world_.retire_owner(reinterpret_cast<std::uintptr_t>(owner));
+}
+
+void WindowsWaterLifetimeSource::close_world_slots() noexcept
+{
+    const std::lock_guard lock{mutex_};
+    world_slots_closed_ = true;
+    world_.report_loss();
+}
+
 std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
     WorldInitializer original, void* owner, std::uint8_t mode, void** transferred, std::uint64_t argument,
-    void* configuration)
+    void* configuration, std::uint64_t sixth, std::uint64_t seventh)
 {
     std::byte marker{};
     const NativeWaterWorldInitializerInvocation invocation{
@@ -921,7 +939,7 @@ std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
     bool observe = false;
     if (world_entry_ == WorldEntry::typed_initializer && read_) {
         const std::lock_guard lock{mutex_};
-        observe = world_.begin_initializer(invocation);
+        observe = !world_slots_closed_ && world_.begin_initializer(invocation);
     }
     const auto complete = [&](std::uint8_t result) {
         if (observe) {
@@ -930,7 +948,7 @@ std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
         }
     };
     try {
-        const auto result = original(owner, mode, transferred, argument, configuration);
+        const auto result = original(owner, mode, transferred, argument, configuration, sixth, seventh);
         complete(result);
         return result;
     } catch (...) {

@@ -1918,6 +1918,31 @@ std::optional<NativeWaterWorldInitializerRoute> inspect_native_water_world_initi
     return NativeWaterWorldInitializerRoute{image + physics_owner_vtable + 8, image + water_world_initialize};
 }
 
+std::optional<NativeWaterWorldOwnerRoute> inspect_native_water_world_owner_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    const auto initialize = inspect_native_water_world_initializer_route(image, read, context);
+    constexpr std::uint32_t destroy_rva = 0x3ce90b0;
+    constexpr std::uint8_t destructor[]{
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda,
+        0x48, 0x8b, 0xf9, 0xe8, 0x7c, 0, 0, 0, 0xf6, 0xc3, 0x01, 0x74, 0x37,
+    };
+    constexpr std::uint8_t return_owner[]{0x48, 0x8b, 0xc7, 0x48, 0x8b, 0x5c, 0x24, 0x30, 0x48, 0x83, 0xc4, 0x20, 0x5f, 0xc3};
+    constexpr std::uint8_t select_owner[]{0x4d, 0x8b, 0x77, 0x58, 0x49, 0x8b, 0x06, 0x48, 0x8b, 0x70, 0x08};
+    constexpr std::uint8_t call_initialize[]{
+        0x4c, 0x89, 0x44, 0x24, 0x30, 0x4c, 0x89, 0x54, 0x24, 0x28,
+        0x4c, 0x89, 0x5c, 0x24, 0x20, 0x4c, 0x8d, 0x85, 0x70, 0x01, 0, 0, 0x49, 0x8b, 0xce, 0xff, 0xd6,
+    };
+    if (!initialize || !matches_native_window(image, 0x40c8e17, select_owner, read, context)
+        || !matches_native_window(image, 0x40c8e6a, call_initialize, read, context)
+        || !matches_native_window(image, destroy_rva, destructor, read, context)
+        || !matches_native_window(image, 0x3ce90ed, return_owner, read, context)
+        || !matches_native_window(image, 0x3ce9100, return_owner, read, context)) {
+        return std::nullopt;
+    }
+    return NativeWaterWorldOwnerRoute{*initialize, image + physics_owner_vtable, image + destroy_rva, image + 0x40c8e85};
+}
+
 bool NativeWaterWorldLifetimeTrace::start() noexcept
 {
     const bool overlap = pending_.has_value() || invocation_.has_value();
@@ -2015,15 +2040,23 @@ bool NativeWaterWorldLifetimeTrace::retire(NativeWaterWorldLifecycleBoundary eve
     if (!event.stack || !event.receiver) {
         return false;
     }
-    const bool owner_teardown = event.rva == water_world_teardown_call
-        && ((active_ && event.receiver == active_->owner) || (pending_ && event.receiver == pending_->receiver)
-            || (invocation_ && event.receiver == invocation_->receiver));
-    const bool context_deleted = event.rva == water_world_context_delete_call
-        && active_ && event.receiver == active_->context;
-    if (!owner_teardown && !context_deleted) {
+    if (event.rva == water_world_teardown_call) {
+        return retire_owner(event.receiver);
+    }
+    if (event.rva != water_world_context_delete_call || !active_ || event.receiver != active_->context) {
         return false;
     }
 
+    report_loss();
+    return true;
+}
+
+bool NativeWaterWorldLifetimeTrace::retire_owner(std::uint64_t receiver) noexcept
+{
+    if (!receiver || ((!active_ || receiver != active_->owner) && (!pending_ || receiver != pending_->receiver)
+        && (!invocation_ || receiver != invocation_->receiver))) {
+        return false;
+    }
     report_loss();
     return true;
 }

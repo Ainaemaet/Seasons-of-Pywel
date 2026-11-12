@@ -254,7 +254,8 @@ private:
 class WindowsWaterLifetimeSource {
 public:
     enum class WorldEntry { inline_relay, typed_initializer };
-    using WorldInitializer = std::uint8_t (*)(void*, std::uint8_t, void**, std::uint64_t, void*);
+    using WorldInitializer = std::uint8_t (*)(void*, std::uint8_t, void**, std::uint64_t, void*,
+                                              std::uint64_t, std::uint64_t);
 
     WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
         std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
@@ -285,10 +286,14 @@ public:
     std::optional<NativePhysicsWorldCopy> copy_guarded_body_world(
         const BoundNativeWaterToken& candidate, NativeWaterGuardedBodyReturn event,
         NativeWaterGuardedBodyWorldStorage& storage) const noexcept;
+    bool accepts_world_slots(std::uint64_t image) const noexcept;
+    void retire_world_owner(void* owner) noexcept;
+    void close_world_slots() noexcept;
     // Forward a call borrowed from the audited initializer slot. Only the
     // successful native return can publish the World.
     std::uint8_t forward_world_initializer(WorldInitializer original, void* owner, std::uint8_t mode,
-                                           void** transferred, std::uint64_t argument, void* configuration);
+                                           void** transferred, std::uint64_t argument, void* configuration,
+                                           std::uint64_t sixth, std::uint64_t seventh);
 
 private:
     static std::size_t read_range(void*, std::uint64_t, std::span<std::uint8_t>) noexcept;
@@ -315,6 +320,7 @@ private:
     NativeWaterPamiLifetimeTrace pami_;
     NativeWaterSceneLifetimeTrace scenes_;
     NativeWaterWorldLifetimeTrace world_;
+    bool world_slots_closed_ = false;
     NativeWaterAttachmentLifetimeTrace cold_{NativeWaterAttachmentRole::cold};
     NativeWaterAttachmentLifetimeTrace summer_{NativeWaterAttachmentRole::summer};
     std::optional<NativeWaterSceneLifetime> mesh_;
