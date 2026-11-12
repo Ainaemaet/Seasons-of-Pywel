@@ -1922,18 +1922,10 @@ bool WINAPI replay_create(void* wrapper)
 {
     auto& d = replay->graphics;
     ++d.wrapper_calls;
-    d.valid &= wrapper == &d.wrapper && replay->factory_hook == 1 && replay->query_hook == 0;
-    IDXGISwapChain1* chain1 = nullptr;
-    caller_rva = 0x40f62ff;
-    const auto factory_result = replay->sdk.create_for_hwnd(d.factory(), d.queue_argument(),
-        reinterpret_cast<HWND>(d.events.window), &d.original_desc, &d.original_fullscreen,
-        reinterpret_cast<IDXGIOutput*>(&d), &chain1);
-    d.valid &= factory_result == S_FALSE && replay->query_hook == 1;
-    caller_rva = 0x40f6378;
-    const auto query_result = replay->sdk.query(reinterpret_cast<IUnknown*>(chain1),
-                                                IID_IDXGISwapChain4, &d.wrapper.chain4);
-    d.chain1_api.Release(chain1);
-    return query_result == S_OK;
+    d.valid &= wrapper == &d.wrapper && replay->factory_hook == 0 && replay->query_hook == 0;
+    // A native branch can publish the same typed chain through a helper
+    // without either of the old direct creation-site callbacks.
+    return give(d.chain, &d.wrapper.chain4) == S_OK;
 }
 
 void WINAPI replay_present(void* wrapper, const void* packet)
@@ -1995,9 +1987,9 @@ void check_owned_host()
     require(start_native_almanac(GetModuleHandleW(nullptr)) == AlmanacNativeHookState::installed,
             "owned host did not start with embedded shaders");
     require(state.wrappers.create(&d.wrapper) && d.valid && d.created_buffers == 2
-            && d.wrapper_calls == 1 && d.factory_calls == 1 && d.query_calls == 1
+            && d.wrapper_calls == 1 && !d.factory_calls && !d.query_calls
             && state.present_hook == 1 && state.resize_hook == 1,
-            "owned host did not attach the exact creation sequence before preparing buffers");
+            "owned host did not accept the native wrapper's published chain");
     state.wrappers.present(&d.wrapper, &d);
     require(d.valid && d.present_calls == 1 && d.index_calls == 0 && d.frame_executes == 0,
             "owned closed-menu Present changed its result or touched the buffers");

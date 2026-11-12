@@ -2,10 +2,15 @@
 #include "almanac_host_windows.hpp"
 
 #include "almanac_window_sink.hpp"
+#include "image_dispatch_slots_windows.hpp"
+
+#include <Xinput.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
+#include <cwchar>
 #include <intrin.h>
 #include <memory>
 #include <new>
@@ -14,8 +19,9 @@
 namespace pywel::menu {
 namespace {
 
-constexpr std::uint32_t factory_return = 0x40f62ff;
-constexpr std::uint32_t query_return = 0x40f6378;
+constexpr std::uint32_t controller_call = 0x30d6c87;
+constexpr std::uint32_t controller_return = 0x30d6c8d;
+constexpr std::uint32_t controller_slot = 0x5597cd0;
 constexpr std::uint32_t resize_return = 0x40f5bb3;
 constexpr std::uint32_t resize_call = 0x40f5bb0;
 constexpr std::uint32_t resize_entry = 0x40f5ad0;
@@ -36,7 +42,11 @@ struct Host {
     DWORD input_hook_thread = 0;
     std::atomic<std::shared_ptr<Owner>> active{};
     std::atomic_flag creating{};
+    std::unique_ptr<WindowsImageDispatchSlots> controller_dispatch{};
+    std::atomic<unsigned> logged{};
 };
+using ControllerPoll = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
+std::atomic<ControllerPoll> previous_controller_poll{nullptr};
 // A published hook can outlive a DLL detach callback. Native teardown
 // retires an active renderer; process exit reclaims the host allocation.
 Host* host = nullptr;
@@ -44,6 +54,47 @@ Host* host = nullptr;
 DWORD (*replay_window_thread)(HWND) noexcept = nullptr;
 std::uint32_t (*replay_caller_rva)() noexcept = nullptr;
 #endif
+
+enum class RuntimeEvent : unsigned { controller_slot, controller_refused, creation, binding_refused, renderer_refused,
+                                     renderer_ready, keyboard_attached, controller_captured };
+
+void log_runtime(RuntimeEvent event, const char* message) noexcept
+{
+#ifndef PYWEL_ALMANAC_HOST_REPLAY
+    const auto bit = 1u << static_cast<unsigned>(event);
+    if (!host || (host->logged.fetch_or(bit, std::memory_order_relaxed) & bit)) {
+        return;
+    }
+    std::array<wchar_t, 1024> path{};
+    const auto count = GetModuleFileNameW(host->module, path.data(), static_cast<DWORD>(path.size()));
+    constexpr wchar_t filename[] = L"PywelClimate.almanac.log";
+    const auto slash = count && count < path.size() ? std::wcsrchr(path.data(), L'\\') : nullptr;
+    if (!slash || static_cast<std::size_t>(slash + 1 - path.data()) > path.size() - std::size(filename)) {
+        return;
+    }
+    std::ranges::copy(filename, slash + 1);
+    const auto log = CreateFileW(path.data(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (log == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    char line[180]{};
+    const auto size = std::snprintf(line, sizeof(line), "Pywel Almanac pid=%lu %s\r\n", GetCurrentProcessId(), message);
+    LARGE_INTEGER bytes{};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (size > 0 && static_cast<std::size_t>(size) < sizeof(line) && GetFileSizeEx(log, &bytes)
+        && GetFileInformationByHandle(log, &info)
+        && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        && bytes.QuadPart <= 64 * 1024 - size) {
+        DWORD written = 0;
+        WriteFile(log, line, static_cast<DWORD>(size), &written, nullptr);
+    }
+    CloseHandle(log);
+#else
+    (void)event;
+    (void)message;
+#endif
+}
 
 std::uint32_t call_return(const void* address) noexcept
 {
@@ -109,8 +160,8 @@ struct FrameCopy {
 };
 
 struct Owner {
-    Owner(std::uint64_t address, HWND hwnd, DWORD window_thread, IDXGIFactory2* factory_receiver)
-        : wrapper(address), window(hwnd), factory(factory_receiver),
+    Owner(std::uint64_t address, HWND hwnd, DWORD window_thread)
+        : wrapper(address), window(hwnd),
           attach_request(window, window_thread, host->attach_message, host->next_ticket++),
           menu(std::make_shared<NativeAlmanac>(reinterpret_cast<std::uint64_t>(hwnd))),
           frames(*menu, window, read_current, nullptr), resize_source(*menu), resize_bridge(resize_source)
@@ -118,7 +169,6 @@ struct Owner {
 
     const std::uint64_t wrapper;
     const HWND window;
-    IDXGIFactory2* const factory;
     AlmanacWindowAttachRequest attach_request;
     std::shared_ptr<NativeAlmanac> menu;
     AlmanacFrameSource frames;
@@ -135,7 +185,7 @@ struct Owner {
     ULONGLONG retry_input_after = 0;
 };
 
-enum class WrapperCall { create, present, resize };
+enum class WrapperCall { present, resize };
 struct ScopedCall {
     static thread_local ScopedCall* current;
     ScopedCall(Owner& instance, WrapperCall route) noexcept
@@ -144,7 +194,6 @@ struct ScopedCall {
     Owner& owner;
     WrapperCall kind;
     ScopedCall* previous;
-    IUnknown* queried_chain = nullptr;
 };
 thread_local ScopedCall* ScopedCall::current = nullptr;
 
@@ -207,6 +256,9 @@ void attach_input(Owner& owner) noexcept
             owner.window, std::shared_ptr<AlmanacWindowInput>(owner.menu, &owner.menu->input()),
             native_almanac_window_focus_api());
         owner.input = AlmanacWindowSource::attach(owner.window, std::move(sink), native_almanac_window_api());
+        if (owner.input && owner.input->attached()) {
+            log_runtime(RuntimeEvent::keyboard_attached, "keyboard attached to game window");
+        }
     } catch (...) {
         // A later callback on the same HWND thread can retry.
     }
@@ -277,15 +329,11 @@ void request_input(Owner& owner) noexcept
     }
 }
 
-HRESULT STDMETHODCALLTYPE sdk_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
-    const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
-    IDXGIOutput* restrict_output, IDXGISwapChain1** output);
-HRESULT STDMETHODCALLTYPE sdk_query(IUnknown* receiver, REFIID iid, void** output);
 HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, UINT flags);
 HRESULT STDMETHODCALLTYPE sdk_resize(IDXGISwapChain4* receiver, UINT count, UINT width, UINT height,
                                       DXGI_FORMAT format, UINT flags);
 
-constexpr AlmanacDxgiEntries sdk_callbacks{sdk_factory, sdk_query, sdk_present, sdk_resize};
+constexpr AlmanacDxgiEntries sdk_callbacks{nullptr, nullptr, sdk_present, sdk_resize};
 
 bool admit_chain(void* context, const NativeAlmanacFrameCreation& creation) noexcept
 {
@@ -294,6 +342,12 @@ bool admit_chain(void* context, const NativeAlmanacFrameCreation& creation) noex
     if (!install_almanac_dxgi_hook(AlmanacDxgiMethod::present, chain, sdk_callbacks)
         || !install_almanac_dxgi_hook(AlmanacDxgiMethod::resize_buffers, chain, sdk_callbacks)) {
         return false;
+    }
+    if (auto prior = host->active.load(); prior && prior.get() != &owner) {
+        const std::lock_guard lock{prior->lifetime};
+        if (prior->window != owner.window || !retire(*prior)) {
+            return false;
+        }
     }
     std::ranges::copy(creation.frame.chain.wrapper.bytes, owner.binding.wrapper.begin());
     std::ranges::copy(creation.frame.queue_owner.bytes, owner.binding.queue.begin());
@@ -324,33 +378,34 @@ bool WINAPI native_create(void* wrapper)
     struct ClearCreation {
         ~ClearCreation() { host->creating.clear(); }
     } clear;
-    if (host->active.load()) {
-        return forward();
-    }
     const auto address = reinterpret_cast<std::uint64_t>(wrapper);
     const auto window = read_member<HWND>(address, 0x08);
-    const auto graphics = read_member<std::uint64_t>(address, 0x40);
-    const auto factory = read_member<IDXGIFactory2*>(graphics, 0x950);
     const auto window_thread = qualified_window_thread(window);
-    if (!window_thread || !host->next_ticket
-        || !install_almanac_dxgi_hook(AlmanacDxgiMethod::create_for_hwnd, factory, sdk_callbacks)) {
+    const auto prior = host->active.load();
+    if (!window_thread || !host->next_ticket || (prior && prior->window != window)) {
         return forward();
     }
+    log_runtime(RuntimeEvent::creation, "native swap-chain creation observed");
     std::shared_ptr<Owner> owner;
     try {
-        owner = std::make_shared<Owner>(address, window, window_thread, factory);
+        owner = std::make_shared<Owner>(address, window, window_thread);
     } catch (...) {
         return forward();
     }
-    const ScopedCall scope{*owner, WrapperCall::create};
-    const auto result = owner->frames.create_owned(wrapper, owner->generation.load(), original, host->module,
-                                                   host->shaders, admit_chain, owner.get());
+    const UnownedCall unowned;
+    const auto result = owner->frames.create_from_wrapper(wrapper, owner->generation.load(), original, host->module,
+                                                          host->shaders, admit_chain, owner.get());
     if (result.bound) {
         const std::lock_guard lock{owner->lifetime};
         host->active.store(owner);
         if (result.renderer_ready) {
+            log_runtime(RuntimeEvent::renderer_ready, "renderer ready");
             request_input(*owner);
+        } else {
+            log_runtime(RuntimeEvent::renderer_refused, "renderer setup refused the qualified chain");
         }
+    } else if (result.native_result) {
+        log_runtime(RuntimeEvent::binding_refused, "native creation returned success but chain binding was refused");
     }
     return result.native_result;
 }
@@ -442,37 +497,6 @@ void WINAPI native_teardown(void* wrapper)
     original(wrapper);
 }
 
-HRESULT STDMETHODCALLTYPE sdk_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
-    const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
-    IDXGIOutput* restrict_output, IDXGISwapChain1** output)
-{
-    const auto rva = call_return(_ReturnAddress());
-    const auto original = almanac_dxgi_originals().create_for_hwnd;
-    auto* scope = ScopedCall::current;
-    if (!scope || scope->kind != WrapperCall::create || rva != factory_return
-        || factory != scope->owner.factory || window != scope->owner.window) {
-        return original(factory, queue, window, desc, fullscreen, restrict_output, output);
-    }
-    const auto result = scope->owner.frames.create_for_hwnd(rva, factory, queue, window, desc,
-                                                            fullscreen, restrict_output, output, original);
-    if (SUCCEEDED(result) && output && *output
-        && install_almanac_dxgi_hook(AlmanacDxgiMethod::query, *output, sdk_callbacks)) {
-        scope->queried_chain = reinterpret_cast<IUnknown*>(*output);
-    }
-    return result;
-}
-
-HRESULT STDMETHODCALLTYPE sdk_query(IUnknown* receiver, REFIID iid, void** output)
-{
-    const auto rva = call_return(_ReturnAddress());
-    const auto original = almanac_dxgi_originals().query;
-    const auto* scope = ScopedCall::current;
-    if (scope && scope->kind == WrapperCall::create && rva == query_return && receiver == scope->queried_chain) {
-        return scope->owner.frames.query_chain(rva, receiver, iid, output, original);
-    }
-    return original(receiver, iid, output);
-}
-
 HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, UINT flags)
 {
     const auto rva = call_return(_ReturnAddress());
@@ -504,6 +528,74 @@ HRESULT STDMETHODCALLTYPE sdk_resize(IDXGISwapChain4* receiver, UINT count, UINT
         }
     }
     return original(receiver, count, width, height, format, flags);
+}
+
+DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
+{
+    const auto* const caller = _ReturnAddress();
+    const auto previous = previous_controller_poll.load(std::memory_order_acquire);
+    const auto result = previous(user, state);
+    const auto forwarded_error = GetLastError();
+    if (user < XUSER_MAX_COUNT && call_return(caller) == controller_return) {
+        if (const auto owner = host->active.load()) {
+            auto& input = owner->menu->input();
+            const auto window = reinterpret_cast<std::uint64_t>(owner->window);
+            if (GetForegroundWindow() != owner->window || !input.renderer_ready()) {
+                input.game_controller_lost(window);
+            } else if (result == ERROR_DEVICE_NOT_CONNECTED) {
+                input.game_controller_lost(window, user);
+            } else if (result == ERROR_SUCCESS && state) {
+                // The qualified call passes its own stack XINPUT_STATE.
+                const auto original_buttons = state->Gamepad.wButtons;
+                state->Gamepad.wButtons = input.game_controller(window, user, original_buttons);
+                if (state->Gamepad.wButtons != original_buttons) {
+                    log_runtime(RuntimeEvent::controller_captured, "controller input captured by Almanac");
+                }
+            }
+        }
+    }
+    SetLastError(forwarded_error);
+    return result;
+}
+
+bool install_controller_input() noexcept
+{
+    constexpr std::array<std::uint8_t, 6> expected{0xff, 0x15, 0x43, 0x10, 0x4c, 0x02};
+    std::array<std::uint8_t, expected.size()> call{};
+    if (read_current(nullptr, host->image + controller_call, call) != call.size() || call != expected) {
+        return false;
+    }
+    const auto system = GetModuleHandleW(L"XInput1_4.dll");
+    std::array<wchar_t, MAX_PATH> actual{}, expected_path{};
+    const auto length = GetSystemDirectoryW(expected_path.data(), static_cast<UINT>(expected_path.size()));
+    constexpr wchar_t suffix[] = L"\\XInput1_4.dll";
+    if (!system || !length || length > expected_path.size() - std::size(suffix)
+        || GetModuleFileNameW(system, actual.data(), static_cast<DWORD>(actual.size())) != length + std::size(suffix) - 1) {
+        return false;
+    }
+    std::ranges::copy(suffix, expected_path.begin() + length);
+    if (CompareStringOrdinal(actual.data(), -1, expected_path.data(), -1, TRUE) != CSTR_EQUAL) {
+        return false;
+    }
+
+    const auto native = GetProcAddress(system, "XInputGetState");
+    const auto slot = host->image + controller_slot;
+    if (!native || read_member<FARPROC>(slot, 0) != native) {
+        return false;
+    }
+    const WindowsImageDispatchEntry entry{slot, reinterpret_cast<void*>(native),
+        reinterpret_cast<void*>(controller_poll_entry), reinterpret_cast<std::uint64_t>(system)};
+    auto dispatch = std::unique_ptr<WindowsImageDispatchSlots>{
+        new (std::nothrow) WindowsImageDispatchSlots(host->image, std::span{&entry, 1})};
+    if (!dispatch) {
+        return false;
+    }
+    previous_controller_poll.store(reinterpret_cast<ControllerPoll>(entry.original), std::memory_order_release);
+    const bool installed = dispatch->install();
+    if (installed || dispatch->needs_restore()) {
+        host->controller_dispatch = std::move(dispatch);
+    }
+    return installed;
 }
 
 std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
@@ -539,6 +631,12 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
     if (state == AlmanacNativeHookState::refused) {
         delete host;
         host = nullptr;
+    } else if (state == AlmanacNativeHookState::installed) {
+        if (install_controller_input()) {
+            log_runtime(RuntimeEvent::controller_slot, "game XInput slot attached");
+        } else {
+            log_runtime(RuntimeEvent::controller_refused, "game XInput slot refused");
+        }
     }
     return state;
 }

@@ -92,7 +92,7 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
         return true;
     }
     if (event && event->down && !event->repeat && armed_ && focused && !stopped_ && !opener_scan_
-        && (message.word == 'L' || message.word == VK_F6) && api_->opener_modifiers()
+        && message.word == 'L' && api_->opener_modifiers()
         && input_->renderer_ready()) {
         opener_scan_ = event->scan;
         return true;

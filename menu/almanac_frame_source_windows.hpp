@@ -40,6 +40,10 @@ public:
         AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
         AlmanacAdmitNativeChain admit = nullptr, void* context = nullptr) noexcept;
 
+    AlmanacNativeCreationOutcome create_from_wrapper(void* wrapper, std::uint64_t generation,
+        AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
+        AlmanacAdmitNativeChain admit, void* context) noexcept;
+
     HRESULT create_for_hwnd(std::uint32_t return_rva, IDXGIFactory2* factory, IUnknown* queue, HWND window,
         const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
         IDXGIOutput* restrict_output, IDXGISwapChain1** output, AlmanacNativeCreateForHwnd original) noexcept;
@@ -51,6 +55,8 @@ public:
                     IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original) noexcept;
 
 private:
+    AlmanacNativeCreationOutcome bind(AlmanacNativeCreationOutcome outcome, NativeAlmanacFrameCreation& creation,
+        void* module, const AlmanacGeometryBytecode& bytecode, AlmanacAdmitNativeChain admit, void* context) noexcept;
     struct Creation;
     static thread_local Creation* active_creation_;
 

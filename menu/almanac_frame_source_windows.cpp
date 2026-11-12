@@ -8,6 +8,7 @@
 namespace pywel::menu {
 namespace {
 
+constexpr std::uint32_t create_wrapper = 0x40f5fb0;
 constexpr std::uint32_t factory_call = 0x40f62fc;
 constexpr std::uint32_t factory_return = 0x40f62ff;
 constexpr std::uint32_t query_return = 0x40f6378;
@@ -96,39 +97,89 @@ AlmanacNativeCreationOutcome AlmanacFrameSource::create_owned(void* wrapper, std
         return outcome;
     }
 
+    const auto chain1 = reinterpret_cast<std::uint64_t>(capture.chain1);
+    NativeAlmanacFrameCreation creation{snapshot.frame, {owner, graphics_owner}, factory_call,
+        capture.create_result, reinterpret_cast<std::uint64_t>(capture.factory),
+        reinterpret_cast<std::uint64_t>(window_), reinterpret_cast<std::uint64_t>(capture.queue), chain1,
+        query_return, capture.query_result, chain1, reinterpret_cast<std::uint64_t>(capture.chain4.get()), 0, 0, 0};
+    return bind(outcome, creation, module, bytecode, admit, context);
+}
+
+AlmanacNativeCreationOutcome AlmanacFrameSource::create_from_wrapper(void* wrapper, std::uint64_t generation,
+    AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
+    AlmanacAdmitNativeChain admit, void* context) noexcept
+{
+    if (!original) {
+        return {};
+    }
+    FrameSnapshot before, after;
+    const bool observed_before = before.copy(read_, context_, wrapper, generation, window_);
+    const auto original_owner = value_at<std::uint64_t>(before.wrapper, graphics_owner_offset);
+    std::array<std::uint8_t, sizeof(std::uint64_t)> original_factory{};
+    const bool observed_factory = original_owner && original_owner <= UINT64_MAX - factory_offset
+        && read_(context_, original_owner + factory_offset, original_factory) == original_factory.size();
+    const bool native_result = original(wrapper);
+    AlmanacNativeCreationOutcome outcome{native_result};
+    if (!native_result || !observed_before || !observed_factory || !after.copy(read_, context_, wrapper, generation, window_)) {
+        return outcome;
+    }
+    const auto owner = value_at<std::uint64_t>(after.wrapper, graphics_owner_offset);
+    const auto queue = value_at<std::uint64_t>(after.queue_owner, queue_offset);
+    const auto chain = value_at<std::uint64_t>(after.wrapper, chain_offset);
+    std::array<std::uint8_t, factory_offset + sizeof(std::uint64_t)> graphics_owner{};
+    if (!owner || owner != original_owner
+        || after.frame.queue_owner.address != before.frame.queue_owner.address
+        || !queue || queue != value_at<std::uint64_t>(before.queue_owner, queue_offset) || !chain
+        || read_(context_, owner, graphics_owner) != graphics_owner.size()) {
+        return outcome;
+    }
+    const auto factory = value_at<std::uint64_t>(graphics_owner, factory_offset);
+    if (!factory || factory != value_at<std::uint64_t>(original_factory, 0)) {
+        return outcome;
+    }
+    NativeAlmanacFrameCreation creation{after.frame, {owner, graphics_owner}, create_wrapper, S_OK,
+        factory, reinterpret_cast<std::uint64_t>(window_), queue, 0, 0, 0, 0, chain, 0, 0, 0,
+        NativeAlmanacFrameCreation::Source::game_wrapper};
+    return bind(outcome, creation, module, bytecode, admit, context);
+}
+
+AlmanacNativeCreationOutcome AlmanacFrameSource::bind(AlmanacNativeCreationOutcome outcome,
+    NativeAlmanacFrameCreation& creation, void* module, const AlmanacGeometryBytecode& bytecode,
+    AlmanacAdmitNativeChain admit, void* context) noexcept
+{
+    auto* const argument = reinterpret_cast<IUnknown*>(creation.queue_argument);
+    auto* const chain = reinterpret_cast<IDXGISwapChain4*>(creation.returned_chain4);
     const auto queue = d3d12::acquire_com<ID3D12CommandQueue>([&](void** output) {
-        return capture.queue->lpVtbl->QueryInterface(capture.queue, IID_ID3D12CommandQueue, output);
+        return argument->lpVtbl->QueryInterface(argument, IID_ID3D12CommandQueue, output);
     });
-    const auto& chain = capture.chain4;
     DXGI_SWAP_CHAIN_DESC1 desc{};
     HWND hwnd = nullptr;
-    if (!queue || static_cast<void*>(queue.get()) != static_cast<void*>(capture.queue)
-        || FAILED(chain->lpVtbl->GetHwnd(chain.get(), &hwnd)) || hwnd != window_
-        || FAILED(chain->lpVtbl->GetDesc1(chain.get(), &desc))
+    if (!queue || static_cast<void*>(queue.get()) != static_cast<void*>(argument)
+        || FAILED(chain->lpVtbl->GetHwnd(chain, &hwnd)) || hwnd != window_
+        || FAILED(chain->lpVtbl->GetDesc1(chain, &desc))
         || desc.BufferCount == 0 || desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
         return outcome;
     }
+
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue->lpVtbl->GetDesc(queue.get(), &queue_desc);
     if (queue_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
         return outcome;
     }
     const auto queue_device = d3d12::device_of(queue.get());
-    const auto chain_device = d3d12::device_of(chain.get());
+    const auto chain_device = d3d12::device_of(chain);
     if (!queue_device || !chain_device) {
         return outcome;
     }
     const auto queue_identity = d3d12::identity_of(queue_device.get());
     const auto chain_identity = d3d12::identity_of(chain_device.get());
-    const auto chain1 = reinterpret_cast<std::uint64_t>(capture.chain1);
-    const NativeAlmanacFrameCreation creation{snapshot.frame, {owner, graphics_owner},
-        factory_call, capture.create_result, reinterpret_cast<std::uint64_t>(capture.factory),
-        reinterpret_cast<std::uint64_t>(hwnd), reinterpret_cast<std::uint64_t>(queue.get()), chain1,
-        query_return, capture.query_result, chain1, reinterpret_cast<std::uint64_t>(chain.get()),
-        static_cast<std::uint32_t>(queue_desc.Type), reinterpret_cast<std::uint64_t>(queue_identity.get()),
-        reinterpret_cast<std::uint64_t>(chain_identity.get())};
-    // Install lifetime callbacks only after the copied identities agree.
-    if (!queue_identity || queue_identity.get() != chain_identity.get() || (admit && !admit(context, creation))) {
+    if (!queue_identity || queue_identity.get() != chain_identity.get()) {
+        return outcome;
+    }
+    creation.queue_type = static_cast<std::uint32_t>(queue_desc.Type);
+    creation.queue_device_identity = reinterpret_cast<std::uint64_t>(queue_identity.get());
+    creation.chain_device_identity = reinterpret_cast<std::uint64_t>(chain_identity.get());
+    if (admit && !admit(context, creation)) {
         return outcome;
     }
     outcome.bound = menu_.accept_creation(creation, desc.BufferCount);

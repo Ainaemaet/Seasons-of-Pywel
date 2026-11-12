@@ -4,6 +4,7 @@ namespace pywel::menu {
 namespace {
 
 constexpr std::uint32_t create_for_window = 0x40f62fc;
+constexpr std::uint32_t create_wrapper = 0x40f5fb0;
 constexpr std::uint32_t chain4_query_return = 0x40f6378;
 constexpr std::uint32_t present_call = 0x40f6b0b;
 constexpr std::uint32_t teardown_entry = 0x40f6780;
@@ -45,12 +46,15 @@ bool NativeAlmanacFrameOwner::accept_creation(const NativeAlmanacFrameCreation& 
 {
     const auto& frame = creation.frame;
     const auto& wrapper = frame.chain.wrapper;
-    if (active_ || frame.chain.generation <= last_generation_
-        || creation.create_call_rva != create_for_window || creation.create_result < 0
-        || creation.query_return_rva != chain4_query_return || creation.query_result < 0
-        || game_window_ == 0 || creation.window_argument != game_window_
-        || creation.factory_receiver == 0 || creation.returned_chain1 == 0 || creation.returned_chain4 == 0
-        || creation.query_receiver != creation.returned_chain1
+    using Source = NativeAlmanacFrameCreation::Source;
+    const bool direct = creation.source == Source::direct_dxgi && creation.create_call_rva == create_for_window
+        && creation.query_return_rva == chain4_query_return && creation.query_result >= 0
+        && creation.returned_chain1 && creation.query_receiver == creation.returned_chain1;
+    const bool wrapper_result = creation.source == Source::game_wrapper && creation.create_call_rva == create_wrapper
+        && !creation.query_return_rva && !creation.query_receiver && !creation.returned_chain1;
+    if (active_ || frame.chain.generation <= last_generation_ || (!direct && !wrapper_result)
+        || creation.create_result < 0 || game_window_ == 0 || creation.window_argument != game_window_
+        || creation.factory_receiver == 0 || creation.returned_chain4 == 0
         || creation.queue_argument == 0 || creation.queue_type != direct_queue_type
         || creation.queue_device_identity == 0 || creation.queue_device_identity != creation.chain_device_identity
         || !present(wrapper, wrapper_chain + sizeof(creation.returned_chain4))

@@ -241,9 +241,12 @@ void check_idle_focus_and_opener()
     api->send(WM_SETFOCUS);
     require(sink->drained() && !input->visible(), "idle focus regain retained an opener released elsewhere");
     focus->idle = false;
-    require(api->send(WM_KEYDOWN, VK_F6, key_flags(0x40)) == 0, "configured opener did not rearm after focus");
+    require(api->send(WM_KEYDOWN, VK_F6, key_flags(0x40)) == 77
+        && api->send(WM_KEYUP, VK_F6, key_flags(0x40, true)) == 77 && !input->visible(),
+        "the other mod's Ctrl+Shift+F6 was intercepted");
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 0, "configured opener did not rearm after focus");
     focus->idle = true;
-    require(api->send(WM_SYSKEYUP, VK_F6, key_flags(0x40, true)) == 0 && !input->visible(),
+    require(api->send(WM_SYSKEYUP, 'L', key_flags(0x26, true)) == 0 && !input->visible(),
             "system completion of an opener toggled the Almanac");
     sink->stop();
     focus->idle = false;
@@ -251,6 +254,35 @@ void check_idle_focus_and_opener()
     focus->idle = true;
     require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 77 && !input->visible(),
             "a retired sink reopened the Almanac");
+}
+
+void check_game_controller_chord()
+{
+    constexpr std::uint64_t window = 0x1234;
+    constexpr std::uint16_t lb = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    constexpr std::uint16_t back = XINPUT_GAMEPAD_BACK;
+    AlmanacWindowInput input(window);
+    input.set_renderer_ready(true);
+    require(input.set_keyboard_idle_focus(window, true), "the game window did not focus");
+    require(input.game_controller(window, 1, lb | back) == (lb | back) && !input.visible(),
+            "a simultaneous press opened the Almanac");
+    require(input.game_controller(window, 2, lb) == lb
+        && input.game_controller(window, 3, back) == back && !input.visible(),
+        "buttons on separate controllers opened the Almanac");
+    require(input.game_controller(window, 2, lb | back) == lb && input.visible()
+        && input.game_controller(window, 2, lb | back) == lb && input.visible(),
+        "the selected chord did not open once and mask its Back press");
+    input.game_controller_lost(window, 1);
+    require(input.game_controller(window, 1, lb) == lb
+        && input.game_controller(window, 1, lb | back) == (lb | back) && input.visible(),
+        "an unrelated controller replaced the selected controller");
+    require(input.game_controller(window, 2, lb) == lb
+        && input.game_controller(window, 2, lb | back) == lb && !input.visible(),
+        "the second selected chord did not close the Almanac");
+    input.game_controller_lost(window, 2);
+    require(input.game_controller(window, 0, lb) == lb
+        && input.game_controller(window, 0, lb | back) == lb && input.visible(),
+        "a disconnected controller prevented a different controller from opening");
 }
 
 void check_admission()
@@ -363,6 +395,7 @@ try {
     require(native_almanac_window_api() != nullptr, "the native API backend did not construct");
     check_typed_window_sink();
     check_idle_focus_and_opener();
+    check_game_controller_chord();
     check_admission();
     check_foreign_thread_retirement();
     check_window_thread_handoff();

@@ -22,6 +22,8 @@ public:
     bool keyboard(std::uint64_t window, const AlmanacKeyboardEvent& event) noexcept;
     std::uint16_t controller(std::uint64_t window, std::uint16_t buttons) noexcept;
     void disconnect_controller(std::uint64_t window) noexcept;
+    std::uint16_t game_controller(std::uint64_t window, std::uint32_t user, std::uint16_t buttons) noexcept;
+    void game_controller_lost(std::uint64_t window, std::optional<std::uint32_t> user = std::nullopt) noexcept;
     bool set_controller_source(std::uint64_t window, std::optional<AlmanacControllerIdentity> source) noexcept;
     std::optional<ObservedAlmanacControllerPoll> controller_poll(
         std::uint64_t window, const NativeAlmanacControllerPoll& poll) noexcept;
@@ -39,6 +41,8 @@ private:
     AlmanacKeyboard keyboard_;
     AlmanacGamepad gamepad_;
     std::optional<AlmanacControllerIdentity> controller_source_;
+    std::array<std::uint16_t, 4> game_controller_buttons_{};
+    std::optional<std::uint32_t> game_controller_user_;
 };
 
 }  // namespace pywel::menu

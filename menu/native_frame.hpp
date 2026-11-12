@@ -34,6 +34,8 @@ struct NativeAlmanacFrameCreation {
     std::uint32_t queue_type;
     std::uint64_t queue_device_identity;
     std::uint64_t chain_device_identity;
+    enum class Source { direct_dxgi, game_wrapper };
+    Source source = Source::direct_dxgi;
 };
 
 struct NativeAlmanacPresent {
