@@ -30,6 +30,7 @@ public:
     NativeWaterPamiLifetimeTrace& operator=(const NativeWaterPamiLifetimeTrace&) = delete;
 
     bool constructed(std::uint32_t rva, std::uint64_t parent, CopiedNativeBytes copy) noexcept;
+    bool capture_constructed(std::uint32_t rva, std::uint64_t parent, NativeRangeReader read, void* context) noexcept;
     bool retire(std::uint32_t rva, std::uint64_t parent) noexcept;
     std::optional<PamiResourceLifetime> sample(std::uint64_t header) const noexcept;
     std::optional<std::string_view> current_path(const RetainedPamiCopy& copy) const noexcept;
@@ -90,6 +91,7 @@ struct NativeWaterSceneBoundary {
     std::uint32_t rva;
     std::uint64_t stack;
     std::uint64_t scene;
+    std::uint32_t thread = 0;
 };
 
 struct NativeWaterMeshSelectorReturn {
@@ -103,21 +105,42 @@ struct NativeWaterSceneOwnerCopy {
     CopiedNativeBytes header;
 };
 
+struct NativeWaterSelectorStorage;
+struct NativeWaterSelectorCopy;
+
 bool matches_native_water_scene_lifecycle_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
-// Tracks one streamed Scene from serialized native owner events. The caller
-// protects the live ranges while copying. Only scalar identities are kept.
+// Tracks streamed Scenes from serialized native owner events. The caller
+// protects the live ranges while copying and supplies bounded storage. Only
+// scalar identities are retained between callbacks.
 class NativeWaterSceneLifetimeTrace {
 public:
-    explicit NativeWaterSceneLifetimeTrace(std::uint64_t image) noexcept : image_(image) {}
+    struct Slot {
+        std::uint64_t scene;
+        std::uint64_t link;
+        std::uint64_t owner;
+        std::uint64_t pending_stack;
+        std::uint64_t generation;
+        std::uint32_t pending_thread;
+    };
+
+    NativeWaterSceneLifetimeTrace(std::uint64_t image, std::span<Slot> storage) noexcept;
+    NativeWaterSceneLifetimeTrace(const NativeWaterSceneLifetimeTrace&) = delete;
+    NativeWaterSceneLifetimeTrace& operator=(const NativeWaterSceneLifetimeTrace&) = delete;
 
     bool begin(NativeWaterSceneBoundary event, std::uint64_t destination, std::uint64_t link) noexcept;
     bool complete(NativeWaterSceneBoundary event, const NativeWaterSceneOwnerCopy& owner) noexcept;
+    bool capture_retained(NativeWaterSceneBoundary event, NativeRangeReader read, void* context) noexcept;
+    // The native selector still owns the Mesh, its Scene and retained PAMI.
+    // Keep the supplied storage intact until the caller consumes the views.
+    std::optional<NativeWaterSelectorCopy> capture_selector(
+        NativeWaterMeshSelectorReturn event, const NativeWaterPamiLifetimeTrace& pami,
+        NativeRangeReader read, void* context, NativeWaterSelectorStorage& storage) const noexcept;
     bool retire(NativeWaterSceneBoundary event) noexcept;
     void report_loss() noexcept;
 
-    std::optional<std::uint64_t> active_generation() const noexcept;
+    std::optional<std::uint64_t> active_generation(std::uint64_t scene) const noexcept;
     std::optional<ObservedWaterSource> current(std::uint64_t sampled_generation, NativeWaterSourceCopy source,
                                                CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
 
@@ -130,20 +153,12 @@ private:
     bool owns(std::uint64_t sampled_generation, const NativeWaterSourceCopy& source,
               CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
 
-    struct Pending {
-        NativeWaterSceneBoundary event;
-        std::uint64_t link;
-    };
-    struct Scene {
-        std::uint64_t address;
-        std::uint64_t link;
-        std::uint64_t owner;
-    };
+    Slot* find(std::uint64_t scene) const noexcept;
+    static bool matches_pending(const Slot& slot, NativeWaterSceneBoundary event) noexcept;
 
     const std::uint64_t image_;
+    const std::span<Slot> slots_;
     std::uint64_t generation_ = 0;
-    std::optional<Pending> pending_;
-    std::optional<Scene> active_;
 };
 
 enum class NativeWaterAttachmentRole { cold, summer };
@@ -158,6 +173,26 @@ struct NativeWaterAttachmentCopy {
     CopiedNativeBytes mesh_scene_link;
     CopiedNativeBytes attachment;
     CopiedNativeBytes attachment_mesh_link;
+};
+
+struct NativeWaterSelectorStorage {
+    std::array<std::uint8_t, 0x250> mesh;
+    std::array<std::uint8_t, 0x10> mesh_scene_link;
+    std::array<std::uint8_t, 0x21c> scene;
+    std::array<std::uint8_t, 0x10> scene_owner_link;
+    std::array<std::uint8_t, 0x16> scene_owner_header;
+    std::array<std::uint8_t, 64 * sizeof(std::uint64_t)> components;
+    std::array<std::uint8_t, 0x1e0> pami_parent;
+    std::array<std::uint8_t, 8> mesh_path_string, pami_path_string;
+    std::array<std::uint8_t, 256> mesh_path, pami_path;
+    std::array<std::array<std::uint8_t, 0x30>, 2> attachments;
+    std::array<std::array<std::uint8_t, 0x10>, 2> attachment_mesh_links;
+};
+
+struct NativeWaterSelectorCopy {
+    ObservedWaterSource source;
+    std::optional<NativeWaterAttachmentCopy> cold;
+    std::optional<NativeWaterAttachmentCopy> summer;
 };
 
 struct ObservedWaterAttachment {

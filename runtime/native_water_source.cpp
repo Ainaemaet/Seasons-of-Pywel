@@ -175,6 +175,7 @@ constexpr std::uint64_t cold_attachment_vtable = 0x6094e38;
 constexpr std::uint64_t summer_attachment_vtable = 0x6093528;
 constexpr std::size_t max_components = 64;
 constexpr std::size_t max_path_bytes = 256;
+constexpr std::string_view hda_path_prefix = "leveldata/hda/hda_";
 
 using native_bytes::present;
 using native_bytes::value_at;
@@ -449,13 +450,12 @@ std::optional<std::uint32_t> read_indirect_water_handle(
 
 bool is_hda_path(std::string_view path) noexcept
 {
-    constexpr std::string_view prefix = "leveldata/hda/hda_";
     constexpr std::string_view suffix = ".pami";
-    if (!path.starts_with(prefix) || !path.ends_with(suffix)
-        || path.size() <= prefix.size() + suffix.size()) {
+    if (!path.starts_with(hda_path_prefix) || !path.ends_with(suffix)
+        || path.size() <= hda_path_prefix.size() + suffix.size()) {
         return false;
     }
-    const auto stem = path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
+    const auto stem = path.substr(hda_path_prefix.size(), path.size() - hda_path_prefix.size() - suffix.size());
     return std::ranges::all_of(stem, [](char ch) {
         return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
     });
@@ -514,11 +514,79 @@ std::uint64_t pami_parent_header(std::uint64_t image, CopiedNativeBytes parent) 
     return parent.address + 0x28;
 }
 
-std::optional<ObservedWaterSource> decode_current_water_source(const NativeWaterSourceCopy& copy) noexcept
+std::optional<CopiedNativeBytes> copy_owned_range(NativeRangeReader read, void* context, std::uint64_t address,
+                                                   std::span<std::uint8_t> bytes) noexcept
+{
+    if (!read || !address || bytes.empty() || address > max_address - (bytes.size() - 1)
+        || read(context, address, bytes) != bytes.size()) {
+        return std::nullopt;
+    }
+    return CopiedNativeBytes{address, bytes};
+}
+
+std::optional<NativeWaterSceneOwnerCopy> copy_scene_owner(
+    std::uint64_t image, std::uint64_t scene, std::uint64_t expected_link, std::uint64_t expected_header,
+    NativeRangeReader read, void* context, std::span<std::uint8_t> scene_bytes,
+    std::span<std::uint8_t, 0x10> link_bytes, std::span<std::uint8_t, 0x16> header_bytes) noexcept
+{
+    const auto typed = copy_owned_range(read, context, scene, scene_bytes);
+    if (!typed || value_at<std::uint64_t>(typed->bytes, 0) != image + scene_vtable
+        || value_at<std::uint64_t>(typed->bytes, scene_owner_link_offset) != expected_link) {
+        return std::nullopt;
+    }
+    const auto link = copy_owned_range(read, context, expected_link, link_bytes);
+    if (!link) {
+        return std::nullopt;
+    }
+    const auto owner = value_at<std::uint64_t>(link->bytes, 8);
+    if (owner <= 0x28 || (expected_header && owner != expected_header)) {
+        return std::nullopt;
+    }
+    const auto header = copy_owned_range(read, context, owner, header_bytes);
+    if (!header || header->bytes[0x15] != 0) {
+        return std::nullopt;
+    }
+    return NativeWaterSceneOwnerCopy{*typed, *link, *header};
+}
+
+struct WaterPathCopy {
+    CopiedNativeBytes string;
+    CopiedNativeBytes text;
+};
+
+std::optional<WaterPathCopy> copy_hda_path(NativeRangeReader read, void* context, std::uint64_t address,
+    std::span<std::uint8_t, 8> string_bytes, std::span<std::uint8_t, max_path_bytes> text_bytes) noexcept
+{
+    const auto string = copy_owned_range(read, context, address, string_bytes);
+    if (!string) {
+        return std::nullopt;
+    }
+    const auto text = value_at<std::uint64_t>(string->bytes, 0);
+    if (!text || text > max_address - (text_bytes.size() - 1)) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < text_bytes.size(); ++i) {
+        const auto byte = text_bytes.subspan(i, 1);
+        if (read(context, text + i, byte) != byte.size()
+            || (i < hda_path_prefix.size() && byte.front() != static_cast<std::uint8_t>(hda_path_prefix[i]))) {
+            return std::nullopt;
+        }
+        if (byte.front() == 0) {
+            const CopiedNativeBytes path{text, text_bytes.first(i + 1)};
+            if (copied_hda_path(address, *string, path)) {
+                return WaterPathCopy{*string, path};
+            }
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+bool matches_scene_mesh(const NativeWaterSourceCopy& copy) noexcept
 {
     if (copy.image_base == 0 || copy.image_base > max_address - pami_parent_vtable
         || !present(copy.scene, 0x21c) || !present(copy.mesh, 0x170)) {
-        return std::nullopt;
+        return false;
     }
     const auto scene = copy.scene.bytes;
     const auto mesh = copy.mesh.bytes;
@@ -530,7 +598,7 @@ std::optional<ObservedWaterSource> decode_current_water_source(const NativeWater
         || !present(copy.component_list, count * sizeof(std::uint64_t))
         || value_at<std::uint64_t>(scene, 0x210) != copy.component_list.address
         || !matches_weak_owner(value_at<std::uint64_t>(mesh, 0x60), copy.mesh_scene_link, copy.scene.address)) {
-        return std::nullopt;
+        return false;
     }
 
     unsigned mesh_memberships = 0;
@@ -539,15 +607,21 @@ std::optional<ObservedWaterSource> decode_current_water_source(const NativeWater
             ++mesh_memberships;
         }
     }
-    if (mesh_memberships != 1) {
-        return std::nullopt;
-    }
-
-    const auto path = copied_hda_path(value_at<std::uint64_t>(mesh, 0x160), copy.path_string, copy.path_text);
     const auto uuid = value_at<std::array<std::uint8_t, 16>>(scene, 0x200);
-    if (!path || std::ranges::all_of(uuid, [](auto byte) { return byte == 0; })) {
+    return mesh_memberships == 1 && std::ranges::any_of(uuid, [](auto byte) { return byte != 0; });
+}
+
+std::optional<ObservedWaterSource> decode_current_water_source(const NativeWaterSourceCopy& copy) noexcept
+{
+    if (!matches_scene_mesh(copy)) {
         return std::nullopt;
     }
+    const auto mesh = copy.mesh.bytes;
+    const auto path = copied_hda_path(value_at<std::uint64_t>(mesh, 0x160), copy.path_string, copy.path_text);
+    if (!path) {
+        return std::nullopt;
+    }
+    const auto uuid = value_at<std::array<std::uint8_t, 16>>(copy.scene.bytes, 0x200);
     return ObservedWaterSource{copy.image_base, {value_at<std::uint64_t>(mesh, 0x168), copy.resource_generation},
                                *path, uuid, copy.scene.address, copy.scene_generation, copy.mesh.address};
 }
@@ -631,6 +705,17 @@ bool NativeWaterPamiLifetimeTrace::constructed(std::uint32_t rva, std::uint64_t 
     return true;
 }
 
+bool NativeWaterPamiLifetimeTrace::capture_constructed(std::uint32_t rva, std::uint64_t parent,
+                                                       NativeRangeReader read, void* context) noexcept
+{
+    if (image_ != pinned_water_image || rva != water_pami_constructed) {
+        return false;
+    }
+    std::array<std::uint8_t, 0x3e> bytes{};
+    const auto copy = copy_owned_range(read, context, parent, bytes);
+    return constructed(rva, parent, copy.value_or(CopiedNativeBytes{}));
+}
+
 bool NativeWaterPamiLifetimeTrace::retire(std::uint32_t rva, std::uint64_t parent) noexcept
 {
     if (rva != water_pami_destroy || !parent || parent > max_address - 0x28) {
@@ -709,57 +794,198 @@ bool matches_native_water_scene_lifecycle_route(
         && matches_native_window(image, water_scene_destroy, destroy_entry, read, context);
 }
 
+NativeWaterSceneLifetimeTrace::NativeWaterSceneLifetimeTrace(
+    std::uint64_t image, std::span<Slot> storage) noexcept : image_(image), slots_(storage)
+{
+    report_loss();
+}
+
+NativeWaterSceneLifetimeTrace::Slot* NativeWaterSceneLifetimeTrace::find(std::uint64_t scene) const noexcept
+{
+    const auto found = std::ranges::find(slots_, scene, &Slot::scene);
+    return found == slots_.end() ? nullptr : &*found;
+}
+
+bool NativeWaterSceneLifetimeTrace::matches_pending(const Slot& slot, NativeWaterSceneBoundary event) noexcept
+{
+    return slot.pending_stack && slot.pending_stack == event.stack && slot.pending_thread == event.thread;
+}
+
 bool NativeWaterSceneLifetimeTrace::begin(NativeWaterSceneBoundary event, std::uint64_t destination,
                                          std::uint64_t link) noexcept
 {
-    if (image_ != pinned_water_image || event.rva != water_scene_owner_store) {
+    if (image_ != pinned_water_image || event.rva != water_scene_owner_store || !event.scene) {
         return false;
     }
-    const bool reentered = pending_.has_value();
-    report_loss();
-    if (reentered || !link || !event.stack || !event.scene || event.scene > max_address - scene_owner_link_offset - 7
+    auto* slot = find(event.scene);
+    if (slot) {
+        const bool reentered = slot->pending_stack != 0;
+        *slot = {};
+        if (reentered) {
+            return false;
+        }
+    }
+    if (!link || !event.stack || event.scene > max_address - scene_owner_link_offset - 7
         || destination != event.scene + scene_owner_link_offset) {
         return false;
     }
-    pending_ = Pending{event, link};
+    if (!slot) {
+        slot = find(0);
+    }
+    if (!slot) {
+        return false;
+    }
+    *slot = Slot{event.scene, link, 0, event.stack, 0, event.thread};
     return true;
 }
 
 bool NativeWaterSceneLifetimeTrace::complete(NativeWaterSceneBoundary event,
                                              const NativeWaterSceneOwnerCopy& owner) noexcept
 {
-    if (event.rva != water_scene_owner_retained || !pending_) {
+    auto* slot = event.scene ? find(event.scene) : nullptr;
+    if (event.rva != water_scene_owner_retained || !slot || !slot->pending_stack) {
         return false;
     }
-    const auto began = *std::exchange(pending_, std::nullopt);
-    if (event.stack != began.event.stack || event.scene != began.event.scene || event.scene != owner.scene.address
-        || began.link != owner.link.address || !matches_scene_owner(image_, owner) || generation_ == max_address) {
+    if (!matches_pending(*slot, event) || event.scene != owner.scene.address
+        || slot->link != owner.link.address || !matches_scene_owner(image_, owner) || generation_ == max_address) {
+        *slot = {};
         return false;
     }
-    ++generation_;
-    active_ = Scene{event.scene, owner.link.address, owner.header.address};
+    *slot = Slot{event.scene, owner.link.address, owner.header.address, 0, ++generation_, 0};
     return true;
+}
+
+bool NativeWaterSceneLifetimeTrace::capture_retained(NativeWaterSceneBoundary event,
+                                                       NativeRangeReader read, void* context) noexcept
+{
+    auto* slot = event.scene ? find(event.scene) : nullptr;
+    if (event.rva != water_scene_owner_retained || !slot || !slot->pending_stack) {
+        return false;
+    }
+    if (!matches_pending(*slot, event)) {
+        *slot = {};
+        return false;
+    }
+    std::array<std::uint8_t, scene_owner_link_offset + 8> scene{};
+    std::array<std::uint8_t, 0x10> link{};
+    std::array<std::uint8_t, 0x16> header{};
+    const auto owner = copy_scene_owner(image_, event.scene, slot->link, 0, read, context, scene, link, header);
+    return complete(event, owner.value_or(NativeWaterSceneOwnerCopy{}));
+}
+
+std::optional<NativeWaterSelectorCopy> NativeWaterSceneLifetimeTrace::capture_selector(
+    NativeWaterMeshSelectorReturn event, const NativeWaterPamiLifetimeTrace& pami,
+    NativeRangeReader read, void* context, NativeWaterSelectorStorage& storage) const noexcept
+{
+    if (image_ != pinned_water_image || !is_mesh_selector_return(event.rva)) {
+        return std::nullopt;
+    }
+    const auto mesh = copy_owned_range(read, context, event.mesh, storage.mesh);
+    if (!mesh || value_at<std::uint64_t>(mesh->bytes, 0) != image_ + mesh_vtable
+        || value_at<std::uint64_t>(mesh->bytes, 0x138) != image_ + pami_ref_vtable) {
+        return std::nullopt;
+    }
+    const auto mesh_scene_address = value_at<std::uint64_t>(mesh->bytes, 0x60);
+    const auto mesh_scene = copy_owned_range(read, context, mesh_scene_address, storage.mesh_scene_link);
+    if (!mesh_scene) {
+        return std::nullopt;
+    }
+    const auto scene_header = value_at<std::uint64_t>(mesh_scene->bytes, 8);
+    const auto* scene = scene_header > 0x28 ? find(scene_header - 0x28) : nullptr;
+    if (!scene || !scene->generation) {
+        return std::nullopt;
+    }
+    const auto header = value_at<std::uint64_t>(mesh->bytes, 0x168);
+    const auto resource = pami.sample(header);
+    if (!resource || header <= 0x28) {
+        return std::nullopt;
+    }
+    const auto owner = copy_scene_owner(image_, scene->scene, scene->link, scene->owner,
+        read, context, storage.scene, storage.scene_owner_link, storage.scene_owner_header);
+    if (!owner) {
+        return std::nullopt;
+    }
+    const auto count = value_at<std::uint32_t>(owner->scene.bytes, 0x218);
+    if (!count || count > max_components) {
+        return std::nullopt;
+    }
+    const auto components = copy_owned_range(read, context, value_at<std::uint64_t>(owner->scene.bytes, 0x210),
+        std::span(storage.components).first(count * sizeof(std::uint64_t)));
+    if (!components) {
+        return std::nullopt;
+    }
+
+    NativeWaterSourceCopy source{image_, 0, resource->generation, scene->generation, owner->scene, *components,
+                                 *mesh, *mesh_scene, {}, {}};
+    if (!matches_scene_mesh(source)) {
+        return std::nullopt;
+    }
+    const auto parent = copy_owned_range(read, context, header - 0x28, storage.pami_parent);
+    if (!parent || pami_parent_header(image_, *parent) != header || parent->bytes[0x58] < 5) {
+        return std::nullopt;
+    }
+    const auto mesh_path = copy_hda_path(read, context, value_at<std::uint64_t>(mesh->bytes, 0x160),
+                                         storage.mesh_path_string, storage.mesh_path);
+    if (!mesh_path) {
+        return std::nullopt;
+    }
+    const auto pami_path = copy_hda_path(read, context, value_at<std::uint64_t>(parent->bytes, 0x1d8),
+                                         storage.pami_path_string, storage.pami_path);
+    if (!pami_path) {
+        return std::nullopt;
+    }
+    source.path_string = mesh_path->string;
+    source.path_text = mesh_path->text;
+    const RetainedPamiCopy retained{*resource, *parent, pami_path->string, pami_path->text};
+    const auto observed = current_at_selector(scene->generation, event, source, owner->link, owner->header, pami, retained);
+    if (!observed) {
+        return std::nullopt;
+    }
+
+    const auto copy_attachment = [&](std::size_t slot, std::uint64_t table) -> std::optional<NativeWaterAttachmentCopy> {
+        const auto address = value_at<std::uint64_t>(mesh->bytes, 0x240 + 8 * slot);
+        if (!address || address == value_at<std::uint64_t>(mesh->bytes, 0x248 - 8 * slot)) {
+            return std::nullopt;
+        }
+        const auto attachment = copy_owned_range(read, context, address, storage.attachments[slot]);
+        if (!attachment || value_at<std::uint64_t>(attachment->bytes, 0) != image_ + table
+            || attachment->bytes[0x16] != 1) {
+            return std::nullopt;
+        }
+        const auto mesh_link_address = value_at<std::uint64_t>(attachment->bytes, 0x28);
+        const auto mesh_link = copy_owned_range(read, context, mesh_link_address, storage.attachment_mesh_links[slot]);
+        if (!mesh_link || !matches_weak_owner(mesh_link_address, *mesh_link, event.mesh)) {
+            return std::nullopt;
+        }
+        return NativeWaterAttachmentCopy{event.rva, scene->generation, resource->generation, 0,
+                                         *mesh, *mesh_scene, *attachment, *mesh_link};
+    };
+    return NativeWaterSelectorCopy{*observed, copy_attachment(0, cold_attachment_vtable),
+                                   copy_attachment(1, summer_attachment_vtable)};
 }
 
 bool NativeWaterSceneLifetimeTrace::retire(NativeWaterSceneBoundary event) noexcept
 {
-    if ((event.rva != water_scene_remove && event.rva != water_scene_destroy) || !event.stack || !event.scene
-        || ((!active_ || active_->address != event.scene) && (!pending_ || pending_->event.scene != event.scene))) {
+    if ((event.rva != water_scene_remove && event.rva != water_scene_destroy) || !event.stack || !event.scene) {
         return false;
     }
-    report_loss();
+    auto* slot = find(event.scene);
+    if (!slot) {
+        return false;
+    }
+    *slot = {};
     return true;
 }
 
 void NativeWaterSceneLifetimeTrace::report_loss() noexcept
 {
-    active_.reset();
-    pending_.reset();
+    std::ranges::fill(slots_, Slot{});
 }
 
-std::optional<std::uint64_t> NativeWaterSceneLifetimeTrace::active_generation() const noexcept
+std::optional<std::uint64_t> NativeWaterSceneLifetimeTrace::active_generation(std::uint64_t scene) const noexcept
 {
-    return active_ ? std::optional{generation_} : std::nullopt;
+    const auto* slot = scene ? find(scene) : nullptr;
+    return slot && slot->generation ? std::optional{slot->generation} : std::nullopt;
 }
 
 std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current(
@@ -769,7 +995,7 @@ std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current(
     if (!owns(sampled_generation, source, link, header)) {
         return std::nullopt;
     }
-    source.scene_generation = generation_;
+    source.scene_generation = sampled_generation;
     return decode_native_water_source(source);
 }
 
@@ -786,7 +1012,7 @@ std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current_at_sel
     if (!resource_path) {
         return std::nullopt;
     }
-    source.scene_generation = generation_;
+    source.scene_generation = sampled_generation;
     source.resource_generation = retained.resource.generation;
     const auto decoded = decode_current_water_source(source);
     return decoded && decoded->resource == retained.resource && decoded->pami_path == *resource_path
@@ -796,8 +1022,9 @@ std::optional<ObservedWaterSource> NativeWaterSceneLifetimeTrace::current_at_sel
 bool NativeWaterSceneLifetimeTrace::owns(std::uint64_t sampled_generation, const NativeWaterSourceCopy& source,
                                          CopiedNativeBytes link, CopiedNativeBytes header) const noexcept
 {
-    return active_ && sampled_generation == generation_ && source.image_base == image_
-        && active_->address == source.scene.address && active_->link == link.address && active_->owner == header.address
+    const auto* slot = source.scene.address ? find(source.scene.address) : nullptr;
+    return slot && sampled_generation && slot->generation == sampled_generation && source.image_base == image_
+        && slot->link == link.address && slot->owner == header.address
         && matches_scene_owner(image_, {source.scene, link, header});
 }
 

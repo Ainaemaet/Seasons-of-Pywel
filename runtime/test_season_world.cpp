@@ -1852,7 +1852,8 @@ struct WaterSourceFixture {
         const NativeWaterSceneBoundary removed{water_scene_remove, stack, scene_address};
         const NativeWaterSceneBoundary destroyed{water_scene_destroy, stack, scene_address};
 
-        NativeWaterSceneLifetimeTrace trace(copy.image_base);
+        std::array<NativeWaterSceneLifetimeTrace::Slot, 2> scene_slots{};
+        NativeWaterSceneLifetimeTrace trace(copy.image_base, scene_slots);
         require(!trace.complete(owner_retained, owner), "Scene continuation without a store admitted");
         require(!trace.begin(store, destination + 8, owner.link.address), "wrong Scene owner slot admitted");
         require(trace.begin(store, destination, owner.link.address), "Scene owner store refused");
@@ -1860,7 +1861,7 @@ struct WaterSourceFixture {
         require(!trace.complete(owner_retained, owner), "consumed owner assignment reused");
 
         require(trace.begin(store, destination, owner.link.address), "Scene retry refused");
-        require(trace.complete(owner_retained, owner) && trace.active_generation() == 1, "Scene lifetime was not issued");
+        require(trace.complete(owner_retained, owner) && trace.active_generation(scene_address) == 1, "Scene lifetime was not issued");
         const auto first = trace.current(1, copy, owner.link, owner.header);
         require(first && first->scene_generation == 1 && first->resource == retained.resource,
                 "Scene generation did not flow through named PAMI source decoding");
@@ -1920,12 +1921,12 @@ struct WaterSourceFixture {
         require(trace.retire(removed) && !trace.current(1, copy, owner.link, owner.header), "Scene removal kept a stale lease");
 
         require(trace.begin(store, destination, owner.link.address) && trace.complete(owner_retained, owner)
-                && trace.active_generation() == 2, "same-address Scene did not receive a fresh generation");
+                && trace.active_generation(scene_address) == 2, "same-address Scene did not receive a fresh generation");
         require(!trace.current(1, copy, owner.link, owner.header), "previous generation survived Scene reuse");
-        require(!trace.begin(store, destination, 0) && !trace.active_generation(), "cleared owner retained a generation");
+        require(!trace.begin(store, destination, 0) && !trace.active_generation(scene_address), "cleared owner retained a generation");
         require(trace.begin(store, destination, owner.link.address) && trace.complete(owner_retained, owner)
-                && trace.active_generation() == 3, "reassigned owner did not issue a fresh generation");
-        require(trace.retire(destroyed) && !trace.active_generation(), "Scene destructor kept the generation");
+                && trace.active_generation(scene_address) == 3, "reassigned owner did not issue a fresh generation");
+        require(trace.retire(destroyed) && !trace.active_generation(scene_address), "Scene destructor kept the generation");
         require(trace.begin(store, destination, owner.link.address)
                 && !trace.begin(store, destination, owner.link.address) && !trace.complete(owner_retained, owner),
                 "reentered Scene assignment was not discarded");
@@ -1933,6 +1934,151 @@ struct WaterSourceFixture {
                 "fresh owner after a failed assignment refused");
         trace.report_loss();
         require(!trace.current(4, copy, owner.link, owner.header), "lost Scene observation kept its source");
+
+        const auto other = scene_address + 0x400;
+        const auto excess = scene_address + 0x800;
+        auto other_owner = owner;
+        other_owner.scene.address = other;
+        const NativeWaterSceneBoundary first_store{store.rva, stack, scene_address, 11};
+        const NativeWaterSceneBoundary other_store{store.rva, stack, other, 22};
+        const NativeWaterSceneBoundary first_ready{owner_retained.rva, stack, scene_address, 11};
+        const NativeWaterSceneBoundary other_ready{owner_retained.rva, stack, other, 22};
+        require(trace.begin(first_store, destination, owner.link.address)
+                && trace.begin(other_store, other + 0x78, owner.link.address)
+                && !trace.begin({store.rva, stack, excess, 33}, excess + 0x78, owner.link.address)
+                && !trace.complete({other_ready.rva, stack, other, 11}, other_owner)
+                && trace.complete(first_ready, owner),
+                "interleaved assignments were confused, evicted, or completed on the wrong thread");
+        require(trace.begin(other_store, other + 0x78, owner.link.address) && trace.complete(other_ready, other_owner),
+                "the second Scene could not publish an independent owner");
+        const auto first_generation = trace.active_generation(scene_address);
+        const auto other_generation = trace.active_generation(other);
+        require(first_generation && other_generation && *first_generation != *other_generation
+                && trace.current(*first_generation, copy, owner.link, owner.header),
+                "a second Scene replaced the first Scene's current source");
+        require(trace.retire(removed) && !trace.active_generation(scene_address)
+                && trace.active_generation(other) == other_generation
+                && trace.begin(first_store, destination, owner.link.address) && trace.complete(first_ready, owner)
+                && trace.active_generation(scene_address) > other_generation
+                && !trace.current(*first_generation, copy, owner.link, owner.header),
+                "Scene address reuse or retirement changed an unrelated owner");
+        put(scene, 0x78, std::uint64_t{0});
+    }
+
+    void verify_selector_provider()
+    {
+        constexpr std::uint64_t owner_link = 0x1e0000, owner_header = 0x1f0028, stack = 0xa10000;
+        constexpr std::uint64_t cold_address = 0x1b0000, summer_address = 0x1c0000;
+        constexpr std::uint64_t attachment_link = 0x1d0000;
+        std::array<std::uint8_t, 0x250> mesh_bytes{};
+        std::array<std::uint8_t, 0x30> cold{}, summer{};
+        std::array<std::uint8_t, 0x10> scene_link{}, attachment_backlink{};
+        std::array<std::uint8_t, 0x16> owner_bytes{};
+        std::ranges::copy(mesh, mesh_bytes.begin());
+        put(scene, 0x78, owner_link);
+        put(scene_link, 8, owner_header);
+        put(mesh_bytes, 0x240, cold_address);
+        put(mesh_bytes, 0x248, summer_address);
+        put(cold, 0, copy.image_base + 0x6094e38);
+        put(summer, 0, copy.image_base + 0x6093528);
+        cold[0x16] = summer[0x16] = 1;
+        put(cold, 0x28, attachment_link);
+        put(summer, 0x28, attachment_link);
+        put(attachment_backlink, 8, copy.mesh.address + 0x28);
+
+        const std::array memory{copy.scene, copy.component_list, CopiedNativeBytes{copy.mesh.address, mesh_bytes},
+            copy.mesh_scene_link, copy.path_string, copy.path_text, retained.parent, retained.path_string,
+            retained.path_text, CopiedNativeBytes{owner_link, scene_link}, CopiedNativeBytes{owner_header, owner_bytes},
+            CopiedNativeBytes{cold_address, cold}, CopiedNativeBytes{summer_address, summer},
+            CopiedNativeBytes{attachment_link, attachment_backlink}};
+        struct Reader {
+            std::span<const CopiedNativeBytes> memory;
+            std::uint64_t watched = 0;
+            std::uint64_t shortened = 0;
+            unsigned attempts = 0;
+            bool read_watched = false;
+        } reader{memory};
+        const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> dest) noexcept -> std::size_t {
+            auto& data = *static_cast<Reader*>(context);
+            ++data.attempts;
+            data.read_watched |= address == data.watched;
+            for (const auto& range : data.memory) {
+                if (address < range.address || address - range.address > range.bytes.size()) {
+                    continue;
+                }
+                const auto offset = static_cast<std::size_t>(address - range.address);
+                if (dest.size() <= range.bytes.size() - offset) {
+                    const auto count = dest.size() - (address == data.shortened);
+                    std::ranges::copy(range.bytes.subspan(offset, count), dest.begin());
+                    return count;
+                }
+            }
+            return 0;
+        };
+
+        std::array<PamiResourceLifetime, 2> pami_slots{};
+        NativeWaterPamiLifetimeTrace pami(copy.image_base, pami_slots);
+        std::array<NativeWaterSceneLifetimeTrace::Slot, 2> scene_slots{};
+        NativeWaterSceneLifetimeTrace trace(copy.image_base, scene_slots);
+        NativeWaterSelectorStorage storage{};
+        const auto scene_address = copy.scene.address;
+        const NativeWaterSceneBoundary store{water_scene_owner_store, stack, scene_address};
+        const NativeWaterSceneBoundary ready{water_scene_owner_retained, stack, scene_address};
+        const NativeWaterMeshSelectorReturn selected{water_mesh_update_selector_return, copy.mesh.address};
+        const auto capture = [&] { return trace.capture_selector(selected, pami, read, &reader, storage); };
+        require(!trace.capture_retained(ready, read, &reader) && reader.attempts == 0,
+                "unpaired owner completion accessed native storage");
+        require(trace.begin(store, scene_address + 0x78, owner_link)
+                && !trace.capture_retained({ready.rva, ready.stack + 8, ready.scene}, read, &reader)
+                && reader.attempts == 0 && !trace.capture_retained(ready, read, &reader),
+                "a mismatched owner frame read or retained native storage");
+        require(trace.begin(store, scene_address + 0x78, owner_link)
+                && trace.capture_retained(ready, read, &reader) && trace.active_generation(scene_address) == 1,
+                "the protected Scene assignment failed");
+        reader.watched = retained.parent.address;
+        require(!capture() && !reader.read_watched, "an untracked PAMI was dereferenced");
+        require(pami.capture_constructed(water_pami_constructed, retained.parent.address, read, &reader),
+                "the completed typed PAMI was not captured");
+
+        put(list, 0, copy.mesh.address);
+        reader.read_watched = false;
+        require(!capture() && !reader.read_watched, "duplicate Mesh membership reached the PAMI");
+        put(list, 0, std::uint64_t{0x170000});
+        const auto copied = capture();
+        const auto original_source = decode_native_water_source(copy);
+        require(copied && original_source && copied->cold && copied->summer
+                && copied->source.pami_path == original_source->pami_path
+                && copied->source.resource.generation == 1 && copied->source.scene_generation == 1,
+                "the source copy did not join the retained Scene, PAMI and both attachments");
+        NativeWaterAttachmentLifetimeTrace primary(NativeWaterAttachmentRole::cold);
+        NativeWaterAttachmentLifetimeTrace companion(NativeWaterAttachmentRole::summer);
+        require(primary.select(copied->source, *copied->cold) && companion.select(copied->source, *copied->summer),
+                "the current selector copy did not establish both attachment generations");
+
+        reader.watched = owner_header + 0x100;
+        reader.read_watched = false;
+        put(scene_link, 8, reader.watched);
+        require(!capture() && !reader.read_watched, "a replaced Scene header was dereferenced");
+        put(scene_link, 8, owner_header);
+        reader.shortened = cold_address;
+        const auto partial = capture();
+        require(partial && !partial->cold && partial->summer, "a short slot read suppressed the valid companion");
+        reader.shortened = retained.path_text.address + 6;
+        require(!capture(), "a short retained string read qualified the selector");
+        reader.shortened = 0;
+        require(pami.retire(water_pami_destroy, retained.parent.address) && !capture(),
+                "retired PAMI was admitted");
+        require(pami.capture_constructed(water_pami_constructed, retained.parent.address, read, &reader),
+                "the reused PAMI was not captured");
+        const auto reused = capture();
+        require(reused && reused->source.resource.generation == 2, "reused PAMI kept its old generation");
+        reader.shortened = retained.parent.address;
+        require(!pami.capture_constructed(water_pami_constructed, retained.parent.address, read, &reader)
+                && !capture(), "a failed replacement preserved the old PAMI generation");
+        reader.watched = scene_address;
+        reader.read_watched = false;
+        require(trace.retire({water_scene_remove, stack, scene_address}) && !capture() && !reader.read_watched,
+                "retired Scene storage was read by a later selector");
         put(scene, 0x78, std::uint64_t{0});
     }
 
@@ -4999,6 +5145,7 @@ void verify(std::span<const std::uint32_t> climate)
     };
     WaterSourceFixture source_fixture(nas);
     source_fixture.verify_scene_lifetime();
+    source_fixture.verify_selector_provider();
     const auto decoded_source = decode_native_water_source(source_fixture.copy);
     require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
             && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");
