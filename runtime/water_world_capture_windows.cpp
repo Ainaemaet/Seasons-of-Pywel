@@ -12,11 +12,15 @@
 #include <mutex>
 
 namespace pywel {
+
+extern "C" void pywel_scene_registration_entry(void*, void*, std::uint8_t, std::uint8_t);
+
 namespace {
 
 using Initialize = WindowsWaterLifetimeSource::WorldInitializer;
 using Destroy = void* (*)(void*, std::uint32_t);
 using WorldFactory = WindowsWaterFactoryGatewayBinding::WorldFactory;
+using SceneRegistration = WindowsWaterLifetimeSource::SceneRegistration;
 constexpr std::uint32_t sealed = std::uint32_t{1} << 31;
 
 std::uint8_t forward_initialize(void* owner, std::uint8_t mode, void** transfer,
@@ -53,16 +57,19 @@ struct Capture {
 std::optional<Capture> capture;
 constinit std::atomic<Capture*> published = nullptr;
 struct FactoryCapture {
-    FactoryCapture(std::uint64_t image, NativeWaterWorldFactoryRoute route,
-                   WindowsWaterFactoryGatewayBinding& binding) noexcept
+    FactoryCapture(std::uint64_t image, NativeWaterWorldFactoryRoute route, WindowsWaterFactoryGatewayBinding& binding,
+                   std::optional<WindowsWaterSceneSlotSource> scene,
+                   const std::array<WindowsImageDispatchEntry, 2>& entries) noexcept
         : original(reinterpret_cast<WorldFactory>(route.original)), caller_return(route.caller_return), observer(binding),
-          slots(image, std::array{WindowsImageDispatchEntry{
-              route.slot, reinterpret_cast<void*>(route.original), reinterpret_cast<void*>(forward_factory)}})
+          scene_original(scene ? reinterpret_cast<SceneRegistration>(scene->route.original) : nullptr),
+          scene_observer(scene ? scene->observer : nullptr), slots(image, std::span(entries).first(scene ? 2 : 1))
     {}
 
     const WorldFactory original;
     const std::uint64_t caller_return;
     WindowsWaterFactoryGatewayBinding& observer;
+    const SceneRegistration scene_original;
+    WindowsWaterLifetimeSource* const scene_observer;
     WindowsImageDispatchSlots slots;
     std::atomic<std::uint32_t> in_flight{sealed};
 };
@@ -149,26 +156,52 @@ std::size_t read_current_image(void*, std::uint64_t address, std::span<std::uint
 
 }  // namespace
 
-WindowsWaterFactorySlotBackend WindowsWaterFactorySlot::backend() noexcept
+// The assembly caller permits C++ unwind through the observer borrow.
+void pywel_forward_scene_registration(
+    void* scene, void* attachment, std::uint8_t flag0, std::uint8_t flag1, std::uint64_t caller, std::uint64_t mesh)
+{
+    auto& state = *published_factory.load(std::memory_order_acquire);
+    const Borrow borrow(state.in_flight);
+    if (borrow) {
+        state.scene_observer->forward_scene_registration(state.scene_original, caller, mesh,
+                                                          scene, attachment, flag0, flag1);
+    } else {
+        state.scene_original(scene, attachment, flag0, flag1);
+    }
+}
+
+WindowsWaterFactorySlotBackend WindowsWaterFactorySlot::backend(WindowsWaterSlotSet slots) noexcept
 {
     return {this,
         [](void* context, std::uint64_t image, NativeWaterWorldFactoryRoute route,
-           WindowsWaterFactoryGatewayBinding& observer) noexcept {
-            return static_cast<WindowsWaterFactorySlot*>(context)->stage(image, route, observer);
+           WindowsWaterFactoryGatewayBinding& observer, std::optional<WindowsWaterSceneSlotSource> scene) noexcept {
+            return static_cast<WindowsWaterFactorySlot*>(context)->stage(image, route, observer, scene);
         },
         [](void* context) noexcept { return static_cast<WindowsWaterFactorySlot*>(context)->open(); },
         [](void* context) noexcept { return static_cast<WindowsWaterFactorySlot*>(context)->retire(); },
+        slots,
     };
 }
 
 bool WindowsWaterFactorySlot::stage(
-    std::uint64_t image, NativeWaterWorldFactoryRoute route, WindowsWaterFactoryGatewayBinding& observer) noexcept
+    std::uint64_t image, NativeWaterWorldFactoryRoute route, WindowsWaterFactoryGatewayBinding& observer,
+    std::optional<WindowsWaterSceneSlotSource> scene) noexcept
 {
     const std::lock_guard lock{control};
-    if (factory_capture || !route.slot || !route.original || !route.caller_return || !observer.target().observe) {
+    if (factory_capture || !route.slot || !route.original || !route.caller_return || !observer.target().observe
+        || (scene && (!scene->route.slot || !scene->route.original || !scene->observer
+                      || !scene->observer->target().observe))) {
         return false;
     }
-    auto& state = factory_capture.emplace(image, route, observer);
+    std::array<WindowsImageDispatchEntry, 2> entries{
+        WindowsImageDispatchEntry{route.slot, reinterpret_cast<void*>(route.original),
+                                  reinterpret_cast<void*>(forward_factory)},
+    };
+    if (scene) {
+        entries[1] = {scene->route.slot, reinterpret_cast<void*>(scene->route.original),
+                      reinterpret_cast<void*>(pywel_scene_registration_entry)};
+    }
+    auto& state = factory_capture.emplace(image, route, observer, scene, entries);
     owns_ = true;
     published_factory.store(&state, std::memory_order_release);
     staged_ = state.slots.install();

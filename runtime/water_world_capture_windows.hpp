@@ -7,13 +7,22 @@ namespace pywel {
 class WindowsWaterLifetimeSource;
 class WindowsWaterFactoryGatewayBinding;
 
+enum class WindowsWaterSlotSet { factory, factory_and_scene };
+
+struct WindowsWaterSceneSlotSource {
+    NativeWaterSceneRegistrationRoute route;
+    WindowsWaterLifetimeSource* observer;
+};
+
 struct WindowsWaterFactorySlotBackend {
     void* context;
     // Stage native forwarding with observation sealed. Even failed staging
     // may require retirement. A false retirement retains the backend.
-    bool (*stage)(void*, std::uint64_t, NativeWaterWorldFactoryRoute, WindowsWaterFactoryGatewayBinding&) noexcept;
+    bool (*stage)(void*, std::uint64_t, NativeWaterWorldFactoryRoute, WindowsWaterFactoryGatewayBinding&,
+                  std::optional<WindowsWaterSceneSlotSource>) noexcept;
     bool (*open)(void*) noexcept;
     bool (*retire)(void*) noexcept;
+    WindowsWaterSlotSet slots = WindowsWaterSlotSet::factory;
 };
 
 // One observation session per process. The original method and sealed
@@ -24,11 +33,12 @@ public:
     WindowsWaterFactorySlot(const WindowsWaterFactorySlot&) = delete;
     WindowsWaterFactorySlot& operator=(const WindowsWaterFactorySlot&) = delete;
 
-    WindowsWaterFactorySlotBackend backend() noexcept;
+    WindowsWaterFactorySlotBackend backend(WindowsWaterSlotSet slots = WindowsWaterSlotSet::factory) noexcept;
 
 private:
     bool stage(std::uint64_t image, NativeWaterWorldFactoryRoute route,
-               WindowsWaterFactoryGatewayBinding& observer) noexcept;
+               WindowsWaterFactoryGatewayBinding& observer,
+               std::optional<WindowsWaterSceneSlotSource> scene) noexcept;
     bool open() noexcept;
     bool retire() noexcept;
 

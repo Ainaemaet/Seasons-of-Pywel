@@ -9,8 +9,8 @@ namespace pywel {
 // One serialized installer owns the dormant binding and retains every
 // backend and each relay target until retirement succeeds. The backend must exclude execution
 // during source edits and prove path drain before unwind storage is removed.
-// A factory slot session also requires a mapped-image reader and exclusion
-// from other writers to the verified World call and slot during installation.
+// A slot session also requires a mapped-image reader and exclusion from
+// other writers to the verified World and Scene routes during installation.
 class WindowsWaterDiagnosticSession {
 public:
     WindowsWaterDiagnosticSession(
@@ -37,6 +37,7 @@ private:
     WindowsWaterFactoryGatewayBinding* const factory_;
     const std::optional<WindowsWaterFactorySlotBackend> factory_slot_;
     std::optional<NativeWaterWorldFactoryRoute> factory_route_;
+    std::optional<NativeWaterSceneRegistrationRoute> scene_route_;
     const NativeRangeReader read_code_;
     void* const code_context_;
     FieldGatewayRegistrationSet registrations_;

@@ -35,4 +35,23 @@ fixture_factory_return LABEL BYTE
     ret
 fixture_factory_call ENDP
 
+EXTERN __guard_dispatch_icall_fptr:QWORD
+PUBLIC ?fixture_scene_call@@YAXPEAX0EEP6AX00EE@Z_K@Z
+PUBLIC fixture_scene_return
+
+?fixture_scene_call@@YAXPEAX0EEP6AX00EE@Z_K@Z PROC FRAME
+    push rbx
+    .pushreg rbx
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov rbx, [rsp+58h]
+    mov rax, [rsp+50h]
+    call qword ptr [__guard_dispatch_icall_fptr]
+fixture_scene_return LABEL BYTE
+    add rsp, 20h
+    pop rbx
+    ret
+?fixture_scene_call@@YAXPEAX0EEP6AX00EE@Z_K@Z ENDP
+
 END

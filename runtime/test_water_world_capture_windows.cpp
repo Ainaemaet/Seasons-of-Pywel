@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <latch>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -17,6 +18,7 @@ using namespace pywel;
 using Initialize = WindowsWaterLifetimeSource::WorldInitializer;
 using Destroy = void* (*)(void*, std::uint32_t);
 using WorldFactory = WindowsWaterFactoryGatewayBinding::WorldFactory;
+using SceneRegistration = WindowsWaterLifetimeSource::SceneRegistration;
 
 constexpr std::uint64_t image = 0x140000000, owner = 0x410000, context = 0x420000, world = 0x430000;
 constexpr std::uint64_t extra = 0x876543219abcdef0;
@@ -152,10 +154,38 @@ std::uint64_t* native_factory(void* receiver, std::uint64_t* output, void* descr
     return output;
 }
 
+struct SceneFixture {
+    unsigned calls = 0;
+    bool valid = true;
+    bool fail = false;
+    bool hold = false;
+    std::latch entered{1}, resume{1};
+};
+
+SceneFixture* active_scene = nullptr;
+constexpr std::uint64_t scene = 0x510000, attachment = 0x520000;
+constexpr std::uint8_t first_flag = 0xa5, second_flag = 0x38;
+
+void native_scene(void* receiver, void* attached, std::uint8_t flag0, std::uint8_t flag1)
+{
+    auto& f = *active_scene;
+    ++f.calls;
+    f.valid &= reinterpret_cast<std::uintptr_t>(receiver) == scene
+        && reinterpret_cast<std::uintptr_t>(attached) == attachment && flag0 == first_flag && flag1 == second_flag;
+    if (f.hold) {
+        f.entered.count_down();
+        f.resume.wait();
+    }
+    if (f.fail) {
+        throw 41;
+    }
+}
+
 #pragma section(".pyworld", read)
 __declspec(allocate(".pyworld")) constinit Initialize initialize_slot = native_initialize;
 __declspec(allocate(".pyworld")) constinit Destroy destroy_slot = native_destroy;
 __declspec(allocate(".pyworld")) constinit WorldFactory factory_slot = native_factory;
+__declspec(allocate(".pyworld")) constinit SceneRegistration scene_slot = native_scene;
 
 template<class Method>
 Method load(const Method& slot) noexcept
@@ -170,7 +200,7 @@ bool read_only(const void* slot) noexcept
         && info.Type == MEM_IMAGE && info.Protect == PAGE_READONLY;
 }
 
-bool verify_factory_slot(bool reject)
+bool verify_factory_slot(bool reject, bool with_scene)
 {
     FactoryFixture fixture;
     active_factory = &fixture;
@@ -184,35 +214,77 @@ bool verify_factory_slot(bool reject)
     };
     WindowsWaterFactoryGatewayBinding binding(image, GetCurrentThreadId(), callbacks);
     WindowsWaterFactorySlot slot;
-    const auto backend = slot.backend();
+    const auto backend = slot.backend(with_scene ? WindowsWaterSlotSet::factory_and_scene : WindowsWaterSlotSet::factory);
     const NativeWaterWorldFactoryRoute route{
         reinterpret_cast<std::uintptr_t>(&factory_slot),
-        reject ? reinterpret_cast<std::uintptr_t>(native_destroy) : reinterpret_cast<std::uintptr_t>(native_factory),
+        reject && !with_scene ? reinterpret_cast<std::uintptr_t>(native_destroy)
+                              : reinterpret_cast<std::uintptr_t>(native_factory),
         reinterpret_cast<std::uintptr_t>(&fixture_factory_return),
     };
-    if (!read_only(&factory_slot)) {
+    SceneFixture scene_fixture;
+    active_scene = &scene_fixture;
+    WindowsWaterLifetimeSource scene_source(image, {WaterArchiveRoot::base, "leveldata/hda/fixture.pami", {}},
+        {}, {}, FactoryFixture::read, &fixture, WindowsWaterLifetimeSource::WorldEntry::inline_relay);
+    const auto paired = with_scene ? std::optional{WindowsWaterSceneSlotSource{
+        {reinterpret_cast<std::uintptr_t>(&scene_slot),
+         reject ? reinterpret_cast<std::uintptr_t>(native_destroy) : reinterpret_cast<std::uintptr_t>(native_scene)},
+        &scene_source,
+    }} : std::nullopt;
+    if (!read_only(&factory_slot) || !read_only(&scene_slot)) {
         return false;
     }
-    const bool staged = backend.stage(backend.context, image, route, binding);
+    const bool staged = backend.stage(backend.context, image, route, binding, paired);
     if (reject) {
         return !staged && !backend.open(backend.context) && backend.retire(backend.context)
-            && load(factory_slot) == native_factory && read_only(&factory_slot) && !fixture.calls && !fixture.reads;
+            && load(factory_slot) == native_factory && load(scene_slot) == native_scene
+            && read_only(&factory_slot) && read_only(&scene_slot) && !fixture.calls && !fixture.reads && !scene_fixture.calls;
     }
     const auto forward = load(factory_slot);
+    const auto scene_forward = load(scene_slot);
+    const auto invoke_scene = [&] {
+        scene_forward(reinterpret_cast<void*>(scene), reinterpret_cast<void*>(attachment), first_flag, second_flag);
+    };
     const auto invoke = [&] {
         return fixture_factory_call(reinterpret_cast<void*>(world + 0x18), &fixture.output, &fixture.descriptor,
                                     UINT64_MAX, forward);
     };
-    if (!staged || forward == native_factory || !read_only(&factory_slot) || invoke() != &fixture.output
+    if (!staged || forward == native_factory || !read_only(&factory_slot) || !read_only(&scene_slot)
+        || with_scene != (scene_forward != native_scene) || invoke() != &fixture.output
         || fixture.output != extra || fixture.reads || !backend.open(backend.context)
         || backend.open(backend.context) || invoke() != &fixture.output) {
         return false;
     }
     WindowsWaterFactorySlot duplicate;
     const auto other = duplicate.backend();
-    if (other.stage(other.context, image, route, binding) || !other.retire(other.context)
-        || load(factory_slot) != forward) {
+    if (other.stage(other.context, image, route, binding, std::nullopt) || !other.retire(other.context)
+        || load(factory_slot) != forward || load(scene_slot) != scene_forward) {
         return false;
+    }
+    if (with_scene) {
+        invoke_scene();
+        scene_fixture.fail = true;
+        try {
+            invoke_scene();
+            return false;
+        } catch (int error) {
+            if (error != 41) {
+                return false;
+            }
+        }
+        scene_fixture.fail = false;
+        scene_fixture.hold = true;
+        std::jthread worker(invoke_scene);
+        scene_fixture.entered.wait();
+        const bool blocked = !backend.retire(backend.context) && load(factory_slot) == native_factory
+            && load(scene_slot) == native_scene && read_only(&factory_slot) && read_only(&scene_slot);
+        scene_fixture.resume.count_down();
+        worker.join();
+        scene_fixture.hold = false;
+        if (!blocked || !backend.retire(backend.context)) {
+            return false;
+        }
+        invoke_scene();
+        return scene_fixture.valid && scene_fixture.calls == 4 && !fixture.reads && invoke() == &fixture.output;
     }
     fixture.fail = true;
     try {
@@ -240,15 +312,23 @@ bool verify_factory_slot(bool reject)
 
 }  // namespace
 
-int main(int argc, char**)
+int main(int argc, char** argv)
 {
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool with_scene = mode == "scene" || mode == "scene-reject";
+    const bool reject = mode == "reject" || mode == "scene-reject";
     if (reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) != image
         || !read_only(&initialize_slot) || !read_only(&destroy_slot)) {
         return 1;
     }
-    if (!verify_factory_slot(argc > 1)) {
-        std::puts("The typed World factory slot did not preserve forwarding and retirement.");
+    if (!verify_factory_slot(reject, with_scene)) {
+        std::puts("The typed slots did not preserve forwarding and retirement.");
         return 12;
+    }
+    if (with_scene) {
+        std::puts(reject ? "A mismatched Scene original refused both slots."
+                         : "Verified paired read-only Scene and World slots, unwind, drain, and cached forwarding.");
+        return 0;
     }
     std::puts("Verified the read-only World factory slot, native forwarding, and cached calls after retirement.");
     Fixture f;
@@ -261,7 +341,7 @@ int main(int argc, char**)
         reinterpret_cast<std::uintptr_t>(&destroy_slot), reinterpret_cast<std::uintptr_t>(native_destroy),
         reinterpret_cast<std::uintptr_t>(&fixture_world_return),
     };
-    if (argc > 1) {
+    if (reject) {
         auto changed = route;
         changed.destroy_original = route.initialize.original;
         if (install_windows_water_world_capture(image, changed, source) || !stop_windows_water_world_capture()

@@ -28,6 +28,12 @@ bool WindowsWaterDiagnosticSession::prepare_plan() noexcept
         if (!plan) {
             return false;
         }
+        if (factory_slot_->slots == WindowsWaterSlotSet::factory_and_scene) {
+            scene_route_ = inspect_native_water_scene_registration_route(binding_.image_, read_code_, code_context_);
+            if (!scene_route_) {
+                return false;
+            }
+        }
         std::ranges::copy(plan->relays, plan_.begin());
         factory_route_ = plan->route;
         return true;
@@ -57,9 +63,18 @@ bool WindowsWaterDiagnosticSession::stage_factory_slot(void* context) noexcept
     if (!route || route != session.factory_route_) {
         return false;
     }
+    std::optional<WindowsWaterSceneSlotSource> scene;
+    if (session.scene_route_) {
+        const auto scene_route = inspect_native_water_scene_registration_route(image, session.read_code_,
+                                                                                session.code_context_);
+        if (scene_route != session.scene_route_) {
+            return false;
+        }
+        scene = WindowsWaterSceneSlotSource{*scene_route, session.binding_.lifetime_};
+    }
     session.factory_slot_started_ = true;
     const auto& slot = *session.factory_slot_;
-    return slot.stage(slot.context, image, *route, *session.factory_);
+    return slot.stage(slot.context, image, *route, *session.factory_, scene);
 }
 
 std::span<const WindowsFieldRelay> WindowsWaterDiagnosticSession::relays() const noexcept

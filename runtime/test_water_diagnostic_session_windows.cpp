@@ -2263,11 +2263,16 @@ bool verify_failed_install(ImageFile& image, const Placements& placements, const
 }
 
 struct DetachedFactorySlot {
-    WindowsWaterFactorySlotBackend backend() noexcept { return {this, stage, open, retire}; }
+    WindowsWaterFactorySlotBackend backend() noexcept
+    {
+        return {this, stage, open, retire,
+                scene ? WindowsWaterSlotSet::factory_and_scene : WindowsWaterSlotSet::factory};
+    }
 
     DetachedHost& host;
     WindowsWaterDiagnosticBindings& binding;
     WindowsWaterFactoryGatewayBinding& factory;
+    WindowsWaterLifetimeSource* scene = nullptr;
     unsigned stage_calls = 0;
     unsigned open_calls = 0;
     unsigned retire_calls = 0;
@@ -2279,7 +2284,8 @@ struct DetachedFactorySlot {
 
 private:
     static bool stage(void* context, std::uint64_t base, NativeWaterWorldFactoryRoute route,
-                      WindowsWaterFactoryGatewayBinding& observer) noexcept
+                      WindowsWaterFactoryGatewayBinding& observer,
+                      std::optional<WindowsWaterSceneSlotSource> scene_source) noexcept
     {
         auto& slot = *static_cast<DetachedFactorySlot*>(context);
         ++slot.stage_calls;
@@ -2288,7 +2294,11 @@ private:
             && base == image_base && &observer == &slot.factory
             && route == NativeWaterWorldFactoryRoute{
                 image_base + 0x60df1f8, image_base + water_factory_world_entry, image_base + water_factory_world_return}
-            && !slot.binding.request_count_snapshot();
+            && scene_source.has_value() == (slot.scene != nullptr) && !slot.binding.request_count_snapshot();
+        if (scene_source) {
+            slot.valid &= scene_source->observer == slot.scene
+                && scene_source->route == NativeWaterSceneRegistrationRoute{image_base + 0x590d548, image_base + 0x38e9fb0};
+        }
         slot.held = true;
         return slot.allow_stage && slot.valid;
     }
@@ -2444,12 +2454,12 @@ bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
         }
     }
 
-    {
+    for (const auto changed : {water_factory_world_return, 0x38e9fe8u}) {
         WindowsWaterDiagnosticBindings checking(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
         DetachedHost host(typed->relays);
         host.alter_image = &image;
-        host.alter_rva = water_factory_world_return;
-        DetachedFactorySlot slot{host, checking, factory};
+        host.alter_rva = changed;
+        DetachedFactorySlot slot{host, checking, factory, &lifetime};
         WindowsWaterDiagnosticSession session(checking, typed_places, ImageFile::read_image, &image,
             host.registry(), host.sites(), host.paths(), &factory, slot.backend());
         const bool refused = !session.install();
@@ -2512,7 +2522,7 @@ bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
     {
         WindowsWaterDiagnosticBindings mixed(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
         DetachedHost host(typed->relays);
-        DetachedFactorySlot slot{host, mixed, factory};
+        DetachedFactorySlot slot{host, mixed, factory, &lifetime};
         WindowsWaterDiagnosticSession session(mixed, typed_places, ImageFile::read_image, &image,
             host.registry(), host.sites(), host.paths(), &factory, slot.backend());
         if (!session.install() || !slot.valid || slot.stage_calls != 1 || slot.open_calls != 1
@@ -2686,7 +2696,7 @@ int wmain(int argc, wchar_t** argv)
     std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
     std::puts("Verified the native removal slot, opcode and scoped call chain against disk and mapped bytes.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
-    std::printf("Verified the %zu-relay transport transaction and the %zu-relay plan with a typed World slot.\n",
+    std::printf("Verified the %zu-relay transaction and the %zu-relay plan with typed World and Scene slots.\n",
                 water_transport_relay_count, water_transport_slot_relay_count);
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
