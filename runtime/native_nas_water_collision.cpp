@@ -146,8 +146,9 @@ std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
     return baseline;
 }
 
-NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
-    const NativeNasWaterCollisionTarget& target, NativeRangeReader provider, void* context) noexcept
+static NativeNasWaterCollisionEvidence inspect_collision(
+    const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence* baseline,
+    NativeRangeReader provider, void* context) noexcept
 {
     using Gate = NativeNasWaterCollisionGate;
     NativeNasWaterCollisionEvidence evidence;
@@ -159,7 +160,7 @@ NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
     if (!range(image, 0x13cc4000) || !range(scene, 0x21c)
         || !read.is(scene, image + scene_table) || !read.is(scene + 0x3d, std::uint8_t{0})
         || !read.at(scene + 0x58, scene_state) || scene_state < 5
-        || !read.at(scene + 0xfd, scene_flags) || (scene_flags & 0x18) != 0x18) {
+        || (!baseline && (!read.at(scene + 0xfd, scene_flags) || (scene_flags & 0x18) != 0x18))) {
         return fail(Gate::scene);
     }
     if (!range(collection, 0x3e) || !read.is(collection, image + collection_table)
@@ -187,7 +188,8 @@ NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
     if (!read.at(scene + 0x108, evidence.container) || !range(evidence.container, 0x2c)
         || !read.is(evidence.container, image + container_table)
         || !read.at(evidence.container + 0x20, list) || !read.at(evidence.container + 0x28, count)
-        || !count || count > max_entries || !range(list, static_cast<std::size_t>(count) * 8)) {
+        || (!baseline && !count) || count > max_entries
+        || (count && !range(list, static_cast<std::size_t>(count) * 8))) {
         return fail(Gate::container);
     }
 
@@ -220,7 +222,8 @@ NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
         if (!read.at(attachment.address + 0x64, lifecycle_flags)
             || !(lifecycle_flags & 0x100) || (lifecycle_flags & 0x400)
             || !read.is(attachment.address + 0x180, std::uint8_t{1})
-            || !read.at(attachment.address + 0x190, state) || state == 1 || state == 4 || state > 5) {
+            || (!baseline && (!read.at(attachment.address + 0x190, state)
+                              || state == 1 || state == 4 || state > 5))) {
             return fail(Gate::lifecycle);
         }
         if (!read_tokens(read, cold, attachment)) {
@@ -229,7 +232,8 @@ NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
         cold_physical |= cold && attachment.token_count != 0;
         summer_physical |= !cold && attachment.token_count != 0;
     }
-    if (!cold_physical || (summer_selector && !summer_physical)) {
+    if (((!baseline || baseline->cold_physical) && !cold_physical)
+        || ((summer_selector || (baseline && baseline->summer_physical)) && !summer_physical)) {
         return fail(Gate::physical_role);
     }
     if (!read.weak(scene + 0x78, collection) || !read.is(mesh + 0x168, pair.parent)
@@ -239,6 +243,22 @@ NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
         return fail(Gate::changed);
     }
     return fail(Gate::ready);
+}
+
+NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
+    const NativeNasWaterCollisionTarget& target, NativeRangeReader read, void* context) noexcept
+{
+    return inspect_collision(target, nullptr, read, context);
+}
+
+NativeNasWaterCollisionEvidence inspect_nas_water_liquid_collision(
+    const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence& baseline,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (target.parent_path != nas_water_original_path || target.resources != baseline.resources) {
+        return {NativeNasWaterCollisionGate::family};
+    }
+    return inspect_collision(target, &baseline, read, context);
 }
 
 bool matches_nas_water_get_transform(std::uintptr_t image, NativeRangeReader provider, void* context) noexcept

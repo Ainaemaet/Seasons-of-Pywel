@@ -159,6 +159,9 @@ public:
     template<class Read> uintptr_t Scene(const Phase& phase,Read read)const{
         return !quarantined_&&Owned()&&phase_.Same(phase)&&api_.current(phase)?lease_.Scene(phase,read):0;
     }
+    template<class Read> const water_scene_lease::Lease* RetainedLease(const Phase& phase,Read read)const{
+        return Scene(phase,read)?&lease_:nullptr;
+    }
     template<class Read> bool Fresh(const Phase& phase,Read read)const{
         const uintptr_t scene=Scene(phase,read);return scene&&!attempted_&&api_.fresh(scene,phase);
     }

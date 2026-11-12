@@ -132,7 +132,7 @@ bool published(const water_pami::Family& family) noexcept
 
 bool stage_current(const water_pami::Phase& phase) noexcept
 {
-    return admit(water_pami::Action::Release, phase);
+    return admit(water_pami::Action::Inspect, phase) || admit(water_pami::Action::Release, phase);
 }
 
 bool source_current(std::uintptr_t scene, const water_pami::Phase& phase) noexcept
@@ -203,14 +203,19 @@ bool completion_current(const NativeNasWaterRegistration::Target& target) noexce
 std::uintptr_t completion_entry(void* owner, void* context, const void* args, std::uint8_t result)
 {
     const auto error = GetLastError();
-    auto& registration = stage.registration();
-    const auto observed = registration.completion_enter(reinterpret_cast<std::uintptr_t>(args), result,
-                                                        completion_current, read_bytes, nullptr);
+    auto& ice = stage.registration();
+    auto& liquid = stage.liquid_registration();
+    const auto address = reinterpret_cast<std::uintptr_t>(args);
+    const auto ice_observed = ice.completion_enter(address, result, completion_current, read_bytes, nullptr);
+    const auto liquid_observed = liquid.completion_enter(address, result, completion_current, read_bytes, nullptr);
     SetLastError(error);
     const auto returned = previous_completion(owner, context, args, result);
     const auto forwarded_error = GetLastError();
-    if (observed) {
-        registration.completion_return(*observed, completion_current, read_bytes, nullptr);
+    if (ice_observed) {
+        ice.completion_return(*ice_observed, completion_current, read_bytes, nullptr);
+    }
+    if (liquid_observed) {
+        liquid.completion_return(*liquid_observed, completion_current, read_bytes, nullptr);
     }
     SetLastError(forwarded_error);
     return returned;
@@ -223,6 +228,7 @@ void scene_init_entry(void* scene, void* info)
     const auto address = reinterpret_cast<std::uintptr_t>(scene);
     if (installed.load(std::memory_order_acquire)) {
         stage.registration().initialized(address, completion_current);
+        stage.liquid_registration().initialized(address, completion_current);
     }
     if (installed.load(std::memory_order_acquire) && !inside
         && !foreign_shutdown.load(std::memory_order_acquire)

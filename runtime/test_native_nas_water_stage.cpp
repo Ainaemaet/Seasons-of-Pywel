@@ -30,6 +30,10 @@ constexpr std::uintptr_t core = 0x211000, consumer = 0x212400, source_weak_cell 
 constexpr std::uintptr_t guard_global = image + 0x719cb28, guard_table = image + 0x7000000;
 constexpr std::uintptr_t collision_container = 0x20d600, collision_members = 0x20d700;
 constexpr std::uintptr_t cold = 0x20f000, summer = 0x210000, summer_tokens = 0x210500;
+constexpr std::uintptr_t baseline_attachment = 0x213900, solid_weak_cell = 0x2060e0;
+constexpr std::uintptr_t liquid = 0x216000, liquid_mesh = 0x217000, liquid_container = 0x218000;
+constexpr std::uintptr_t liquid_members = 0x218080, liquid_attachment = 0x219000;
+constexpr std::uintptr_t liquid_scene_cell = 0x206100, liquid_mesh_cell = 0x206120;
 constexpr std::uint64_t cold_token = 0x1234567800000777, summer_token = 0x1234567800000888;
 constexpr water_scene_graph::TiledTransform authored_transform{
     {1, 1, 1}, {0, 0, 0, 1}, {-175.39453125f, 512.2406005859375f, -408.37255859375f}, -10, -4,
@@ -62,7 +66,7 @@ void store(void* bytes, std::size_t offset, const T& value)
 }
 
 struct Fixture {
-    std::array<std::uint8_t, 0x15000> bytes{};
+    std::array<std::uint8_t, 0x1a000> bytes{};
     NativeNasWaterStage stage;
     water_scene_lease::Lease lease;
     Owner donor;
@@ -85,6 +89,8 @@ struct Fixture {
     bool removal_eligible = true, removal_quiescent = true, lose_guard_on_ready = false;
     std::uint32_t observer_thread = phase.thread;
     NativeNasWaterRetirement* active_retirement = nullptr;
+    std::uintptr_t removal_target = original_scene;
+    std::size_t expected_attachments = 2, expected_tokens = 3;
 
     template<class T>
     void put(std::uintptr_t address, const T& value)
@@ -165,7 +171,8 @@ bool source_current(std::uintptr_t address, const Phase& observed)
 
 bool quiescent(void* value)
 {
-    return reinterpret_cast<std::uintptr_t>(value) == original_scene && f->quiescent;
+    const auto address = reinterpret_cast<std::uintptr_t>(value);
+    return (address == original_scene || address == solid || address == liquid) && f->quiescent;
 }
 
 void* copy_request(void* target, const void* source)
@@ -175,7 +182,7 @@ void* copy_request(void* target, const void* source)
     std::memcpy(target, source, 0x98);
     const auto header = field<std::uintptr_t>(source, 0x10);
     const auto cell = field<std::uintptr_t>(source, 0x18);
-    if (cell && !header) {
+    if (cell == owner_cell && !header) {
         f->held_weak_slot = reinterpret_cast<std::uintptr_t>(target) + 0x18;
     }
     if (cell && header && f->corrupt_copy) {
@@ -192,7 +199,8 @@ void destroy_request(void* request)
     need(field<std::uintptr_t>(request, 0) == request_type, "destroy typed request");
     f->last_error = 500;
     if (header && (cell || f->corrupt_copy)) {
-        need(header == solid + 0x28 && (!cell || cell == owner_cell), "destroy the copied Add request");
+        need((header == solid + 0x28 || header == liquid + 0x28) && (!cell || cell == owner_cell),
+             "destroy the copied Add request");
         ++f->copied_add_destroys;
         return;
     }
@@ -217,7 +225,12 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
         f->make_mesh(keeper_mesh);
         return keeper;
     }
-    need(address == keeper, "Solid graph comes from pristine keeper");
+    need(address == keeper, "replacement graph comes from pristine keeper");
+    if (f->clones == 3) {
+        f->make_scene(liquid, liquid_mesh);
+        f->make_mesh(liquid_mesh);
+        return liquid;
+    }
     f->make_scene(solid, f->alias ? mesh : solid_mesh);
     f->make_mesh(solid_mesh);
     return solid;
@@ -225,7 +238,8 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
 
 std::uintptr_t removal_owner(void* source)
 {
-    return reinterpret_cast<std::uintptr_t>(source) == original_scene && f->source_current ? original_collection : 0;
+    const auto address = reinterpret_cast<std::uintptr_t>(source);
+    return address == f->removal_target && (address != original_scene || f->source_current) ? original_collection : 0;
 }
 
 std::size_t read_range(void*, std::uint64_t at, std::span<std::uint8_t> out) noexcept
@@ -326,7 +340,8 @@ bool published(const Family& candidate) { return candidate.mode == 3 && std::str
 
 bool completion_observer(const NativeNasWaterRegistration::Target& target)
 {
-    return f->completion_current && phase.Same(target.phase) && target.scene == solid && target.collection == original_collection;
+    return f->completion_current && phase.Same(target.phase) && (target.scene == solid || target.scene == liquid)
+        && target.collection == original_collection;
 }
 
 std::uint32_t get_error() { return f->last_error; }
@@ -343,15 +358,16 @@ bool forward_add(void* manager, void* raw)
         return true;
     }
     ++f->add_calls;
-    need(field<std::uintptr_t>(raw, 0) == request_type && field<std::uintptr_t>(raw, 0x10) == solid + 0x28
+    const auto candidate = field<std::uintptr_t>(raw, 0x10) - 0x28;
+    need(field<std::uintptr_t>(raw, 0) == request_type && (candidate == solid || candidate == liquid)
         && field<std::uintptr_t>(raw, 0x18) == owner_cell
         && field<std::uint32_t>(raw, 0x38) == 0xdeadbeef, "Add receives retained original collection and caller payload");
     if (!f->skip_completion) {
-        auto& registration = f->stage.registration();
+        auto& registration = candidate == solid ? f->stage.registration() : f->stage.liquid_registration();
         const auto entry = registration.completion_enter(completion_args, f->reject_add ? 0 : 1, completion_observer,
                                                           read_range, nullptr);
         need(entry && !registration.receipt().completion, "completion entry alone grants no returned receipt");
-        f->put(solid + 0x58, std::uint8_t{5});
+        f->put(candidate + 0x58, std::uint8_t{5});
         registration.completion_return(*entry, completion_observer, read_range, nullptr);
     }
     set_error(202);
@@ -371,16 +387,19 @@ std::uintptr_t create(void* manager, void* unused, const void* callback, const v
                       std::uint8_t mode, std::uint8_t add_flag, std::uint8_t option)
 {
     ++f->creates;
+    const auto address = reinterpret_cast<std::uintptr_t>(candidate);
     need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager
-        && reinterpret_cast<std::uintptr_t>(candidate) == solid && !unused && callback && descriptor_data
+        && (address == solid || address == liquid) && !unused && callback && descriptor_data
         && !clone_flag && !mode && add_flag == 1 && !option && field<std::uint8_t>(identifier, 15) == 0x61,
         "internal create receives the exact manager, fresh Scene and UUID");
     need(transform[0] == 1 && transform[6] == 1 && transform[7] == -10175.39453125f
         && transform[8] == 512.2406005859375f && transform[9] == -4408.37255859375f,
         "native creation receives the original authored world transform");
     if (f->skip_add) {
-        return solid;
+        return address;
     }
+    f->put(actual_request + 0x10, address + 0x28);
+    f->put(completion_value + 0x10, address);
     set_error(200);
     need(NativeNasWaterRegistration::dispatch(forwarding, image + 0x100, manager,
         reinterpret_cast<void*>(unrelated_request), read_range, nullptr) && get_error() == 201,
@@ -400,12 +419,14 @@ std::uintptr_t create(void* manager, void* unused, const void* callback, const v
         reinterpret_cast<void*>(actual_request), read_range, nullptr) && get_error() == 200,
         "the scoped native request can be forwarded at most once");
     // The pinned factory does not branch on the Add result before destruction.
-    return solid;
+    return address;
 }
 
 void* get_transform(void* scene_address, void* output)
 {
-    need(reinterpret_cast<std::uintptr_t>(scene_address) == solid && current(phase), "measure only the retained candidate");
+    const auto address = reinterpret_cast<std::uintptr_t>(scene_address);
+    need((address == original_scene || address == solid || address == liquid) && current(phase),
+         "measure only a retained exact Scene");
     ++f->transform_calls;
     if (f->move_token_during_transform) {
         f->put(cold + 0x1b0, cold_token + 1);
@@ -678,7 +699,11 @@ void verify_solid_readiness()
 
 void* removal_weak(void* header)
 {
-    return reinterpret_cast<std::uintptr_t>(header) == original_scene + 0x28 ? reinterpret_cast<void*>(source_weak_cell) : nullptr;
+    const auto address = f->removal_target;
+    if (reinterpret_cast<std::uintptr_t>(header) != address + 0x28) {
+        return nullptr;
+    }
+    return reinterpret_cast<void*>(address == solid ? solid_weak_cell : source_weak_cell);
 }
 
 bool removal_ready(void* source)
@@ -686,7 +711,7 @@ bool removal_ready(void* source)
     if (f->lose_guard_on_ready) {
         f->guard_recursion = 0;
     }
-    return f->removal_quiescent && reinterpret_cast<std::uintptr_t>(source) == original_scene;
+    return f->removal_quiescent && reinterpret_cast<std::uintptr_t>(source) == f->removal_target;
 }
 
 constexpr NativeNasWaterRetirement::Context retirement_phase{
@@ -703,7 +728,7 @@ NativeNasWaterRetirement::Context observer_context()
 bool retirement_current(const water_retirement::Lineage& lineage, const NativeNasWaterRetirement::Context& observed)
 {
     return observed.Same(retirement_phase) && observed.observerThread == f->observer_thread
-        && lineage.sourceRoot == original_scene && lineage.collection == original_collection && f->current;
+        && lineage.sourceRoot == f->removal_target && lineage.collection == original_collection && f->current;
 }
 
 NativeNasWaterRetirement::Result terminal_owner(void* opaque)
@@ -711,15 +736,25 @@ NativeNasWaterRetirement::Result terminal_owner(void* opaque)
     auto& state = *static_cast<Fixture*>(opaque);
     need(NativeNasWaterRetirement::observing_cleanup(), "exact owner call opens cleanup scope");
     const auto observed = observer_context();
-    state.put(mesh + 0x240, std::uintptr_t{0});
-    NativeNasWaterRetirement::collect_cleanup(observed, cold, water_cold_tokens::CleanupCallerRva + 1);
+    const auto target_mesh = state.removal_target == solid ? solid_mesh : mesh;
+    const std::array attachments{state.get<std::uintptr_t>(target_mesh + 0x240),
+                                 state.get<std::uintptr_t>(target_mesh + 0x248)};
+    state.put(target_mesh + 0x240, std::uintptr_t{0});
+    NativeNasWaterRetirement::collect_cleanup(observed, attachments.front(), water_cold_tokens::CleanupCallerRva + 1);
     need(!state.active_retirement->status().observed, "wrong cleanup caller cannot publish tokens");
-    NativeNasWaterRetirement::collect_cleanup(observed, cold, water_cold_tokens::CleanupCallerRva);
-    NativeNasWaterRetirement::collect_cleanup(observed, summer, water_cold_tokens::CleanupCallerRva);
+    for (const auto attachment : attachments) {
+        if (attachment) {
+            NativeNasWaterRetirement::collect_cleanup(observed, attachment, water_cold_tokens::CleanupCallerRva);
+        }
+    }
     const auto journal = state.active_retirement->status();
-    need(journal.observed == 2 && journal.tokens == 3, "both attachment layouts publish exact pre-forward tokens");
-    state.put(original_scene + 0x78, std::uintptr_t{0});
-    state.put(original_scene + 0x3d, std::uint8_t{1});
+    need(journal.observed == state.expected_attachments && journal.tokens == state.expected_tokens,
+         "retained attachment layout publishes exact pre-forward tokens");
+    state.put(state.removal_target + 0x78, std::uintptr_t{0});
+    state.put(state.removal_target + 0x3d, std::uint8_t{1});
+    if (state.removal_target == original_scene) {
+        state.source_current = false;
+    }
     return {0x123456789abcdef0, 551};
 }
 
@@ -727,10 +762,11 @@ std::uintptr_t remove_scene(void* manager, const void* options, std::uint8_t pen
 {
     ++f->removal_calls;
     need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager && !pending && !force
-        && field<std::uintptr_t>(options, 0) == source_weak_cell && field<std::uint8_t>(options, 8) == 1
+        && field<std::uintptr_t>(options, 0) == (f->removal_target == solid ? solid_weak_cell : source_weak_cell)
+        && field<std::uint8_t>(options, 8) == 1
         && field<std::uint8_t>(options, 9) == 1, "exact ready-owner removal options");
     if (f->active_retirement) {
-        const auto returned = f->active_retirement->forward_owner(observer_context(), original_collection, original_scene, terminal_owner, f);
+        const auto returned = f->active_retirement->forward_owner(observer_context(), original_collection, f->removal_target, terminal_owner, f);
         need(returned.value == 0x123456789abcdef0 && returned.error == 551, "full native owner result and error preserved");
     }
     return 0;
@@ -738,7 +774,7 @@ std::uintptr_t remove_scene(void* manager, const void* options, std::uint8_t pen
 
 bool removal_eligible(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
 {
-    return current(observed) && source == original_scene && collection == original_collection && f->removal_eligible;
+    return current(observed) && source == f->removal_target && collection == original_collection && f->removal_eligible;
 }
 
 bool removal_guarded(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
@@ -814,7 +850,6 @@ NativeNasWaterRetirement::Api retirement_api()
 void verify_stage_retirement(Fixture& state)
 {
     prepare_original_removal_fields(state);
-    constexpr std::uintptr_t baseline_attachment = 0x213900;
     state.put(mesh + 0x240, baseline_attachment);
     state.put(baseline_attachment, image + nas_water_cold_vtable_rva);
     state.put(baseline_attachment + 0x1b0, cold_token + 2);
@@ -840,8 +875,139 @@ void verify_stage_retirement(Fixture& state)
     state.guard_recursion = 0;
     need(!submit() && !state.removal_calls, "ready candidate alone supplies no guarded removal window");
     state.guard_recursion = 1;
-    need(submit() && state.removal_calls == 1 && !state.stage.original_retirement().complete(retirement_phase),
-         "actual guarded original request waits for native retirement callbacks");
+    state.active_retirement = &state.stage.original_retirement();
+    state.expected_attachments = state.expected_tokens = 1;
+    need(submit() && state.removal_calls == 1 && !state.stage.finish_original_retirement(retirement_phase),
+         "original owner return is not physical retirement");
+    need(!state.stage.prepare_liquid(phase, read_range, nullptr), "liquid clone waits for original token destruction");
+    const std::array old_token{cold_token + 2};
+    state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, old_token);
+    need(state.stage.finish_original_retirement(retirement_phase) && !state.source_current,
+         "original retirement leaves the native keeper and collection intact");
+
+    const auto restored = [&] { return state.stage.liquid_readiness(phase, read_range, nullptr); };
+    need(!state.stage.prepare_liquid(next_phase, read_range, nullptr), "wrong epoch cannot clone liquid");
+    need(state.stage.prepare_liquid(phase, read_range, nullptr) && state.clones == 3 && state.binds == 1
+        && state.get<std::uintptr_t>(liquid_mesh + 0x168) == original_parent, "liquid retains original PAMI without rebinding");
+    need(state.stage.submit_liquid(phase, read_range, nullptr) && state.stage.liquid_registration().receipt().scene == liquid
+        && state.stage.registration().receipt().scene == solid && state.creates == 2,
+        "liquid registers with the retained collection after the natural original is gone");
+    need(restored().gate == NativeNasWaterCollisionGate::registration
+        && !state.stage.prepare_solid_retirement(retirement_api(), retirement_phase, read_range, nullptr),
+        "liquid Add is not sufficient to retire the ice");
+    state.stage.liquid_registration().initialized(liquid, completion_observer);
+    state.put(liquid + 0x58, std::uint8_t{5});
+    state.put(liquid + 0x78, owner_cell);
+    state.put(liquid + 0x108, liquid_container);
+    state.put(liquid_mesh + 0x58, std::uint8_t{1});
+    state.put(liquid_mesh + 0x5b, std::uint8_t{1});
+    state.put(liquid_mesh + 0x60, liquid_scene_cell);
+    state.put(liquid_scene_cell + 8, liquid + 0x28);
+    state.put(liquid_mesh_cell + 8, liquid_mesh + 0x28);
+    state.put(liquid_container, image + 0x5f93900);
+    state.put(liquid_container + 0x20, liquid_members);
+    state.put(liquid_container + 0x28, std::uint32_t{1});
+    state.put(liquid_members, liquid_attachment);
+    state.put(liquid_mesh + 0x240, liquid_attachment);
+    active_attachment(state, liquid_attachment, image + nas_water_cold_vtable_rva);
+    state.put(liquid_attachment + 0x20, liquid_scene_cell);
+    state.put(liquid_attachment + 0x28, liquid_mesh_cell);
+    state.put(liquid_attachment + 0x1b0, UINT64_MAX);
+    need(restored().gate == NativeNasWaterCollisionGate::physical_role, "liquid must restore the original physical role");
+    state.put(liquid_attachment + 0x1b0, cold_token + 4);
+    state.put(liquid_mesh + 0x168, solid_parent);
+    need(restored().gate == NativeNasWaterCollisionGate::resource, "restoration cannot use the Solid resource");
+    state.put(liquid_mesh + 0x168, original_parent);
+    need(restored().gate == NativeNasWaterCollisionGate::ready, "registered liquid role and height are current");
+
+    state.removal_target = solid;
+    state.put(solid + 0x30, solid_weak_cell);
+    state.put(solid_weak_cell + 4, std::uint8_t{1});
+    state.put(solid_weak_cell + 8, solid + 0x28);
+    state.put(solid + 0xfc, std::uint8_t{0x40});
+    state.active_retirement = &state.stage.solid_retirement();
+    state.expected_attachments = 2;
+    state.expected_tokens = 3;
+    need(state.stage.prepare_solid_retirement(retirement_api(), retirement_phase, read_range, nullptr),
+         "ready restored liquid admits ice retirement");
+    state.observed_transform.position[1] += .25f;
+    need(!state.stage.submit_solid_retirement(retirement_phase, read_range, nullptr) && state.removal_calls == 1,
+        "guarded thaw rechecks the restored liquid height");
+    state.observed_transform = authored_transform;
+    need(state.stage.submit_solid_retirement(retirement_phase, read_range, nullptr) && state.removal_calls == 2
+        && !state.stage.finish_solid_retirement(retirement_phase), "ice references wait for all native token receipts");
+    const std::array ice_tokens{cold_token, summer_token, summer_token + 1};
+    state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, ice_tokens);
+    need(state.stage.finish_solid_retirement(retirement_phase) && restored().gate == NativeNasWaterCollisionGate::ready
+        && std::ranges::find(state.destroyed, solid) != state.destroyed.end()
+        && std::ranges::find(state.destroyed, liquid) == state.destroyed.end(),
+        "thaw completes only after ice retirement and keeps the liquid graph resident");
+}
+
+void verify_precommit_rollback()
+{
+    for (const bool registered : {false, true}) {
+        Fixture state;
+        state.reject_add = !registered;
+        state.skip_completion = true;
+        initialize(state);
+        prepare_original_removal_fields(state);
+        constexpr std::uintptr_t baseline_container = 0x213b00, baseline_members = 0x213c00;
+        constexpr std::uintptr_t baseline_mesh_cell = 0x206140;
+        state.put(original_scene + 0x108, baseline_container);
+        state.put(baseline_container, image + 0x5f93900);
+        state.put(baseline_container + 0x20, baseline_members);
+        state.put(baseline_container + 0x28, std::uint32_t{1});
+        state.put(baseline_members, baseline_attachment);
+        state.put(mesh + 0x58, std::uint8_t{1});
+        state.put(mesh + 0x240, baseline_attachment);
+        active_attachment(state, baseline_attachment, image + nas_water_cold_vtable_rva);
+        state.put(baseline_mesh_cell + 8, mesh + 0x28);
+        state.put(baseline_attachment + 0x20, owner_cell + 0x10);
+        state.put(baseline_attachment + 0x28, baseline_mesh_cell);
+        state.put(baseline_attachment + 0x1b0, cold_token + 2);
+        need(prepare() == State::staged && state.stage.submit(phase, family, read_range, nullptr) == registered,
+             "stage one known Solid candidate without removing the original");
+        const auto discard = [&] { return state.stage.discard_detached_solid(phase, state.lease, read_range, nullptr); };
+        if (!registered) {
+            state.put(solid + 0x78, owner_cell);
+            need(!discard(), "an Add refusal with a native owner is not a detached candidate");
+            state.put(solid + 0x78, std::uintptr_t{0});
+            state.observed_transform.position[1] += .25f;
+            need(!discard(), "rollback checks that original water stays at authored height");
+            state.observed_transform = authored_transform;
+            need(discard() && state.stage.finish_solid_retirement(retirement_phase) && !state.removal_calls,
+                 "detached rejected Solid releases without native removal");
+        } else {
+            need(!discard(), "accepted registration requires guarded retirement");
+            state.removal_target = solid;
+            state.put(solid + 0x78, owner_cell);
+            state.put(solid + 0x30, solid_weak_cell);
+            state.put(solid_weak_cell + 4, std::uint8_t{1});
+            state.put(solid_weak_cell + 8, solid + 0x28);
+            state.put(solid + 0xfc, std::uint8_t{0x40});
+            state.put(solid_mesh + 0x240, cold);
+            state.put(cold, image + nas_water_cold_vtable_rva);
+            state.put(cold + 0x1b0, cold_token);
+            state.active_retirement = &state.stage.solid_retirement();
+            state.expected_attachments = state.expected_tokens = 1;
+            need(state.stage.prepare_solid_rollback(retirement_api(), retirement_phase, state.lease, read_range, nullptr),
+                 "still-resident original is the rollback target");
+            state.put(baseline_attachment + 0x1b0, UINT64_MAX);
+            need(!state.stage.submit_solid_rollback(retirement_phase, state.lease, read_range, nullptr) && !state.removal_calls,
+                 "guarded rollback refuses a changed original collision role");
+            state.put(baseline_attachment + 0x1b0, cold_token + 2);
+            need(state.stage.submit_solid_rollback(retirement_phase, state.lease, read_range, nullptr)
+                && !state.stage.finish_solid_retirement(retirement_phase), "registered rollback waits for the actual ice token");
+            const std::array retired{cold_token};
+            state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, retired);
+            need(state.stage.finish_solid_retirement(retirement_phase) && state.removal_calls == 1,
+                 "registered rollback retires the ice alone");
+        }
+        need(state.source_current && state.get<std::uintptr_t>(original_scene + 0x78) == owner_cell
+            && state.get<std::uint64_t>(baseline_attachment + 0x1b0) == cold_token + 2,
+            "original water, collection, and collision remain resident");
+    }
 }
 
 void verify_retirement()
@@ -980,5 +1146,6 @@ int main(int argc, char** argv)
     verify_solid_readiness();
     verify_guarded_removal();
     verify_retirement();
-    std::puts("Nas River native registration, collision, guarded removal, and retirement receipts passed");
+    verify_precommit_rollback();
+    std::puts("Nas River native freeze, thaw, guarded retirement, and rollback replay passed");
 }

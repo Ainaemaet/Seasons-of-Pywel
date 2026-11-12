@@ -47,6 +47,7 @@ class NativeNasWaterDonors {
 public:
     std::optional<water_pami::Phase> observe_queue(const NativeNasWaterOwner& owner) noexcept;
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
+    bool enter_guarded(const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& solid);
     const water_pami::Owner* solid_donor(const water_pami::Phase& phase) const noexcept;
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
@@ -61,7 +62,7 @@ public:
                 const NativeNasWaterOwner& current) const noexcept;
 
 private:
-    enum class Interval { none, queue, drain };
+    enum class Interval { none, queue, guarded, drain };
     Interval interval_ = Interval::none;
     std::optional<NativeNasWaterOwner> owner_;
     water_pami::Phase phase_{};

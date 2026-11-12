@@ -166,6 +166,16 @@ bool NativeNasWaterDonors::enter_queue(const NativeNasWaterOwner& before, const 
     return true;
 }
 
+bool NativeNasWaterDonors::enter_guarded(
+    const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept
+{
+    if (interval_ != Interval::none || closed_ || !owner_ || *owner_ != owner || !phase_.Same(phase)) {
+        return false;
+    }
+    interval_ = Interval::guarded;
+    return true;
+}
+
 void NativeNasWaterDonors::prepare(const water_pami::Api& api,
                                    const water_pami::Family& liquid, const water_pami::Family& solid)
 {
@@ -187,7 +197,8 @@ void NativeNasWaterDonors::prepare(const water_pami::Api& api,
 
 const water_pami::Owner* NativeNasWaterDonors::solid_donor(const water_pami::Phase& phase) const noexcept
 {
-    return interval_ == Interval::queue && !closed_ && phase_.Same(phase) ? &donors_[1] : nullptr;
+    return (interval_ == Interval::queue || interval_ == Interval::guarded) && !closed_ && phase_.Same(phase)
+        ? &donors_[1] : nullptr;
 }
 
 bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept
@@ -258,7 +269,8 @@ bool NativeNasWaterDonors::admits(water_pami::Action action, const water_pami::P
     if (!owner_ || *owner_ != current || !phase_.Same(phase)) {
         return false;
     }
-    return (interval_ == Interval::queue && !closed_)
+    return (!closed_ && (interval_ == Interval::queue
+                         || (interval_ == Interval::guarded && action == water_pami::Action::Inspect)))
         || (interval_ == Interval::drain && closed_ && action == water_pami::Action::Release);
 }
 

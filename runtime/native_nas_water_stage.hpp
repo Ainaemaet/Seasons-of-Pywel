@@ -8,7 +8,7 @@
 
 namespace pywel {
 
-// One collection, an unchanged rollback template and an isolated Solid graph.
+// One collection and a pristine keeper for the isolated ice and liquid graphs.
 // Submission requires the separately qualified internal create route.
 class NativeNasWaterStage {
 public:
@@ -49,7 +49,26 @@ public:
     bool submit_original_retirement(
         const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
         const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader read, void* opaque);
+    bool finish_original_retirement(const NativeNasWaterRetirement::Context& context);
+    bool prepare_liquid(const Phase& phase, NativeRangeReader read, void* context);
+    bool submit_liquid(const Phase& phase, NativeRangeReader read, void* context);
+    NativeNasWaterCollisionEvidence liquid_readiness(const Phase& phase, NativeRangeReader read, void* context) const;
+    bool prepare_solid_retirement(
+        const NativeNasWaterRetirement::Api& api, const NativeNasWaterRetirement::Context& context,
+        NativeRangeReader read, void* opaque);
+    bool submit_solid_retirement(
+        const NativeNasWaterRetirement::Context& context, NativeRangeReader read, void* opaque);
+    bool discard_detached_solid(
+        const Phase& phase, const water_scene_lease::Lease& source, NativeRangeReader read, void* opaque);
+    bool prepare_solid_rollback(
+        const NativeNasWaterRetirement::Api& api, const NativeNasWaterRetirement::Context& context,
+        const water_scene_lease::Lease& source, NativeRangeReader read, void* opaque);
+    bool submit_solid_rollback(
+        const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
+        NativeRangeReader read, void* opaque);
+    bool finish_solid_retirement(const NativeNasWaterRetirement::Context& context);
     NativeNasWaterRegistration& registration() noexcept { return registration_; }
+    NativeNasWaterRegistration& liquid_registration() noexcept { return liquid_registration_; }
     NativeNasWaterRetirement& original_retirement() noexcept { return original_retirement_; }
     NativeNasWaterRetirement& solid_retirement() noexcept { return solid_retirement_; }
     const std::optional<NativeNasWaterBaselineEvidence>& baseline() const noexcept { return baseline_; }
@@ -57,21 +76,24 @@ public:
     bool owned() const noexcept;
 
 private:
+    NativeNasWaterCollisionEvidence original_readiness(
+        const Phase& phase, const water_scene_lease::Lease& source, NativeRangeReader read, void* opaque) const;
     bool release_graphs(NativeRangeReader read, void* context);
 
     Api api_{};
     Phase phase_{};
     water_scene_graph::Owner owner_;
-    water_scene_graph::Graph keeper_, solid_;
+    water_scene_graph::Graph keeper_, solid_, liquid_;
     water_fresh_mesh::Scope guard_;
-    NativeNasWaterRegistration registration_;
+    NativeNasWaterRegistration registration_, liquid_registration_;
     NativeNasWaterRetirement original_retirement_, solid_retirement_;
     NativeNasWaterScene original_{};
     NativeNasWaterResourcePair original_binding_{};
     std::optional<NativeNasWaterBaselineEvidence> baseline_;
-    water_scene_walk::Graph solid_members_;
+    water_scene_walk::Graph keeper_members_, solid_members_, liquid_members_;
     water_pami::Evidence solid_binding_{};
-    std::uintptr_t solid_mesh_ = 0;
+    std::uintptr_t solid_mesh_ = 0, liquid_mesh_ = 0;
+    bool original_retired_ = false, liquid_prepare_attempted_ = false, liquid_prepared_ = false, solid_retired_ = false;
     State state_ = State::waiting;
 };
 

@@ -57,6 +57,10 @@ struct NativeNasWaterCollisionEvidence {
 NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
     const NativeNasWaterCollisionTarget& target, NativeRangeReader read, void* context) noexcept;
 
+NativeNasWaterCollisionEvidence inspect_nas_water_liquid_collision(
+    const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence& baseline,
+    NativeRangeReader read, void* context) noexcept;
+
 bool matches_nas_water_get_transform(std::uintptr_t image, NativeRangeReader read, void* context) noexcept;
 
 std::optional<double> measure_nas_water_height(

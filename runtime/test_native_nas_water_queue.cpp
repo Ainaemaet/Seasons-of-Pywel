@@ -206,6 +206,17 @@ void verify_donors()
     donors.leave();
     need(!donors.admits(Action::Inspect, initial, first), "owner interval expires");
 
+    auto stale = initial;
+    ++stale.generation;
+    need(!donors.enter_guarded(first, stale) && !donors.enter_guarded(next, initial),
+         "guarded interval requires the observed queue generation and owner");
+    need(donors.enter_guarded(first, initial) && !donors.enter_guarded(first, initial)
+         && donors.solid_donor(initial) && donors.admits(Action::Inspect, initial, first),
+         "guarded interval admits donor inspection only");
+    need(!donors.admits(Action::Release, initial, first) && !donors.admits(Action::Load, initial, first),
+         "guarded readiness cannot prepare or release donors");
+    donors.leave();
+
     need(donors.enter_drain(thread, first.lineage), "matched pre-shutdown drain");
     need(!donors.admits(Action::Load, initial, first), "drain permits release only");
     need(donors.draining_phase().Same(initial), "Scene release uses the original captured generation");
