@@ -884,6 +884,36 @@ std::optional<NativeWaterMembership> replay_guarded_native_water_membership(
     return membership;
 }
 
+std::optional<NativeWaterMembership> replay_guarded_native_water_body(
+    const BoundNativeWaterToken& expected, const std::optional<BoundNativeWaterToken>& current,
+    const NativePhysicsWorldCopy& world, NativeWaterGuardedBodyReturn result,
+    const NativeWaterMembershipSnapshot& snapshot, NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint32_t guarded_body_return = 0x35151e7;
+    constexpr std::uint8_t fresh_primary_shared = 0x47;
+    const auto image = expected.token.attachment.image_base;
+    if (image != pinned_water_image || !read || result.rva != guarded_body_return
+        || current != expected || result.token_argument != expected.token.token
+        || (result.token_argument & direct_token_bit) == 0 || result.token_argument == max_address
+        || !result.body || result.body != snapshot.body.address || !matches_bound_physics_world(expected, world)
+        || read_native_at<std::uint64_t>(read, context, result.stack, 0x188) != image + 0x3d0c987
+        || read_native_at<std::uint64_t>(read, context, result.stack, 0x1d8) != image + 0x5c2a2a
+        || read_native_at<std::uint64_t>(read, context, result.stack, 0x218) != image + presence_consumer_return
+        || read_native_at<std::uint8_t>(read, context, result.stack, 0x1b0) != fresh_primary_shared
+        || !matches_default_physics_tls(read, context, result.tls_vector)) {
+        return std::nullopt;
+    }
+
+    const auto owner = read_native_at<std::uint64_t>(read, context, image + physics_context_slot);
+    if (!owner || *owner != world.context.address
+        || read_native_at<std::uint64_t>(read, context, *owner, 0x60) != world.world.address
+        || !contains_water_body_index(world.world, static_cast<std::uint32_t>(result.token_argument) & world_body_index_mask)) {
+        return std::nullopt;
+    }
+
+    return read_copied_native_water_membership(expected, snapshot, world);
+}
+
 std::optional<NativeWaterQueuedRemovalRoute> inspect_native_water_queued_removal_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept
 {

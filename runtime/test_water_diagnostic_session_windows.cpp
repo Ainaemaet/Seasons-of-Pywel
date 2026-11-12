@@ -380,6 +380,9 @@ bool verify_guarded_presence()
     constexpr std::uint64_t token = (std::uint64_t{1} << 63) | handle;
     struct Fixture {
         std::uint64_t caller = image_base + 0x3509a55;
+        std::uint64_t body_caller = image_base + 0x3d0c987;
+        std::uint64_t wrapper_caller = image_base + 0x5c2a2a;
+        std::uint64_t movement_caller = image_base + 0xb0277c;
         std::uint8_t descriptor = 0x47;
         std::uint32_t mode = 0;
         std::uint64_t owner_value = owner;
@@ -402,7 +405,16 @@ bool verify_guarded_presence()
         if (at == stack) {
             return copy(f.caller);
         }
-        if (at == stack + 0x178) {
+        if (at == stack + 0x188) {
+            return copy(f.body_caller);
+        }
+        if (at == stack + 0x1d8) {
+            return copy(f.wrapper_caller);
+        }
+        if (at == stack + 0x218) {
+            return copy(f.movement_caller);
+        }
+        if (at == stack + 0x178 || at == stack + 0x1b0) {
             return copy(f.descriptor);
         }
         if (at == vector) {
@@ -490,8 +502,47 @@ bool verify_guarded_presence()
     const auto replay = [&] {
         return replay_guarded_native_water_membership(expected, current, copied_world, result, read, &fixture);
     };
+    std::array<std::uint8_t, 8> copied_page{};
+    put(copied_page, 0, page);
+    const NativeWaterMembershipSnapshot snapshot{{}, {}, {table + 8, copied_page}, {row, fixture.body}};
+    NativeWaterGuardedBodyReturn body_return{0x35151e7, stack, vector, token, row};
+    const auto replay_body = [&] {
+        return replay_guarded_native_water_body(expected, current, copied_world, body_return, snapshot, read, &fixture);
+    };
+    if (replay_body() != NativeWaterMembership::active) {
+        return false;
+    }
+    fixture.body[0x8c] = 0;
+    if (replay_body() != NativeWaterMembership::present) {
+        return false;
+    }
+    fixture.body[0x8c] = 1;
+    for (auto* changed : {&fixture.body_caller, &fixture.wrapper_caller, &fixture.movement_caller,
+                          &body_return.body, &body_return.token_argument}) {
+        ++*changed;
+        if (replay_body()) {
+            return false;
+        }
+        --*changed;
+    }
+    fixture.descriptor = 0x43;
+    if (replay_body()) {
+        return false;
+    }
+    fixture.descriptor = 0x47;
+    fixture.mode = 1;
+    if (replay_body()) {
+        return false;
+    }
+    fixture.mode = 0;
+    ++current->world_generation;
+    if (replay_body()) {
+        return false;
+    }
+    current = expected;
+
     ++copied_world.generation;
-    if (replay()) {
+    if (replay() || replay_body()) {
         return false;
     }
     copied_world = world_copy;
