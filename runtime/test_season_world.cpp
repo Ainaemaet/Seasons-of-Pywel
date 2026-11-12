@@ -299,6 +299,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(contact, 0x78, surface.body_key);
     put(contact, 0x80, subkey);
     put(contact, 0x88, object);
+    put(support, 0, image + 0x60cd660);
+    put(support, 8, std::uint64_t{0xffffffff});
+    put(support, 0x10, std::uint64_t{1});
     put(support, 0x1c0, surface.body_key);
     put(support, 0x1d0, subkey);
     auto hit = surface;
@@ -433,6 +436,12 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     ++current->world_generation;
     require(!completed(), "a recycled world lifetime was accepted");
     current = token;
+    put(completed_support, 0, image + 0x56abc00);
+    require(!completed(), "a different support record type was accepted at completion");
+    put(completed_support, 0, image + 0x60cd660);
+    put(completed_support, 0x10, std::uint64_t{0});
+    require(!completed(), "a released support record was accepted at completion");
+    put(completed_support, 0x10, std::uint64_t{1});
     put(completed_support, 0x1c0, UINT64_MAX);
     require(!completed(), "a cleared final key was accepted");
     put(completed_support, 0x1c0, surface.body_key);
@@ -773,7 +782,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     diagnostic_tail.packet = diagnostic_packet;
 
     struct DiagnosticMemory {
-        std::array<CopiedNativeBytes, 22> ranges;
+        std::array<CopiedNativeBytes, 23> ranges;
         unsigned hit_reads = 0;
         unsigned record_reads = 0;
         bool release_hit = false;
@@ -807,10 +816,11 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     diagnostic_memory.ranges[19] = guarded.actor;
     diagnostic_memory.ranges[20] = {physics_address, completed_physics};
     diagnostic_memory.ranges[21] = {support_address + 0x1c0, std::span(completed_support).subspan(0x1c0, 0x14)};
+    diagnostic_memory.ranges[22] = {support_address, std::span(completed_support).first(0x18)};
     const auto diagnostic_read = [](void* context, std::uint64_t at,
                                     std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& memory = *static_cast<DiagnosticMemory*>(context);
-        if (at >= support_address && at < support_address + 0x1d4) {
+        if (at == support_address + 0x1c0) {
             ++memory.record_reads;
         }
         if (at == result_entries + selected_offset + 0x40) {
@@ -1137,6 +1147,18 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     reject_completed_record([&] { put(completed_physics, 0x2c0, support_address + 0x400); }, 0,
                             "a replaced record was read after the owned physics return");
     put(completed_physics, 0x2c0, support_address);
+    reject_completed_record([&] { put(completed_support, 0, image + 0x56abc00); }, 0,
+                            "an unexpected support type led to a payload read");
+    put(completed_support, 0, image + 0x60cd660);
+    reject_completed_record([&] { put(completed_support, 8, std::uint64_t{0}); }, 0,
+                            "a support object with disabled references led to a payload read");
+    put(completed_support, 8, std::uint64_t{0xffffffff});
+    reject_completed_record([&] { put(completed_support, 0x10, std::uint64_t{0}); }, 0,
+                            "a released support record led to a payload read");
+    put(completed_support, 0x10, std::uint64_t{1});
+    reject_completed_record([&] { diagnostic_memory.ranges[22].bytes = std::span(completed_support).first(0x17); },
+                            0, "a partial support header led to a payload read");
+    diagnostic_memory.ranges[22].bytes = std::span(completed_support).first(0x18);
     reject_completed_record([&] { put(completed_support, 0x1d0, subkey + 1); }, 1,
                             "a different subkey reused the earlier native publication");
     put(completed_support, 0x1d0, subkey);

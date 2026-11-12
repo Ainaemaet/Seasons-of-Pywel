@@ -1807,6 +1807,8 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
 namespace {
 
 constexpr std::size_t completed_physics_bytes = 0x459;
+constexpr std::uint64_t support_record_vtable = 0x60cd660;
+constexpr std::size_t support_reference_bytes = 0x18;
 constexpr std::size_t support_key_offset = 0x1c0;
 constexpr std::size_t support_subkey_offset = 0x1d0;
 constexpr std::size_t completed_record_bytes = support_subkey_offset - support_key_offset + sizeof(std::uint32_t);
@@ -1816,6 +1818,13 @@ bool completed_physics_points_to(std::uint64_t image, std::span<const std::uint8
 {
     return value_at<std::uint64_t>(physics, 0) == image + actor_physics_vtable
         && value_at<std::uint64_t>(physics, 0x2c0) == record && physics[0x458] == 1;
+}
+
+bool matches_completed_support_reference(std::uint64_t image, std::span<const std::uint8_t> record) noexcept
+{
+    return image && image <= max_address - support_record_vtable && record.size() >= support_reference_bytes
+        && value_at<std::uint64_t>(record, 0) == image + support_record_vtable
+        && value_at<std::uint64_t>(record, 8) != 0 && value_at<std::int64_t>(record, 0x10) > 0;
 }
 
 bool completed_record_matches(std::span<const std::uint8_t> keys, std::uint64_t key, std::uint32_t subkey) noexcept
@@ -1852,7 +1861,9 @@ bool matches_completed_native_player_water_support(
 
     const auto physics = completion.physics.bytes;
     const auto support = completion.support.bytes;
-    return completed_physics_points_to(current->token.attachment.image_base, physics, published.record)
+    const auto image = current->token.attachment.image_base;
+    return completed_physics_points_to(image, physics, published.record)
+        && matches_completed_support_reference(image, support)
         && completed_record_matches(support.subspan(support_key_offset), published.key, published.subkey)
         && active.body.address == hit.body && value_at<std::uint32_t>(active.body.bytes, 0x50) == hit.handle
         && hit.top_shape != 0 && value_at<std::uint64_t>(active.body.bytes, 0x78) == hit.top_shape;
@@ -2207,12 +2218,17 @@ bool NativeWaterSupportTrace::complete_observed_record(NativeWaterPhysicsBoundar
 
     const auto& contact = *returned->contact;
     std::array<std::uint8_t, completed_physics_bytes> physics{};
+    // The caller already owns these ranges. A positive count confirms the
+    // copied record header, but cannot acquire or extend its lifetime.
+    std::array<std::uint8_t, support_reference_bytes> header{};
     std::array<std::uint8_t, completed_record_bytes> keys{};
     if (!read || !image || image > max_address - actor_physics_vtable
         || boundary.physics > max_address - (physics.size() - 1)
         || contact.record > max_address - support_key_offset - (keys.size() - 1)
         || read(context, boundary.physics, physics) != physics.size()
         || !completed_physics_points_to(image, physics, contact.record)
+        || read(context, contact.record, header) != header.size()
+        || !matches_completed_support_reference(image, header)
         || read(context, contact.record + support_key_offset, keys) != keys.size()
         || !completed_record_matches(keys, contact.key, contact.subkey)) {
         expected_key_read_.reset();
