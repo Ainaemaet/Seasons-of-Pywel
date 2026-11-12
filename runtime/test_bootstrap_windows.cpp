@@ -310,6 +310,23 @@ void verify_loader_witness(const std::filesystem::path& file)
     frames.back() = reinterpret_cast<void*>(pinned_base + 0x1f918);
     const auto command_line = verify();
     require(command_line.description == "GetCommandLineW", "a different pinned wrapper was not distinguished");
+
+    // Reproduce the entry detours seen in the loaded proxy. None of these
+    // forwarders supplies a frame in a deferred startup route.
+    fixture.ranges.insert(fixture.ranges.end(), {
+        {0x1fd80, {0xe9, 0x4f, 0x12, 0xfd, 0xff}},
+        {0x1fda0, {0xe9, 0xee, 0x11, 0xfd, 0xff}},
+        {0x1fde0, {0xe9, 0x2e, 0x11, 0xfd, 0xff}},
+        {0x1fe20, {0xe9, 0x2f, 0x11, 0xfd, 0xff}},
+    });
+    fixture.reads = 0;
+    const auto with_forwarder_detours = verify();
+    require(with_forwarder_detours.description == "GetCommandLineW"
+            && with_forwarder_detours.origin_frame == 4
+            && fixture.reads == fixture.ranges.size() - 4,
+            "unrelated forwarder detours blocked the observed deferred startup");
+    fixture.ranges.resize(fixture.ranges.size() - 4);
+
     std::array with_origin{frames[0], frames[1], frames[2], frames[3],
                            reinterpret_cast<void*>(pinned_base + 0x87e48e1)};
     require(pywel::matches_almanac_startup(command_line, with_origin, pinned_base)
