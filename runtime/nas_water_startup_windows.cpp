@@ -1,0 +1,220 @@
+#include "nas_water_startup_windows.hpp"
+
+#include "nas_water_reader_windows.hpp"
+#include "nas_water_resources_windows.hpp"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <span>
+
+#pragma comment(lib, "bcrypt.lib")
+
+namespace pywel {
+namespace {
+
+struct File {
+    HANDLE handle;
+    ~File()
+    {
+        if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+struct ArchiveHash {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    ~ArchiveHash()
+    {
+        if (algorithm) {
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+        }
+    }
+
+    bool matches(std::span<std::uint8_t> bytes, std::string_view expected) const noexcept
+    {
+        std::array<std::uint8_t, 32> digest{};
+        if (expected.size() != 2 * digest.size()
+            || BCryptHash(algorithm, nullptr, 0, bytes.data(), static_cast<ULONG>(bytes.size()),
+                          digest.data(), static_cast<ULONG>(digest.size())) < 0) {
+            return false;
+        }
+        constexpr auto hex = "0123456789abcdef";
+        for (std::size_t i = 0; i < digest.size(); ++i) {
+            if (hex[digest[i] >> 4] != expected[2 * i] || hex[digest[i] & 15] != expected[2 * i + 1]) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+struct ArchiveWindow {
+    const wchar_t* relative_path;
+    std::int64_t offset;
+    DWORD size;
+    std::string_view sha256;
+};
+
+// Physical base archive locations from the pinned 2.04.08 indexes.
+constexpr ArchiveWindow object_index{
+    L"0000\\0.pamt", 0, 5292535,
+    "b8a286f9f8b0b59f42bb464159426feebfc351d321fd9ca8eace4dcd40637482",
+};
+constexpr ArchiveWindow level_index{
+    L"0015\\0.pamt", 0, 8764729,
+    "b33189f66bb395b4ce634a0cc6380a7c24a7a27f9ecd9f126d83f542857830c1",
+};
+constexpr ArchiveWindow packed_pami{
+    L"0015\\2.paz", 525020224, 951,
+    "3c3a8335089ea09bfd306496de80bdf7ffe1f485d9647b1060280e1223b213de",
+};
+constexpr ArchiveWindow meshinfo_window{
+    L"0015\\0.paz", 9277632, 3983,
+    "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3",
+};
+constexpr ArchiveWindow prefab_window{
+    L"0000\\14.paz", 917114080, 1877,
+    "67a9b6a7955e8d2c6c9969b79ac8d682d3ea15f661c47947debc4540ab2d95a8",
+};
+constexpr std::string_view decoded_pami_sha =
+    "39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3";
+
+std::optional<std::vector<std::uint8_t>> read_window(
+    const std::filesystem::path& root, const ArchiveWindow& window, const ArchiveHash& hash)
+{
+    const auto path = root / window.relative_path;
+    const File file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER size{}, offset{};
+    offset.QuadPart = window.offset;
+    const auto end = offset.QuadPart + window.size;
+    if (file.handle == INVALID_HANDLE_VALUE || GetFileType(file.handle) != FILE_TYPE_DISK
+        || !GetFileInformationByHandle(file.handle, &info)
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+        || !GetFileSizeEx(file.handle, &size) || size.QuadPart < end
+        || (window.offset == 0 && size.QuadPart != end)
+        || !SetFilePointerEx(file.handle, offset, nullptr, FILE_BEGIN)) {
+        return std::nullopt;
+    }
+
+    std::vector<std::uint8_t> bytes(window.size);
+    DWORD copied = 0;
+    if (!ReadFile(file.handle, bytes.data(), window.size, &copied, nullptr)
+        || copied != window.size || !hash.matches(bytes, window.sha256)) {
+        return std::nullopt;
+    }
+    return bytes;
+}
+
+using ChaChaState = std::array<std::uint32_t, 16>;
+
+void quarter_round(ChaChaState& state, std::size_t a, std::size_t b,
+                   std::size_t c, std::size_t d) noexcept
+{
+    state[a] += state[b];
+    state[d] = std::rotl(state[d] ^ state[a], 16);
+    state[c] += state[d];
+    state[b] = std::rotl(state[b] ^ state[c], 12);
+    state[a] += state[b];
+    state[d] = std::rotl(state[d] ^ state[a], 8);
+    state[c] += state[d];
+    state[b] = std::rotl(state[b] ^ state[c], 7);
+}
+
+void decode_nas_pami(std::span<std::uint8_t> bytes) noexcept
+{
+    static_assert(std::endian::native == std::endian::little);
+    // The project-authored GameDecrypt recipe from commit 524e5cb.
+    // 0x1842a156 is the retained filename hash for this one admitted PAMI.
+    constexpr std::uint32_t seed = 0x1842a156;
+    constexpr std::array<std::uint32_t, 8> deltas{
+        0, 168430090, 202116108, 101058054, 235802126, 168430090, 101058054, 33686018,
+    };
+    ChaChaState state{
+        1634760805, 857760878, 2036477234, 1797285236,
+        0, 0, 0, 0, 0, 0, 0, 0, seed, seed, seed, seed,
+    };
+    for (std::size_t i = 0; i < deltas.size(); ++i) {
+        state[4 + i] = (seed ^ 0x60616263u) ^ deltas[i];
+    }
+    while (!bytes.empty()) {
+        auto work = state;
+        for (int round = 0; round < 10; ++round) {
+            quarter_round(work, 0, 4, 8, 12);
+            quarter_round(work, 1, 5, 9, 13);
+            quarter_round(work, 2, 6, 10, 14);
+            quarter_round(work, 3, 7, 11, 15);
+            quarter_round(work, 0, 5, 10, 15);
+            quarter_round(work, 1, 6, 11, 12);
+            quarter_round(work, 2, 7, 8, 13);
+            quarter_round(work, 3, 4, 9, 14);
+        }
+        for (std::size_t i = 0; i < work.size(); ++i) {
+            work[i] += state[i];
+        }
+        const auto stream = std::bit_cast<std::array<std::uint8_t, 64>>(work);
+        const auto count = (std::min)(bytes.size(), stream.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            bytes[i] ^= stream[i];
+        }
+        bytes = bytes.subspan(count);
+        ++state[12];
+    }
+}
+
+}  // namespace
+
+std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem::path& game_root)
+{
+    ArchiveHash hash;
+    if (!game_root.is_absolute()
+        || BCryptOpenAlgorithmProvider(&hash.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0
+        || !read_window(game_root, object_index, hash) || !read_window(game_root, level_index, hash)) {
+        return std::nullopt;
+    }
+
+    auto pami = read_window(game_root, packed_pami, hash);
+    auto meshinfo = read_window(game_root, meshinfo_window, hash);
+    auto prefab = read_window(game_root, prefab_window, hash);
+    if (!pami || !meshinfo || !prefab) {
+        return std::nullopt;
+    }
+    decode_nas_pami(*pami);
+    if (!hash.matches(*pami, decoded_pami_sha)) {
+        return std::nullopt;
+    }
+    return NasWaterArchiveInputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab)};
+}
+
+std::string_view start_nas_water_reader(const std::filesystem::path& game_root) noexcept
+{
+    try {
+        const auto inputs = load_nas_water_inputs(game_root);
+        if (!inputs) {
+            return "local archives refused";
+        }
+        auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
+            inputs->pami, inputs->meshinfo, inputs->prefab);
+        if (!resources) {
+            return "paired resource cache refused";
+        }
+        if (!install_nas_water_reader(*resources)) {
+            return "native reader slots refused";
+        }
+
+        // Native worker handles borrow the catalog for the rest of the process.
+        resources.release();
+        return activate_nas_water_reader() ? "paired reader active" : "reader forwarding only";
+    } catch (...) {
+        return "resource preparation failed";
+    }
+}
+
+}  // namespace pywel

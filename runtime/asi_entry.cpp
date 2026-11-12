@@ -6,6 +6,10 @@
 
 #include "calendar_profile_windows.hpp"
 
+#ifdef PYWEL_NAS_WATER_READER
+#include "nas_water_startup_windows.hpp"
+#endif
+
 #ifdef PYWEL_NATIVE_ALMANAC
 #include "almanac_host_windows.hpp"
 #endif
@@ -85,6 +89,11 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 bool qualified_almanac_startup = false;
                 status.startup_witness = pywel::describe_current_startup_witness(
                     captured, _ReturnAddress(), &qualified_almanac_startup);
+#ifdef PYWEL_NAS_WATER_READER
+                status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
+                    ? pywel::start_nas_water_reader(host.parent_path().parent_path())
+                    : "deferred startup route differs";
+#endif
 #ifdef PYWEL_NATIVE_ALMANAC
                 using pywel::menu::AlmanacNativeHookState;
                 if (qualified_almanac_startup) {

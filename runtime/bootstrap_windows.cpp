@@ -783,6 +783,10 @@ std::string describe_startup(const StartupStatus& status)
         message += ", Almanac ";
         message += status.almanac_status;
     }
+    if (!status.nas_water_status.empty()) {
+        message += "; Nas River ";
+        message += status.nas_water_status;
+    }
     if (!status.startup_witness.empty()) {
         message += ", ";
         message += status.startup_witness;

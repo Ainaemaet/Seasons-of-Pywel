@@ -61,6 +61,7 @@ struct StartupStatus {
     StartupWaterStatus water = StartupWaterStatus::not_checked;
     std::optional<WaterPreferences> water_preferences{};
     std::string_view almanac_status{};
+    std::string_view nas_water_status{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
