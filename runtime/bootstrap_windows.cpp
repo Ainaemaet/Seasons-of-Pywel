@@ -9,6 +9,7 @@
 
 #ifdef PYWEL_WATER_MEMBERSHIP_DIAGNOSTIC
 #include "water_membership_capture_windows.hpp"
+#include "water_selected_actor_capture_windows.hpp"
 #endif
 
 #include <algorithm>
@@ -505,6 +506,13 @@ std::optional<NativeWaterMembershipRoute> inspect_current_water_membership_route
     }
     const auto module = GetModuleHandleW(nullptr);
     return inspect_native_water_membership_route(reinterpret_cast<std::uintptr_t>(module), read_current_image, module);
+}
+
+std::optional<NativeSelectedActorRetentionRoute> inspect_current_water_selected_actor_route()
+{
+    const auto module = GetModuleHandleW(nullptr);
+    return inspect_native_selected_actor_retention_route(
+        reinterpret_cast<std::uintptr_t>(module), read_current_image, module);
 }
 #endif
 

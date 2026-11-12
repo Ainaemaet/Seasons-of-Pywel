@@ -21,13 +21,26 @@ struct ReportJob {
     std::uint64_t started;
 };
 
-bool restore_capture() noexcept
+bool restore(bool (*stop)()) noexcept
 {
     try {
-        return pywel::stop_windows_water_membership_capture();
+        return stop();
     } catch (...) {
         return false;
     }
+}
+
+bool restore_capture() noexcept
+{
+    const auto actor = restore(pywel::stop_windows_water_selected_actor_capture);
+    const auto membership = restore(pywel::stop_windows_water_membership_capture);
+    return actor && membership;
+}
+
+bool report_capture(const ReportJob& job, std::string_view phase) noexcept
+{
+    return pywel::append_water_probe_report(job.log, phase, GetTickCount64() - job.started,
+        pywel::windows_water_membership_counts(), pywel::windows_water_selected_actor_counts());
 }
 
 unsigned __stdcall report_counts(void* context) noexcept
@@ -37,8 +50,7 @@ unsigned __stdcall report_counts(void* context) noexcept
     bool reporting = true;
     for (const auto delay : sample_delays) {
         Sleep(delay);
-        reporting = pywel::append_water_probe_report(job->log, "sample", GetTickCount64() - job->started,
-                                                     pywel::windows_water_membership_counts());
+        reporting = report_capture(*job, "sample");
         if (!reporting) {
             break;
         }
@@ -48,8 +60,7 @@ unsigned __stdcall report_counts(void* context) noexcept
     }
 
     const auto restored = restore_capture();
-    pywel::append_water_probe_report(job->log, restored ? "restored" : "restore-pending",
-                                    GetTickCount64() - job->started, pywel::windows_water_membership_counts());
+    report_capture(*job, restored ? "restored" : "restore-pending");
     return 0;
 }
 
@@ -68,6 +79,11 @@ void start_probe(const std::filesystem::path& log)
         pywel::append_water_probe_report(log, "mapped-membership-route-refused", 0);
         return;
     }
+    const auto actor = pywel::inspect_current_water_selected_actor_route();
+    if (!actor) {
+        pywel::append_water_probe_report(log, "mapped-selected-actor-route-refused", 0);
+        return;
+    }
     auto job = std::make_unique<ReportJob>(ReportJob{log, GetTickCount64()});
     if (!pywel::append_water_probe_report(log, "route-verified", 0)) {
         return;
@@ -77,6 +93,11 @@ void start_probe(const std::filesystem::path& log)
     if (!pywel::install_windows_water_membership_capture(image, *route)) {
         const auto restored = restore_capture();
         pywel::append_water_probe_report(log, restored ? "attach-refused" : "attach-restore-pending", 0);
+        return;
+    }
+    if (!pywel::install_windows_water_selected_actor_capture(image, *actor)) {
+        const auto restored = restore_capture();
+        pywel::append_water_probe_report(log, restored ? "actor-attach-refused" : "actor-restore-pending", 0);
         return;
     }
     if (!pywel::append_water_probe_report(log, "attached", 0)) {

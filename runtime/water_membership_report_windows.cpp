@@ -10,7 +10,8 @@ namespace pywel {
 
 bool append_water_probe_report(const std::filesystem::path& file, std::string_view phase,
                                std::uint64_t elapsed_ms,
-                               const std::optional<WaterMembershipCaptureCounts>& counts) noexcept
+                               const std::optional<WaterMembershipCaptureCounts>& counts,
+                               const std::optional<WaterSelectedActorCaptureCounts>& actor) noexcept
 {
     if (phase.empty() || phase.size() > 64 || phase.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != phase.npos) {
         return false;
@@ -29,17 +30,26 @@ bool append_water_probe_report(const std::filesystem::path& file, std::string_vi
     const auto remaining = sizeof(line) - static_cast<std::size_t>(base);
     const auto tail = counts
         ? std::snprintf(line + base, remaining,
-              " presence_default=%u/%u presence_alternate=%u/%u presence_guarded=%u/%u active=%u/%u\r\n",
+              " presence_default=%u/%u presence_alternate=%u/%u presence_guarded=%u/%u active=%u/%u",
               counts->presence[0].negative, counts->presence[0].positive,
               counts->presence[1].negative, counts->presence[1].positive,
               counts->presence[2].negative, counts->presence[2].positive,
               counts->active.negative, counts->active.positive)
-        : std::snprintf(line + base, remaining, "\r\n");
+        : 0;
     if (tail < 0 || static_cast<std::size_t>(tail) >= remaining) {
         return false;
     }
 
-    const auto bytes = static_cast<DWORD>(base + tail);
+    const auto used = static_cast<std::size_t>(base + tail);
+    const auto final = actor
+        ? std::snprintf(line + used, sizeof(line) - used, " selected_actor=%u/%u\r\n",
+                        actor->selected, actor->checked)
+        : std::snprintf(line + used, sizeof(line) - used, "\r\n");
+    if (final < 0 || static_cast<std::size_t>(final) >= sizeof(line) - used) {
+        return false;
+    }
+
+    const auto bytes = static_cast<DWORD>(used + final);
     const auto log = CreateFileW(file.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
                                  nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (log == INVALID_HANDLE_VALUE) {
