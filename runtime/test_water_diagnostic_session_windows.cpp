@@ -364,6 +364,27 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_water_factory_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    if (!matches_native_water_factory_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_factory_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_factory_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_factory_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x6e90190u, 0x5fa4c90u, 0x60df1f8u, water_cold_factory_call,
+                           water_cold_alternate_factory_call, 0x3a02f6eu, 0x3a03566u, water_summer_factory_call,
+                           0x3a316f0u, 0x39e2550u, 0x39e2a59u, water_factory_proxy_call, water_factory_proxy_return,
+                           0x3505908u, water_factory_world_call, water_factory_world_return, 0x39e2ab6u, 0x453337cu}) {
+        image.alter(rva);
+        if (matches_native_water_factory_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
 bool verify_pami_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_pami_lifecycle_route(image_base, ImageFile::read_image, &image)
@@ -1120,6 +1141,10 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_water_factory_route(image, mapped)) {
+        std::puts("The pinned water attachment factory route did not match.");
+        return 20;
     }
     if (!verify_pami_lifecycle_route(image, mapped)) {
         std::puts("The pinned PAMI resource lifetime route did not match.");

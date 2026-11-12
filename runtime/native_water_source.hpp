@@ -311,6 +311,83 @@ std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
     const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterOwnedTokenCopy {
+    CopiedNativeBytes attachment;
+    // Summer only. The native index and a copy of that exact entry.
+    std::uint32_t entry_index;
+    CopiedNativeBytes entry;
+};
+
+// Revalidate a stored factory token against fresh lifetime and storage
+// copies before supplying it to a native support or membership observer.
+std::optional<BoundNativeWaterToken> current_native_water_token(
+    const BoundNativeWaterToken& token, const ObservedWaterAttachment& attachment,
+    const NativePhysicsWorldCopy& world, const NativeWaterOwnedTokenCopy& copy) noexcept;
+
+inline constexpr std::uint32_t water_cold_factory_call = 0x3a03ba4;
+inline constexpr std::uint32_t water_cold_alternate_factory_call = 0x3a0413e;
+inline constexpr std::uint32_t water_summer_factory_call = 0x3a316aa;
+inline constexpr std::uint32_t water_factory_proxy_call = 0x39e2a97;
+inline constexpr std::uint32_t water_factory_proxy_return = 0x39e2a9a;
+inline constexpr std::uint32_t water_factory_world_call = 0x3505a7d;
+inline constexpr std::uint32_t water_factory_world_return = 0x3505a80;
+
+struct NativeWaterFactoryDispatch {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+    std::uint64_t target;
+    std::uint64_t output;
+    CopiedNativeBytes caller_return;
+    CopiedNativeBytes cold_builder_return;
+};
+
+struct NativeWaterFactoryResult {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t returned_pointer;
+    CopiedNativeBytes output;
+};
+
+bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// One in-flight creation on a serialized observer. Dispatch copies come from
+// the live call frame and the store is witnessed executing. World and
+// attachment snapshots at entry and finish must be current for those events.
+class NativeWaterFactoryTrace {
+public:
+    explicit NativeWaterFactoryTrace(std::uint64_t image) noexcept : image_(image) {}
+
+    bool begin(std::uint32_t rva, std::uint64_t stack, std::uint64_t attachment,
+               const ObservedWaterAttachment& selected) noexcept;
+    bool dispatch_proxy(const NativeWaterFactoryDispatch& event) noexcept;
+    bool dispatch_world(const NativeWaterFactoryDispatch& event, const NativePhysicsWorldCopy& world) noexcept;
+    bool receive(const NativeWaterFactoryResult& result) noexcept;
+    std::optional<BoundNativeWaterToken> store(std::uint64_t stack, const ObservedWaterAttachment& current,
+                                              NativeWaterTokenWriteCopy copy, const NativePhysicsWorldCopy& world) noexcept;
+    void report_loss() noexcept { pending_.reset(); }
+
+private:
+    enum class Stage { proxy_call, world_call, world_return, proxy_return, store };
+
+    struct Pending {
+        ObservedWaterAttachment selected;
+        std::uint32_t store_rva;
+        std::uint32_t proxy_caller;
+        std::uint64_t root_stack;
+        std::uint64_t proxy_stack;
+        std::uint64_t world_stack;
+        std::uint64_t world_receiver = 0;
+        std::uint64_t world_generation = 0;
+        std::uint64_t token = 0;
+        Stage stage = Stage::proxy_call;
+    };
+
+    const std::uint64_t image_;
+    std::uint64_t creation_ = 0;
+    std::optional<Pending> pending_;
+};
+
 struct NativeWaterHandleResolution {
     std::uint32_t resolver_return_rva;
     std::uint64_t receiver;

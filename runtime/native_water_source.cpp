@@ -30,7 +30,6 @@ constexpr std::uint32_t owner_update_drain_return = 0x3cec4d3;
 constexpr std::array<std::uint32_t, 2> drain_body_dispatch{0x3cd9cb6, 0x3cd9ccf};
 constexpr std::uint64_t drain_physics_proxy = 0x6e90190;
 constexpr std::uint64_t drain_remove_bodies_target = 0x34f25b0;
-constexpr std::uint32_t factory_world_return = 0x3505a80;
 constexpr std::uint32_t world_presence_entry = 0x3ccfef0;
 constexpr std::uint32_t world_active_entry = 0x3ccff90;
 constexpr std::uint32_t world_active_after_prologue = 0x3ccff9c;
@@ -959,47 +958,52 @@ void NativeWaterAttachmentLifetimeTrace::report_loss() noexcept
     active_.reset();
 }
 
-std::optional<ObservedWaterToken> match_native_water_token_write(
-    const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept
-{
-    constexpr auto invalid_token = std::numeric_limits<std::uint64_t>::max();
-    if (selected.image_base == 0 || selected.image_base > invalid_token - cold_attachment_vtable
-        || selected.generation == 0 || copy.attachment_generation != selected.generation
-        || copy.attachment.address != selected.address || !present(copy.attachment, 0x1b8)
-        || copy.creation_id == 0 || copy.factory_result == invalid_token) {
-        return std::nullopt;
-    }
+namespace {
 
-    const auto bytes = copy.attachment.bytes;
+bool matches_owned_attachment_token(const ObservedWaterAttachment& selected, std::uint64_t token,
+                                    CopiedNativeBytes attachment, CopiedNativeBytes entry,
+                                    std::optional<std::uint32_t> index) noexcept
+{
+    if (selected.image_base == 0 || selected.image_base > max_address - cold_attachment_vtable
+        || attachment.address != selected.address || !present(attachment, 0x1b8) || token == max_address) {
+        return false;
+    }
+    const auto bytes = attachment.bytes;
     const auto table = value_at<std::uint64_t>(bytes, 0);
     if (selected.role == NativeWaterAttachmentRole::cold) {
-        if ((copy.executed_store_rva == cold_token_store || copy.executed_store_rva == cold_alternate_token_store)
-            && table == selected.image_base + cold_attachment_vtable
-            && value_at<std::uint64_t>(bytes, 0x1b0) == copy.factory_result) {
-            return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
-        }
-        return std::nullopt;
+        return table == selected.image_base + cold_attachment_vtable && value_at<std::uint64_t>(bytes, 0x1b0) == token;
     }
-
-    if (selected.role != NativeWaterAttachmentRole::summer
-        || copy.executed_store_rva != summer_count_increment
-        || table != selected.image_base + summer_attachment_vtable
-        || !present(copy.attachment, 0x1c8) || !present(copy.appended_token, sizeof(std::uint64_t))) {
-        return std::nullopt;
+    if (selected.role != NativeWaterAttachmentRole::summer || table != selected.image_base + summer_attachment_vtable
+        || !present(attachment, 0x1c8) || !present(entry, sizeof(std::uint64_t))) {
+        return false;
     }
     const auto entries = value_at<std::uint64_t>(bytes, 0x1b8);
     const auto count = value_at<std::uint32_t>(bytes, 0x1c0);
     const auto capacity = value_at<std::uint32_t>(bytes, 0x1c4);
     if (entries == 0 || count == 0 || count > capacity) {
+        return false;
+    }
+    const auto position = index.value_or(count - 1);
+    const auto offset = static_cast<std::uint64_t>(position) * sizeof(std::uint64_t);
+    return position < count && entries <= max_address - offset - (sizeof(std::uint64_t) - 1)
+        && entry.address == entries + offset && value_at<std::uint64_t>(entry.bytes, 0) == token;
+}
+
+}  // namespace
+
+std::optional<ObservedWaterToken> match_native_water_token_write(
+    const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept
+{
+    const auto rva = copy.executed_store_rva;
+    const bool typed_store = selected.role == NativeWaterAttachmentRole::cold
+        ? rva == cold_token_store || rva == cold_alternate_token_store
+        : selected.role == NativeWaterAttachmentRole::summer && rva == summer_count_increment;
+    if (!typed_store || selected.generation == 0 || copy.attachment_generation != selected.generation
+        || copy.creation_id == 0
+        || !matches_owned_attachment_token(selected, copy.factory_result, copy.attachment, copy.appended_token, std::nullopt)) {
         return std::nullopt;
     }
-    const auto offset = static_cast<std::uint64_t>(count - 1) * sizeof(std::uint64_t);
-    if (entries <= invalid_token - offset - (sizeof(std::uint64_t) - 1)
-        && copy.appended_token.address == entries + offset
-        && value_at<std::uint64_t>(copy.appended_token.bytes, 0) == copy.factory_result) {
-        return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
-    }
-    return std::nullopt;
+    return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
 }
 
 std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
@@ -1007,7 +1011,7 @@ std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
     const NativePhysicsWorldCopy& world) noexcept
 {
     const auto& attachment = token.attachment;
-    if (factory.creation_return_rva != factory_world_return
+    if (factory.creation_return_rva != water_factory_world_return
         || token.token == max_address || factory.factory_token != token.token
         || token.creation_id == 0 || factory.creation_id != token.creation_id
         || attachment.address == 0 || factory.attachment != attachment.address
@@ -1017,6 +1021,236 @@ std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
         return std::nullopt;
     }
     return BoundNativeWaterToken{token, world.world.address, world.generation};
+}
+
+std::optional<BoundNativeWaterToken> current_native_water_token(
+    const BoundNativeWaterToken& token, const ObservedWaterAttachment& attachment,
+    const NativePhysicsWorldCopy& world, const NativeWaterOwnedTokenCopy& copy) noexcept
+{
+    if (token.token.attachment != attachment || attachment.generation == 0 || token.token.creation_id == 0
+        || !matches_bound_physics_world(token, world)
+        || !matches_owned_attachment_token(attachment, token.token.token, copy.attachment, copy.entry, copy.entry_index)) {
+        return std::nullopt;
+    }
+    return token;
+}
+
+namespace {
+
+// Sizes include the saved return address. These paths use fixed stack
+// frames between the attachment call, shared builder and world dispatch.
+constexpr std::uint64_t cold_factory_frame = 0x1b0;
+constexpr std::uint64_t shared_factory_frame = 0x1c0;
+constexpr std::uint64_t world_factory_frame = 0x1d0;
+constexpr std::uint64_t proxy_output_offset = 0x1c8;
+constexpr std::uint64_t world_output_offset = 0x1e0;
+constexpr std::uint64_t default_factory_proxy = 0x6e90190;
+constexpr std::uint64_t default_factory_proxy_table = 0x5fa4c30;
+constexpr std::uint32_t default_factory_proxy_entry = 0x35058f0;
+constexpr std::uint32_t default_factory_world_entry = 0x4532c80;
+constexpr std::uint32_t cold_shared_factory_return = 0x3a0356b;
+constexpr std::uint32_t summer_shared_factory_return = 0x3a316af;
+
+bool matches_factory_stack_word(CopiedNativeBytes copy, std::uint64_t slot, std::uint64_t value) noexcept
+{
+    return present(copy, 8) && copy.address == slot && value_at<std::uint64_t>(copy.bytes, 0) == value;
+}
+
+}  // namespace
+
+bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (image != pinned_water_image || !read) {
+        return false;
+    }
+    constexpr std::uint8_t primary_call[]{
+        0x48, 0x8b, 0xcb, 0xe8, 0xb7, 0xf3, 0xff, 0xff, 0x48, 0x89, 0x83, 0xb0,
+        0x01, 0x00, 0x00,
+    };
+    constexpr std::uint8_t alternate_call[]{
+        0x48, 0x8b, 0xcb, 0xe8, 0x1d, 0xee, 0xff, 0xff, 0x48, 0x89, 0x83, 0xb0,
+        0x01, 0x00, 0x00,
+    };
+    constexpr std::uint8_t cold_builder_frame[]{
+        0x48, 0x8b, 0xc4, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+        0x41, 0x57, 0x48, 0x81, 0xec, 0x70, 0x01, 0x00, 0x00,
+    };
+    constexpr std::uint8_t cold_shared_call[]{
+        0xe8, 0xd5, 0xef, 0xfd, 0xff, 0x48, 0x8b, 0xf0,
+    };
+    constexpr std::uint8_t summer_call[]{
+        0xe8, 0x91, 0x0e, 0xfb, 0xff, 0x48, 0x8b, 0xf8, 0x49, 0x8d, 0xb7, 0xb8,
+        0x01, 0x00, 0x00, 0x44, 0x8b, 0x46, 0x08, 0x8b, 0x4e, 0x0c,
+    };
+    constexpr std::uint8_t summer_append[]{
+        0x8b, 0x56, 0x08, 0x48, 0x8b, 0x06, 0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46,
+        0x08,
+    };
+    constexpr std::uint8_t shared_frame[]{
+        0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48,
+        0x8d, 0x6c, 0x24, 0x80, 0x48, 0x81, 0xec, 0x80, 0x01, 0x00, 0x00,
+    };
+    constexpr std::uint8_t initial_proxy[]{
+        0x48, 0x8d, 0x05, 0x30, 0xd7, 0x4a, 0x03, 0x48, 0x89, 0x44, 0x24, 0x28,
+    };
+    constexpr std::uint8_t shared_dispatch[]{
+        0x48, 0x8b, 0x4c, 0x24, 0x28, 0x48, 0x8b, 0x01, 0x49, 0xc7, 0xc1, 0xff,
+        0xff, 0xff, 0xff, 0x4c, 0x8d, 0x44, 0x24, 0x40, 0x48, 0x8d, 0x95, 0xc8,
+        0x00, 0x00, 0x00, 0xff, 0x50, 0x60, 0x48, 0x8b, 0x9d, 0xc8, 0x00, 0x00,
+        0x00,
+    };
+    constexpr std::uint8_t world_frame[]{
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+        0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac, 0x24, 0x70, 0xff, 0xff, 0xff,
+        0x48, 0x81, 0xec, 0x90, 0x01, 0x00, 0x00, 0x4d, 0x8b, 0xe0, 0x48, 0x8b,
+        0xf2,
+    };
+    constexpr std::uint8_t world_dispatch[]{
+        0x48, 0x8b, 0x05, 0x99, 0x68, 0xbd, 0x03, 0x48, 0x8b, 0x48, 0x60, 0x48,
+        0x85, 0xc9, 0x74, 0x06, 0x48, 0x83, 0xc1, 0x18, 0xeb, 0x03, 0x49, 0x8b,
+        0xcd, 0x48, 0x8b, 0x01, 0x49, 0xc7, 0xc1, 0xff, 0xff, 0xff, 0xff, 0x4d,
+        0x8b, 0xc4, 0x48, 0x8d, 0x95, 0xe0, 0x00, 0x00, 0x00, 0xff, 0x50, 0x60,
+        0x48, 0x8b, 0x00, 0x48, 0x89, 0x06,
+    };
+    constexpr std::uint8_t shared_result[]{0x48, 0x8b, 0xc3};
+    constexpr std::uint8_t world_result[]{0x48, 0x8b, 0xc7};
+    const auto matches_slot = [=](std::uint64_t slot, std::uint64_t expected) {
+        std::array<std::uint8_t, 8> bytes{};
+        return read(context, image + slot, bytes) == bytes.size()
+            && value_at<std::uint64_t>(bytes, 0) == image + expected;
+    };
+    return matches_slot(default_factory_proxy, default_factory_proxy_table)
+        && matches_slot(default_factory_proxy_table + 0x60, default_factory_proxy_entry)
+        && matches_slot(world_factory_vtable + 0x60, default_factory_world_entry)
+        && matches_native_window(image, 0x3a03ba1, primary_call, read, context)
+        && matches_native_window(image, 0x3a0413b, alternate_call, read, context)
+        && matches_native_window(image, 0x3a02f60, cold_builder_frame, read, context)
+        && matches_native_window(image, 0x3a03566, cold_shared_call, read, context)
+        && matches_native_window(image, water_summer_factory_call, summer_call, read, context)
+        && matches_native_window(image, 0x3a316ea, summer_append, read, context)
+        && matches_native_window(image, 0x39e2540, shared_frame, read, context)
+        && matches_native_window(image, 0x39e2a59, initial_proxy, read, context)
+        && matches_native_window(image, 0x39e2a7c, shared_dispatch, read, context)
+        && matches_native_window(image, default_factory_proxy_entry, world_frame, read, context)
+        && matches_native_window(image, 0x3505a50, world_dispatch, read, context)
+        && matches_native_window(image, 0x39e2ab6, shared_result, read, context)
+        && matches_native_window(image, 0x453337c, world_result, read, context);
+}
+
+bool NativeWaterFactoryTrace::begin(std::uint32_t rva, std::uint64_t stack, std::uint64_t attachment,
+                                    const ObservedWaterAttachment& selected) noexcept
+{
+    report_loss();
+    std::uint32_t store_rva;
+    switch (rva) {
+    case water_cold_factory_call:
+        store_rva = cold_token_store;
+        break;
+    case water_cold_alternate_factory_call:
+        store_rva = cold_alternate_token_store;
+        break;
+    case water_summer_factory_call:
+        store_rva = summer_count_increment;
+        break;
+    default:
+        return false;
+    }
+    const bool cold = rva != water_summer_factory_call;
+    const auto proxy_distance = shared_factory_frame + (cold ? cold_factory_frame : 0);
+    if (image_ != pinned_water_image || selected.image_base != image_ || attachment == 0 || selected.address != attachment
+        || selected.role != (cold ? NativeWaterAttachmentRole::cold : NativeWaterAttachmentRole::summer)
+        || selected.generation == 0 || selected.source.scene_generation == 0 || selected.source.resource.generation == 0
+        || stack <= proxy_distance + world_factory_frame || stack > max_address - 0x10 || creation_ == max_address) {
+        return false;
+    }
+
+    ++creation_;
+    const auto proxy_stack = stack - proxy_distance;
+    pending_ = Pending{selected, store_rva, cold ? cold_shared_factory_return : summer_shared_factory_return,
+                       stack, proxy_stack, proxy_stack - world_factory_frame};
+    return true;
+}
+
+bool NativeWaterFactoryTrace::dispatch_proxy(const NativeWaterFactoryDispatch& event) noexcept
+{
+    if (!pending_ || pending_->stage != Stage::proxy_call || event.rva != water_factory_proxy_call
+        || event.stack != pending_->proxy_stack || event.receiver != image_ + default_factory_proxy
+        || event.target != image_ + default_factory_proxy_entry || event.output != event.stack + proxy_output_offset
+        || !matches_factory_stack_word(event.caller_return, event.stack + shared_factory_frame - 8,
+                                       image_ + pending_->proxy_caller)
+        || (pending_->selected.role == NativeWaterAttachmentRole::cold
+            && !matches_factory_stack_word(event.cold_builder_return, pending_->root_stack - 8,
+                                           image_ + pending_->store_rva))) {
+        report_loss();
+        return false;
+    }
+    pending_->stage = Stage::world_call;
+    return true;
+}
+
+bool NativeWaterFactoryTrace::dispatch_world(const NativeWaterFactoryDispatch& event,
+                                             const NativePhysicsWorldCopy& world) noexcept
+{
+    if (!pending_ || pending_->stage != Stage::world_call || event.rva != water_factory_world_call
+        || event.stack != pending_->world_stack || event.target != image_ + default_factory_world_entry
+        || event.output != event.stack + world_output_offset
+        || !matches_factory_stack_word(event.caller_return, pending_->proxy_stack - 8, image_ + water_factory_proxy_return)
+        || !matches_default_physics_world(image_, world) || world.world.address > max_address - 0x18
+        || event.receiver != world.world.address + 0x18) {
+        report_loss();
+        return false;
+    }
+    pending_->world_receiver = event.receiver;
+    pending_->world_generation = world.generation;
+    pending_->stage = Stage::world_return;
+    return true;
+}
+
+bool NativeWaterFactoryTrace::receive(const NativeWaterFactoryResult& result) noexcept
+{
+    if (!pending_) {
+        return false;
+    }
+    if (pending_->stage == Stage::world_return && result.rva == water_factory_world_return
+        && result.stack == pending_->world_stack && result.returned_pointer == result.stack + world_output_offset
+        && present(result.output, 8) && result.output.address == result.returned_pointer) {
+        const auto token = value_at<std::uint64_t>(result.output.bytes, 0);
+        if (token != max_address) {
+            pending_->token = token;
+            pending_->stage = Stage::proxy_return;
+            return true;
+        }
+    }
+    if (pending_->stage == Stage::proxy_return && result.rva == water_factory_proxy_return
+        && result.stack == pending_->proxy_stack
+        && matches_factory_stack_word(result.output, result.stack + proxy_output_offset, pending_->token)) {
+        pending_->stage = Stage::store;
+        return true;
+    }
+    report_loss();
+    return false;
+}
+
+std::optional<BoundNativeWaterToken> NativeWaterFactoryTrace::store(
+    std::uint64_t stack, const ObservedWaterAttachment& current,
+    NativeWaterTokenWriteCopy copy, const NativePhysicsWorldCopy& world) noexcept
+{
+    const auto pending = std::exchange(pending_, std::nullopt);
+    if (!pending || pending->stage != Stage::store || pending->root_stack != stack
+        || pending->store_rva != copy.executed_store_rva || pending->selected != current
+        || pending->world_generation != world.generation || pending->token != copy.factory_result) {
+        return std::nullopt;
+    }
+    copy.creation_id = creation_;
+    const auto token = match_native_water_token_write(current, copy);
+    if (!token) {
+        return std::nullopt;
+    }
+    const NativeWaterFactoryCopy factory{
+        water_factory_world_return, pending->world_receiver, pending->token,
+        current.address, current.generation, creation_,
+    };
+    return bind_native_water_factory_world(*token, factory, world);
 }
 
 std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(

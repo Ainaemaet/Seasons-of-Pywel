@@ -2097,8 +2097,8 @@ struct WaterSourceFixture {
         require(appended_token && appended_token->token == summer_token,
                 "Summer append with an earlier token was refused");
         verify_retirement(*scalar_token, *appended_token, scalar.attachment, entry.attachment);
-        verify_membership(*scalar_token, source, asset, delivery);
-        verify_membership(*appended_token, source, asset, delivery);
+        verify_membership(*scalar_token, scalar, source, asset, delivery);
+        verify_membership(*appended_token, entry, source, asset, delivery);
 
         auto invalid = scalar;
         invalid.executed_store_rva = 0x3a0414a;
@@ -2421,8 +2421,116 @@ struct WaterSourceFixture {
         require(!read(), "overflowing native bucket table was accepted");
     }
 
-    void verify_membership(const ObservedWaterToken& token, const ObservedWaterSource& source,
-                           const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery) const
+    BoundNativeWaterToken verify_factory_transport(const ObservedWaterToken& token, NativeWaterTokenWriteCopy write,
+                                                     const NativePhysicsWorldCopy& world) const
+    {
+        const auto& selected = token.attachment;
+        const auto image = selected.image_base;
+        const bool cold = selected.role == NativeWaterAttachmentRole::cold;
+        constexpr std::uint64_t root_stack = 0xa90000;
+        const auto proxy_stack = root_stack - (cold ? 0x370 : 0x1c0);
+        const auto world_stack = proxy_stack - 0x1d0;
+        const auto proxy_output = proxy_stack + 0x1c8;
+        const auto world_output = world_stack + 0x1e0;
+        std::array<std::uint8_t, 8> proxy_caller{}, cold_caller{}, world_caller{}, token_value{};
+        put(proxy_caller, 0, image + (cold ? 0x3a0356b : 0x3a316af));
+        put(cold_caller, 0, image + write.executed_store_rva);
+        put(world_caller, 0, image + water_factory_proxy_return);
+        put(token_value, 0, token.token);
+        const NativeWaterFactoryDispatch proxy{
+            water_factory_proxy_call, proxy_stack, image + 0x6e90190, image + 0x35058f0, proxy_output,
+            {proxy_stack + 0x1b8, proxy_caller}, {root_stack - 8, cold_caller},
+        };
+        const NativeWaterFactoryDispatch dispatch{
+            water_factory_world_call, world_stack, world.world.address + 0x18, image + 0x4532c80, world_output,
+            {proxy_stack - 8, world_caller}, {},
+        };
+        const NativeWaterFactoryResult created{
+            water_factory_world_return, world_stack, world_output, {world_output, token_value},
+        };
+        const NativeWaterFactoryResult forwarded{
+            water_factory_proxy_return, proxy_stack, 0, {proxy_output, token_value},
+        };
+        NativeWaterFactoryTrace trace(image);
+        const auto root_call = cold ? write.executed_store_rva - 5 : water_summer_factory_call;
+        const auto begin = [&](std::uint32_t rva) { return trace.begin(rva, root_stack, selected.address, selected); };
+        const auto prepare = [&](std::uint32_t rva) {
+            return begin(rva) && trace.dispatch_proxy(proxy) && trace.dispatch_world(dispatch, world);
+        };
+        const auto receive_both = [&] { return trace.receive(created) && trace.receive(forwarded); };
+
+        require(!trace.store(root_stack, selected, write, world), "token store without a native factory call was admitted");
+        auto wrong_proxy = proxy;
+        wrong_proxy.target = image + 0x3509190;
+        require(begin(root_call) && !trace.dispatch_proxy(wrong_proxy) && !trace.dispatch_proxy(proxy),
+                "another proxy interface was accepted or its failed invocation was reused");
+        wrong_proxy = proxy;
+        wrong_proxy.caller_return.address += 8;
+        require(begin(root_call) && !trace.dispatch_proxy(wrong_proxy), "another builder frame reached the factory");
+        auto wrong_dispatch = dispatch;
+        wrong_dispatch.receiver += 8;
+        require(begin(root_call) && trace.dispatch_proxy(proxy) && !trace.dispatch_world(wrong_dispatch, world),
+                "an unrelated world receiver was admitted");
+        auto wrong_return = created;
+        wrong_return.returned_pointer += 8;
+        require(prepare(root_call) && !trace.receive(wrong_return) && !trace.receive(created),
+                "world output from a different slot was admitted");
+        put(token_value, 0, std::numeric_limits<std::uint64_t>::max());
+        require(prepare(root_call) && !trace.receive(created), "failed factory token advanced the trace");
+        put(token_value, 0, token.token);
+        require(prepare(root_call) && trace.receive(created), "typed world output was refused");
+        put(token_value, 0, token.token + 1);
+        require(!trace.receive(forwarded), "proxy forwarded another world token");
+        put(token_value, 0, token.token);
+        auto newer_world = world;
+        ++newer_world.generation;
+        require(prepare(root_call) && receive_both() && !trace.store(root_stack, selected, write, newer_world),
+                "factory token survived same-address world replacement");
+        auto newer_attachment = selected;
+        ++newer_attachment.source.resource.generation;
+        require(prepare(root_call) && receive_both() && !trace.store(root_stack, newer_attachment, write, world),
+                "factory token survived same-address PAMI replacement");
+        require(prepare(root_call) && receive_both(), "factory trace did not recover after an invalid invocation");
+        trace.report_loss();
+        require(!trace.store(root_stack, selected, write, world), "lost factory events admitted a token store");
+
+        if (cold) {
+            const auto original_rva = write.executed_store_rva;
+            write.executed_store_rva = original_rva == 0x3a04143 ? 0x3a03ba9 : 0x3a04143;
+            put(cold_caller, 0, image + write.executed_store_rva);
+            require(prepare(write.executed_store_rva - 5) && receive_both()
+                    && trace.store(root_stack, selected, write, world).has_value(),
+                    "the other Cold callsite did not bind its executed store");
+            write.executed_store_rva = original_rva;
+            put(cold_caller, 0, image + original_rva);
+        }
+        require(prepare(root_call) && receive_both(), "exact native factory return did not reach the store");
+        write.creation_id = 0;
+        const auto bound = trace.store(root_stack, selected, write, world);
+        require(bound && bound->token.attachment == selected && bound->token.token == token.token
+                && bound->token.creation_id != 0 && !trace.store(root_stack, selected, write, world),
+                "exact store did not bind once to a collector-issued factory invocation");
+
+        const NativeWaterOwnedTokenCopy storage{write.attachment, cold ? 0u : 1u, write.appended_token};
+        require(!current_native_water_token(*bound, newer_attachment, world, storage)
+                && !current_native_water_token(*bound, selected, newer_world, storage),
+                "the guarded observer received stale factory ownership");
+        auto wrong_storage = storage;
+        if (cold) {
+            wrong_storage.attachment.bytes = wrong_storage.attachment.bytes.first(0x1b0);
+        } else {
+            --wrong_storage.entry_index;
+        }
+        require(!current_native_water_token(*bound, selected, world, wrong_storage),
+                "incomplete or mismatched attachment storage established current ownership");
+        const auto current = current_native_water_token(*bound, selected, world, storage);
+        require(current.has_value(), "fresh factory token was unavailable to guarded membership");
+        return *current;
+    }
+
+    void verify_membership(const ObservedWaterToken& token, const NativeWaterTokenWriteCopy& write,
+                           const ObservedWaterSource& source, const AuthoredWaterAsset& asset,
+                           const DeliveredWaterAsset& delivery) const
     {
         constexpr std::uint64_t world_address = 0x310000;
         constexpr std::uint64_t context_address = 0x320000;
@@ -2448,16 +2556,29 @@ struct WaterSourceFixture {
         put(body, 0x50, handle);
         body[0x54] = 2;
         body[0x8c] = 1;
-        const NativePhysicsWorldCopy copied_world{
-            16, {image + 0x70dc2f0, context_slot}, {context_address, context},
-            {image + 0x71ac260, fallback_slot}, {world_address, world}
+        constexpr std::uint64_t owner = 0x321000;
+        constexpr std::uint64_t world_stack = 0x950000;
+        std::array<std::uint8_t, 8> owner_slot{}, owner_header{}, context_link{};
+        put(owner_slot, 0, owner);
+        put(owner_header, 0, image + 0x60e16a0);
+        put(context_link, 0, context_address);
+        const NativeWaterWorldOwnerCopy world_owner{
+            {image + 0x70ddac8, owner_slot}, {owner, owner_header}, {owner + 0x340, context_link},
+            {0, {image + 0x70dc2f0, context_slot}, {context_address, context},
+             {image + 0x71ac260, fallback_slot}, {world_address, world}},
         };
+        NativeWaterWorldLifetimeTrace worlds(image);
+        require(worlds.begin({water_world_initialize, world_stack, owner})
+                && worlds.complete({water_world_initialized, world_stack - 0x138, owner}, world_owner),
+                "the factory fixture world did not publish a lifetime");
+        const auto world_sample = worlds.current(1, world_owner);
+        require(world_sample.has_value(), "fresh native world could not supply the factory");
+        const auto copied_world = *world_sample;
         const NativeWaterFactoryCopy factory{
             0x3505a80, world_address + 0x18, token.token, token.attachment.address,
             token.attachment.generation, token.creation_id
         };
-        const auto bound = bind_native_water_factory_world(token, factory, copied_world);
-        require(bound.has_value(), "default world factory identity refused");
+        const auto bound = std::optional{verify_factory_transport(token, write, copied_world)};
         const NativeWaterMembershipCopy active{
             0x3ccff90, world_address + 0x20, token.token, true,
             NativeWaterHandleResolution{0x3ccffb2, world_address + 0x10e8, token.token, handle, true},
