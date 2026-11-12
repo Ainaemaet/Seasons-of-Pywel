@@ -808,7 +808,9 @@ void verify_water_presence_gateway()
         Code{0x3cbcd6e, 3, {0xff, 0x50, 0x78}},
         Code{0x3cbcd71, 8, {0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0, 0}},
         Code{0x3cbcd79, 7, {0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06}},
-        Code{0x3cbce8d, 8, {0xc4, 0xc1, 0x78, 0x28, 0xc1, 0x49, 0x8b, 0x07}},
+        Code{0x3cbcdd1, 5, {0xe9, 0xbc, 0x00, 0x00, 0x00}},
+        Code{0x3cbce8d, 5, {0xc4, 0xc1, 0x78, 0x28, 0xc1}},
+        Code{0x3cbce92, 3, {0x49, 0x8b, 0x07}},
     };
     struct Capture {
         WaterUpdateEvent last{};
@@ -844,8 +846,10 @@ void verify_water_presence_gateway()
     }
     const auto active_plan = plan_windows_water_active_relays(active_placements, binding, read, &capture);
     require(active_plan && (*active_plan)[1].code.resume[8] == 0xc3
-                && (*active_plan)[3].code.resume[8] == 0xc3, "the active shape predicate relays did not plan");
-    for (const auto rva : {0x3cbcd60u, 0x3cbcd71u, 0x3cd0008u}) {
+                && (*active_plan)[3].code.site + (*active_plan)[3].code.site_size == base + 0x3cbce92
+                && (*active_plan)[3].code.resume[5] == 0xc3,
+            "the active shape relays overlapped the native shared continuation");
+    for (const auto rva : {0x3cbcd60u, 0x3cbcd71u, 0x3cbcdd1u, 0x3cbce92u, 0x3cd0008u}) {
         capture.changed_rva = rva;
         require(!plan_windows_water_active_relays(active_placements, binding, read, &capture),
                 "a changed native active argument or branch was admitted");

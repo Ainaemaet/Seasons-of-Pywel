@@ -87,6 +87,55 @@ private:
 };
 
 
+class NonExecutingImage {
+public:
+    NonExecutingImage() = default;
+    NonExecutingImage(const NonExecutingImage&) = delete;
+    NonExecutingImage& operator=(const NonExecutingImage&) = delete;
+    ~NonExecutingImage()
+    {
+        if (view_) {
+            UnmapViewOfFile(view_);
+        }
+    }
+
+    bool open(const wchar_t* path, std::uint32_t image_bytes) noexcept
+    {
+        const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr);
+        CloseHandle(file);
+        if (!mapping) {
+            return false;
+        }
+        view_ = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(mapping);
+        image_bytes_ = image_bytes;
+        return view_ != nullptr;
+    }
+
+    static std::size_t read_image(void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept
+    {
+        const auto& mapped = *static_cast<NonExecutingImage*>(context);
+        if (!mapped.view_ || address < image_base || address - image_base >= mapped.image_bytes_
+            || out.size() > mapped.image_bytes_ - (address - image_base)) {
+            return 0;
+        }
+        const auto* source = static_cast<const std::uint8_t*>(mapped.view_) + (address - image_base);
+        SIZE_T copied = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), source, out.data(), out.size(), &copied)) {
+            return 0;
+        }
+        return copied;
+    }
+
+private:
+    const void* view_ = nullptr;
+    std::uint32_t image_bytes_ = 0;
+};
+
 using namespace pywel;
 using Placements = std::array<WindowsFieldRelayPlacement, water_diagnostic_relay_count>;
 using Plan = std::array<WindowsFieldRelay, water_diagnostic_relay_count>;
@@ -478,6 +527,18 @@ int wmain(int argc, wchar_t** argv)
         return 5;
     }
     image.alter(0);
+    NonExecutingImage mapped;
+    if (!mapped.open(argv[1], image.image_bytes())) {
+        return 9;
+    }
+    const auto mapped_plan = bindings.plan(placements, NonExecutingImage::read_image, &mapped);
+    if (!mapped_plan || !std::ranges::equal(*mapped_plan, *plan, [](const auto& left, const auto& right) {
+            return left.code.site == right.code.site && left.code.original == right.code.original
+                && left.code.redirect == right.code.redirect && left.code.resume == right.code.resume;
+        })) {
+        std::puts("The non-executing mapped image did not match the disk relay plan.");
+        return 10;
+    }
     if (!verify_session(image, placements, *plan, pages)
         || !verify_failed_install(image, placements, *plan) || !pages.release() || pages.placement(0, sites[0])) {
         std::puts("Detached water session ownership or rollback failed.");
@@ -485,5 +546,5 @@ int wmain(int argc, wchar_t** argv)
     }
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
-    std::printf("Verified all %zu combined gateway images against read-only PE section bytes. Changed active row gate refused the complete plan.\n", sites.size());
+    std::printf("Verified all %zu gateways against disk bytes and a non-executing Windows image mapping. Changed code refused the complete plan.\n", sites.size());
 }

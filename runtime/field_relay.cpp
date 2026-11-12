@@ -71,7 +71,8 @@ constexpr std::array<Site, water_active_relay_count> water_active_sites{{
     {active_shape_predicate_entry, 6, {0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9}},
     {active_shape_predicate_row, 8, {0xf6, 0x84, 0x08, 0x8c, 0, 0, 0, 1}},
     {active_shape_return_positive, 7, {0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06}},
-    {active_shape_return_negative, 8, {0xc4, 0xc1, 0x78, 0x28, 0xc1, 0x49, 0x8b, 0x07}},
+    // The adjacent instruction is also entered from the positive path.
+    {active_shape_return_negative, 5, {0xc4, 0xc1, 0x78, 0x28, 0xc1}},
 }};
 
 constexpr bool overlaps(std::uint64_t begin, std::uint64_t end,
@@ -387,6 +388,9 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
     auto relays = plan_relays(water_active_sites, image_base, placements, read, context);
     constexpr std::array<std::uint8_t, 6> prologue{0x40, 0x53, 0x48, 0x83, 0xec, 0x20};
     constexpr std::array<std::uint8_t, 4> row_branch{0x74, 0x08, 0xb0, 1};
+    constexpr std::array<std::uint8_t, 5> shared_continuation_jump{0xe9, 0xbc, 0x00, 0x00, 0x00};
+    constexpr std::array<std::uint8_t, 3> shared_continuation{0x49, 0x8b, 0x07};
+    static_assert(active_shape_return_negative + branch_size == 0x3cbce92);
     constexpr std::array<std::uint8_t, 14> row_gate{
         0xf6, 0x44, 0x08, 0x54, 0x03, 0x74, 0x19, 0x44, 0x39, 0x4c, 0x08, 0x50,
         0x75, 0x12,
@@ -401,6 +405,8 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
         || !match_original(0x3cd0008, row_gate, read, context)
         || !match_original(0x3cd001e, row_branch, read, context)
         || !match_original(0x3cbcd60, call_args, read, context)
+        || !match_original(0x3cbcdd1, shared_continuation_jump, read, context)
+        || !match_original(0x3cbce92, shared_continuation, read, context)
         || !match_original(0x3cbcd6e, caller, read, context)
         || !match_original(0x3cbcd71, caller_branch, read, context)) {
         return std::nullopt;
