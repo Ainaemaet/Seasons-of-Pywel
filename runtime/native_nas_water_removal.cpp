@@ -121,7 +121,7 @@ bool NativeNasWaterRemoval::prepare(
     const Api& api, const Phase& phase, const water_scene_lease::Lease& source,
     const water_scene_graph::Owner& collection, NativeRangeReader provider, void* context)
 {
-    if (owned_ || attempted_ || quarantined_ || !api.request.copy || !api.request.destroy
+    if (owned_ || attempted() || quarantined_ || !api.request.copy || !api.request.destroy
         || !range(api.image, 0x13cc4000) || api.request.sceneVt != api.image + scene_table
         || !api.request.requestVt || !api.weak || !api.ready || !api.owner || !api.remove
         || !api.current || !api.eligible || !api.guarded || !phase.Same(phase) || !api.current(phase)) {
@@ -168,7 +168,7 @@ bool NativeNasWaterRemoval::submit(
     const Phase& phase, const water_scene_lease::Lease& source, const water_scene_graph::Owner& collection,
     NativeRangeReader provider, void* context)
 {
-    if (!owned_ || attempted_ || quarantined_ || !api_.guarded(scene_, collection_, phase)
+    if (!owned_ || attempted() || quarantined_ || !api_.guarded(scene_, collection_, phase)
         || !matches(phase, source, collection, provider, context)) {
         return false;
     }
@@ -186,7 +186,7 @@ bool NativeNasWaterRemoval::submit(
     std::memcpy(options.data(), &cell_, 8);
     options[8] = 1;
     options[9] = (flags & 0x40) != 0;
-    attempted_ = true;
+    attempted_.store(true, std::memory_order_release);
     // The native return does not attest owner removal or token retirement.
     api_.remove(reinterpret_cast<void*>(phase.manager), options.data(), 0, 0);
     return true;

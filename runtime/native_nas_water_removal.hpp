@@ -4,6 +4,7 @@
 #include "native_water_scene_graph.hpp"
 
 #include <array>
+#include <atomic>
 
 namespace pywel {
 
@@ -53,7 +54,7 @@ public:
     bool release(const Phase& phase);
 
     bool owned() const noexcept { return owned_; }
-    bool attempted() const noexcept { return attempted_; }
+    bool attempted() const noexcept { return attempted_.load(std::memory_order_acquire); }
     bool quarantined() const noexcept { return quarantined_; }
 
 private:
@@ -64,7 +65,8 @@ private:
     Api api_{};
     Phase phase_{};
     std::uintptr_t scene_ = 0, collection_ = 0, cell_ = 0;
-    bool owned_ = false, attempted_ = false, quarantined_ = false;
+    bool owned_ = false, quarantined_ = false;
+    std::atomic<bool> attempted_{false};
 };
 
 }  // namespace pywel

@@ -1,5 +1,7 @@
 #include "native_nas_water_collision.hpp"
 
+#include "native_water_cold_tokens.hpp"
+
 #include <cmath>
 
 namespace pywel {
@@ -61,10 +63,16 @@ bool read_tokens(Read read, bool cold, NativeNasWaterAttachmentEvidence& attachm
     if (cold) {
         // Pinned Cold stores one physics token at +0x1b0. Its +0x1b8
         // lane holds floating-point state. Summer uses its own token array.
-        if (!read.at(attachment.address + 0x1b0, attachment.first_token)) {
+        water_cold_tokens::Tokens tokens;
+        auto copy = [&](void* out, std::uintptr_t address, std::size_t size) {
+            return read.provider && range(address, size)
+                && read.provider(read.context, address, {static_cast<std::uint8_t*>(out), size}) == size;
+        };
+        if (!water_cold_tokens::Inspect(water_cold_tokens::Layout::SingleToken20405, attachment.address, copy, tokens)) {
             return false;
         }
-        attachment.token_count = attachment.first_token != UINT64_MAX;
+        attachment.first_token = tokens.primary;
+        attachment.token_count = tokens.Present();
         return true;
     }
 
@@ -104,6 +112,38 @@ std::optional<NativeNasWaterResourcePair> read_nas_water_resource_pair(
         return std::nullopt;
     }
     return pair;
+}
+
+std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader provider, void* context) noexcept
+{
+    const auto pair = read_nas_water_resource_pair(image, mesh, provider, context);
+    if (!pair || !range(mesh, 0x250)
+        || !matches_nas_water_mesh_reference(image, mesh, nas_water_original_path, provider, context)) {
+        return std::nullopt;
+    }
+    const Read read{provider, context};
+    NativeNasWaterBaselineEvidence baseline{*pair};
+    for (std::uintptr_t offset : {0x240u, 0x248u}) {
+        NativeNasWaterAttachmentEvidence attachment;
+        if (!read.at(mesh + offset, attachment.address)) {
+            return std::nullopt;
+        }
+        if (!attachment.address) {
+            continue;
+        }
+        if (!range(attachment.address, 0x1c4) || !read.at(attachment.address, attachment.type)) {
+            return std::nullopt;
+        }
+        const bool cold = attachment.type == image + nas_water_cold_vtable_rva;
+        if ((!cold && attachment.type != image + nas_water_summer_vtable_rva)
+            || !read_tokens(read, cold, attachment)) {
+            return std::nullopt;
+        }
+        baseline.cold_physical |= cold && attachment.token_count != 0;
+        baseline.summer_physical |= !cold && attachment.token_count != 0;
+    }
+    return baseline;
 }
 
 NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(

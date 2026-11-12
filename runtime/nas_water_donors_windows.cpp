@@ -22,6 +22,8 @@ using SceneInit = void (*)(void*, void*);
 using OwnerSet = void (*)(void*, void*);
 using OwnerRemove = std::uintptr_t (*)(void*, void*);
 using Completion = std::uintptr_t (*)(void*, void*, const void*, std::uint8_t);
+using Cleanup = std::uintptr_t (*)(void*);
+using DestroyTokens = void (*)(void*, const std::uint64_t*, std::uint32_t, std::uint32_t);
 Queue previous_queue = nullptr;
 Drain previous_drain = nullptr;
 SceneInit previous_scene_init = nullptr;
@@ -29,6 +31,8 @@ OwnerSet previous_owner_set = nullptr;
 OwnerRemove previous_owner_remove = nullptr;
 NativeNasWaterRegistration::Forwarding::Add previous_add = nullptr;
 Completion previous_completion = nullptr;
+Cleanup previous_cold_cleanup = nullptr, previous_summer_cleanup = nullptr;
+DestroyTokens previous_destroy_tokens = nullptr;
 std::uint64_t image = 0;
 water_pami::Api api;
 NativeNasWaterDonors donors;
@@ -255,6 +259,39 @@ void owner_set_entry(void* scene, void* owner)
     previous_owner_set(scene, owner);
 }
 
+std::optional<NativeNasWaterRetirement::Context> retirement_context() noexcept
+{
+    std::uint64_t tls = 0;
+    if (!installed.load(std::memory_order_acquire) || foreign_shutdown.load(std::memory_order_acquire)
+        || !copy_bytes(&tls, __readgsqword(0x58), sizeof(tls))) {
+        return std::nullopt;
+    }
+    const auto lineage = inspect_nas_water_observer_lineage(image, tls, read_bytes, nullptr);
+    const SceneLock lock;
+    if (!lineage || !capture_window || *lineage != capture_window->lineage
+        || foreign_shutdown.load(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+    return NativeNasWaterRetirement::Context{
+        capture_window->phase, lineage->world + 0x18, lineage->physics_owner, lineage->physics_queue,
+        capture_window->phase.generation, GetCurrentThreadId(),
+    };
+}
+
+struct NativeOwnerCall {
+    void* collection;
+    void* scene;
+    DWORD incoming_error;
+};
+
+NativeNasWaterRetirement::Result forward_owner_call(void* opaque)
+{
+    const auto& call = *static_cast<NativeOwnerCall*>(opaque);
+    SetLastError(call.incoming_error);
+    const auto value = previous_owner_remove(call.collection, call.scene);
+    return {value, GetLastError()};
+}
+
 std::uintptr_t owner_remove_entry(void* collection, void* scene)
 {
     const auto error = GetLastError();
@@ -265,8 +302,75 @@ std::uintptr_t owner_remove_entry(void* collection, void* scene)
             scene_capture.removed(address);
         }
     }
+    auto* retirement = stage.original_retirement().tracks(address) ? &stage.original_retirement()
+        : stage.solid_retirement().tracks(address) ? &stage.solid_retirement() : nullptr;
+    NativeOwnerCall call{collection, scene, error};
+    if (retirement) {
+        if (const auto context = retirement_context()) {
+            const auto result = retirement->forward_owner(*context, reinterpret_cast<std::uintptr_t>(collection),
+                                                          address, forward_owner_call, &call);
+            SetLastError(result.error);
+            return result.value;
+        }
+    }
     SetLastError(error);
     return previous_owner_remove(collection, scene);
+}
+
+std::uintptr_t forward_cleanup(void* attachment, std::uintptr_t caller, Cleanup previous)
+{
+    const auto error = GetLastError();
+    if (caller == image + water_cold_tokens::CleanupCallerRva && NativeNasWaterRetirement::observing_cleanup()) {
+        if (const auto context = retirement_context()) {
+            NativeNasWaterRetirement::collect_cleanup(*context, reinterpret_cast<std::uintptr_t>(attachment), caller - image);
+        }
+    }
+    SetLastError(error);
+    return previous(attachment);
+}
+
+std::uintptr_t cold_cleanup_entry(void* attachment)
+{
+    return forward_cleanup(attachment, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), previous_cold_cleanup);
+}
+
+std::uintptr_t summer_cleanup_entry(void* attachment)
+{
+    return forward_cleanup(attachment, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), previous_summer_cleanup);
+}
+
+__declspec(noinline) void forward_observed_destroy(
+    void* world, const std::uint64_t* tokens, std::uint32_t count, std::uint32_t category,
+    const NativeNasWaterRetirement::Context& before, DWORD error)
+{
+    std::array<std::uint64_t, nas_water_retirement_token_limit> storage{};
+    const auto batch = std::span{storage}.first(count);
+    const auto copied = copy_nas_water_destroy_tokens(reinterpret_cast<std::uintptr_t>(tokens), batch, read_bytes, nullptr);
+    SetLastError(error);
+    previous_destroy_tokens(world, tokens, count, category);
+    const auto forwarded_error = GetLastError();
+    if (copied) {
+        if (const auto after = retirement_context()) {
+            const auto receiver = reinterpret_cast<std::uintptr_t>(world);
+            stage.original_retirement().destroyed(before, *after, receiver, batch);
+            stage.solid_retirement().destroyed(before, *after, receiver, batch);
+        }
+    }
+    SetLastError(forwarded_error);
+}
+
+void destroy_tokens_entry(void* world, const std::uint64_t* tokens, std::uint32_t count, std::uint32_t category)
+{
+    const auto error = GetLastError();
+    if (count && count <= nas_water_retirement_token_limit
+        && (stage.original_retirement().tracking() || stage.solid_retirement().tracking())) {
+        if (const auto before = retirement_context(); before && before->world == reinterpret_cast<std::uintptr_t>(world)) {
+            forward_observed_destroy(world, tokens, count, category, *before, error);
+            return;
+        }
+    }
+    SetLastError(error);
+    previous_destroy_tokens(world, tokens, count, category);
 }
 
 void refresh_scene(const CaptureWindow& window)
@@ -468,6 +572,8 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         }
     }
 
+    const bool retirement_ready = registration_ready && matches_nas_water_removal_image(image, read_bytes, nullptr)
+        && matches_nas_water_retirement_image(image, read_bytes, nullptr);
     const auto init = MH_Initialize();
     if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return false;
@@ -485,8 +591,12 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
         Hook{target<void*>(owner_remove), reinterpret_cast<void*>(owner_remove_entry)},
         Hook{reinterpret_cast<void*>(image + nas_water_add_rva), reinterpret_cast<void*>(add_entry)},
         Hook{reinterpret_cast<void*>(image + nas_water_completion_rva), reinterpret_cast<void*>(completion_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_cold_cleanup_rva), reinterpret_cast<void*>(cold_cleanup_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_summer_cleanup_rva), reinterpret_cast<void*>(summer_cleanup_entry)},
+        Hook{reinterpret_cast<void*>(image + nas_water_destroy_rva), reinterpret_cast<void*>(destroy_tokens_entry)},
     };
-    auto hooks = std::span{hook_storage}.first(registration_ready ? hook_storage.size() : hook_storage.size() - 2);
+    const std::size_t hook_count = retirement_ready ? 10 : registration_ready ? 7 : 5;
+    auto hooks = std::span{hook_storage}.first(hook_count);
     std::size_t created = 0;
     for (auto& hook : hooks) {
         if (!hook.entry || MH_CreateHook(hook.entry, hook.callback, &hook.previous) != MH_OK) {
@@ -511,6 +621,11 @@ bool install_nas_water_donors(bool prepare_solid) noexcept
     if (registration_ready) {
         previous_add = reinterpret_cast<NativeNasWaterRegistration::Forwarding::Add>(hooks[5].previous);
         previous_completion = reinterpret_cast<Completion>(hooks[6].previous);
+    }
+    if (retirement_ready) {
+        previous_cold_cleanup = reinterpret_cast<Cleanup>(hooks[7].previous);
+        previous_summer_cleanup = reinterpret_cast<Cleanup>(hooks[8].previous);
+        previous_destroy_tokens = reinterpret_cast<DestroyTokens>(hooks[9].previous);
     }
 
     // The reader pins this module. If a hook entered before a partial enable

@@ -33,6 +33,9 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
     std::uint64_t image, std::uint32_t thread, std::uint64_t tls,
     NativeRangeReader read, void* context) noexcept;
 
+std::optional<NativeNasWaterLineage> inspect_nas_water_observer_lineage(
+    std::uint64_t image, std::uint64_t tls, NativeRangeReader read, void* context) noexcept;
+
 std::optional<NativeNasWaterLineage> inspect_nas_water_default_lineage(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 

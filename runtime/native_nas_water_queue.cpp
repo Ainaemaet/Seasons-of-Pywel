@@ -58,11 +58,19 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
     std::uint64_t image, std::uint32_t thread, std::uint64_t tls,
     NativeRangeReader read, void* context) noexcept
 {
-    if (!read || !thread || !address(image, 0x13cc4000) || !address(tls, tls_depth + 4)) {
+    std::uint32_t main = 0;
+    if (!read || !thread || !address(image, 0x13cc4000)
+        || !get(read, context, image + main_thread_global, main) || main != thread) {
         return std::nullopt;
     }
-    std::uint32_t main = 0, initialized = 0, depth = 0;
-    if (!get(read, context, image + main_thread_global, main) || main != thread
+    return inspect_nas_water_observer_lineage(image, tls, read, context);
+}
+
+std::optional<NativeNasWaterLineage> inspect_nas_water_observer_lineage(
+    std::uint64_t image, std::uint64_t tls, NativeRangeReader read, void* context) noexcept
+{
+    std::uint32_t initialized = 0, depth = 0;
+    if (!read || !address(image, 0x13cc4000) || !address(tls, tls_depth + 4)
         || !get(read, context, tls + tls_initialized, initialized) || !(initialized & 1)
         || !get(read, context, tls + tls_depth, depth)) {
         return std::nullopt;

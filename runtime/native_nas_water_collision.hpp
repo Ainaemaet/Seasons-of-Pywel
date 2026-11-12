@@ -18,6 +18,15 @@ struct NativeNasWaterResourcePair {
 std::optional<NativeNasWaterResourcePair> read_nas_water_resource_pair(
     std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context) noexcept;
 
+struct NativeNasWaterBaselineEvidence {
+    NativeNasWaterResourcePair resources;
+    bool cold_physical = false;
+    bool summer_physical = false;
+};
+
+std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context) noexcept;
+
 struct NativeNasWaterCollisionTarget {
     std::uintptr_t image, scene, mesh, collection;
     std::string_view parent_path;

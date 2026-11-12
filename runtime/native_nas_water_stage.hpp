@@ -2,6 +2,7 @@
 
 #include "native_nas_water_collision.hpp"
 #include "native_nas_water_registration.hpp"
+#include "native_nas_water_retirement.hpp"
 #include "native_water_fresh_mesh.hpp"
 #include "native_water_scene_walk.hpp"
 
@@ -41,7 +42,17 @@ public:
     NativeNasWaterCollisionEvidence solid_readiness(
         const Phase& phase, const water_pami::Owner& donor, const water_pami::Family& family,
         NativeRangeReader read, void* context) const;
+    bool prepare_original_retirement(
+        const NativeNasWaterRetirement::Api& api, const NativeNasWaterRetirement::Context& context,
+        const water_scene_lease::Lease& source, const water_pami::Owner& donor, const water_pami::Family& family,
+        NativeRangeReader read, void* opaque);
+    bool submit_original_retirement(
+        const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
+        const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader read, void* opaque);
     NativeNasWaterRegistration& registration() noexcept { return registration_; }
+    NativeNasWaterRetirement& original_retirement() noexcept { return original_retirement_; }
+    NativeNasWaterRetirement& solid_retirement() noexcept { return solid_retirement_; }
+    const std::optional<NativeNasWaterBaselineEvidence>& baseline() const noexcept { return baseline_; }
     bool release(const Phase& phase, NativeRangeReader read, void* context);
     bool owned() const noexcept;
 
@@ -54,7 +65,10 @@ private:
     water_scene_graph::Graph keeper_, solid_;
     water_fresh_mesh::Scope guard_;
     NativeNasWaterRegistration registration_;
+    NativeNasWaterRetirement original_retirement_, solid_retirement_;
     NativeNasWaterScene original_{};
+    NativeNasWaterResourcePair original_binding_{};
+    std::optional<NativeNasWaterBaselineEvidence> baseline_;
     water_scene_walk::Graph solid_members_;
     water_pami::Evidence solid_binding_{};
     std::uintptr_t solid_mesh_ = 0;

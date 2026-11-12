@@ -73,12 +73,16 @@ void verify_lineage()
     memory.put(world + 0x18, image + 0x60df198);
     auto inspect = [&](auto id) { return inspect_nas_water_lineage(image, id, tls, Memory::read, &memory); };
     need(inspect(thread) == first.lineage, "typed default world");
+    need(inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory) == first.lineage,
+         "native observer can qualify the same World without main-thread mutation rights");
     need(!inspect(thread + 1), "game main thread required");
     need(inspect_nas_water_default_lineage(image, Memory::read, &memory) == first.lineage,
          "typed default world is independently observable by the Scene initializer");
     memory.put(tls + 0xfa3e0 + 0xd4, std::uint32_t{1});
     memory.put(tls + 0xfa3e0 + 0x98, world + 8);
     need(!inspect(thread), "different TLS world refused");
+    need(!inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory),
+         "native observer refuses a worker with a different selected World");
     memory.put(tls + 0xfa3e0 + 0x98, world);
     need(inspect(thread) == first.lineage, "matching TLS world");
     memory.fields.erase(world + 0x18);

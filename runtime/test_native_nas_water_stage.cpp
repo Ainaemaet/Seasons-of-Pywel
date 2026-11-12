@@ -18,7 +18,7 @@ constexpr std::uintptr_t scene_type = image + 0x590d1b8, request_type = image + 
 constexpr std::uintptr_t mesh_type = image + 0x601c330, reference_type = image + 0x6015150;
 constexpr std::uintptr_t original_scene = 0x200000, keeper = 0x201000, solid = 0x202000;
 constexpr std::uintptr_t mesh = 0x203000, keeper_mesh = 0x204000, solid_mesh = 0x205000;
-constexpr std::uintptr_t owner_cell = 0x206000, owner = 0x207000, descriptor = 0x208000;
+constexpr std::uintptr_t owner_cell = 0x206000, original_collection = 0x207000, descriptor = 0x208000;
 constexpr std::uintptr_t original_parent = 0x209028, original_child = 0x20a028;
 constexpr std::uintptr_t solid_parent = 0x20b028, solid_child = 0x20c028;
 constexpr std::uintptr_t original_text = 0x20d000, solid_text = 0x20e000;
@@ -83,6 +83,8 @@ struct Fixture {
     std::int32_t guard_recursion = 1;
     unsigned removal_calls = 0;
     bool removal_eligible = true, removal_quiescent = true, lose_guard_on_ready = false;
+    std::uint32_t observer_thread = phase.thread;
+    NativeNasWaterRetirement* active_retirement = nullptr;
 
     template<class T>
     void put(std::uintptr_t address, const T& value)
@@ -223,7 +225,7 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
 
 std::uintptr_t removal_owner(void* source)
 {
-    return reinterpret_cast<std::uintptr_t>(source) == original_scene && f->source_current ? owner : 0;
+    return reinterpret_cast<std::uintptr_t>(source) == original_scene && f->source_current ? original_collection : 0;
 }
 
 std::size_t read_range(void*, std::uint64_t at, std::span<std::uint8_t> out) noexcept
@@ -324,7 +326,7 @@ bool published(const Family& candidate) { return candidate.mode == 3 && std::str
 
 bool completion_observer(const NativeNasWaterRegistration::Target& target)
 {
-    return f->completion_current && phase.Same(target.phase) && target.scene == solid && target.collection == owner;
+    return f->completion_current && phase.Same(target.phase) && target.scene == solid && target.collection == original_collection;
 }
 
 std::uint32_t get_error() { return f->last_error; }
@@ -438,8 +440,8 @@ void initialize(Fixture& state)
     f->put(mesh + 0x60, owner_cell + 0x10);
     f->put(owner_cell + 0x18, original_scene + 0x28);
     f->put(owner_cell + 4, std::uint8_t{1});
-    f->put(owner_cell + 8, owner + 0x28);
-    f->put(owner, image + 0x60eaba0);
+    f->put(owner_cell + 8, original_collection + 0x28);
+    f->put(original_collection, image + 0x60eaba0);
     f->put(descriptor, descriptor_table);
     f->put(original_text, original_text + 0x80);
     f->put(original_text + 0x80, nas_water_original_path);
@@ -476,12 +478,16 @@ void verify_pinned_image(const char* filename)
     const auto read_disk = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& file = *static_cast<std::ifstream*>(context);
         file.clear();
-        file.seekg(static_cast<std::streamoff>(at - image - 0xc00));
+        const auto rva = at - image;
+        const auto adjustment = rva == nas_water_cold_cleanup_rva || rva == nas_water_summer_cleanup_rva
+            ? 0x50d200 : 0xc00;
+        file.seekg(static_cast<std::streamoff>(rva - adjustment));
         return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
     };
     need(matches_nas_water_registration_image(image, read_disk, &exe), "pinned create, UUID, Add, completion and caller bytes");
     need(matches_nas_water_get_transform(image, read_disk, &exe), "pinned native world transform entry bytes");
     need(matches_nas_water_removal_image(image, read_disk, &exe), "pinned guarded removal, queue receiver, and owner getter slot");
+    need(matches_nas_water_retirement_image(image, read_disk, &exe), "pinned concrete cleanup and destruction call chain");
 }
 
 void verify_registration()
@@ -570,6 +576,8 @@ void active_attachment(Fixture& state, std::uintptr_t address, std::uintptr_t ty
     state.put(address + 0x180, std::uint8_t{1});
     state.put(address + 0x190, std::uint8_t{2});
 }
+
+void verify_stage_retirement(Fixture& state);
 
 void verify_solid_readiness()
 {
@@ -664,6 +672,8 @@ void verify_solid_readiness()
     state.transform_available = true;
     state.source_current = false;
     need(observe().gate == Gate::ready, "current candidate and retained collection remain measurable after original removal");
+    state.source_current = true;
+    verify_stage_retirement(state);
 }
 
 void* removal_weak(void* header)
@@ -679,18 +689,56 @@ bool removal_ready(void* source)
     return f->removal_quiescent && reinterpret_cast<std::uintptr_t>(source) == original_scene;
 }
 
+constexpr NativeNasWaterRetirement::Context retirement_phase{
+    phase, 0x230018, 0x234000, 0x235000, phase.generation, phase.thread,
+};
+
+NativeNasWaterRetirement::Context observer_context()
+{
+    auto result = retirement_phase;
+    result.observerThread = f->observer_thread;
+    return result;
+}
+
+bool retirement_current(const water_retirement::Lineage& lineage, const NativeNasWaterRetirement::Context& observed)
+{
+    return observed.Same(retirement_phase) && observed.observerThread == f->observer_thread
+        && lineage.sourceRoot == original_scene && lineage.collection == original_collection && f->current;
+}
+
+NativeNasWaterRetirement::Result terminal_owner(void* opaque)
+{
+    auto& state = *static_cast<Fixture*>(opaque);
+    need(NativeNasWaterRetirement::observing_cleanup(), "exact owner call opens cleanup scope");
+    const auto observed = observer_context();
+    state.put(mesh + 0x240, std::uintptr_t{0});
+    NativeNasWaterRetirement::collect_cleanup(observed, cold, water_cold_tokens::CleanupCallerRva + 1);
+    need(!state.active_retirement->status().observed, "wrong cleanup caller cannot publish tokens");
+    NativeNasWaterRetirement::collect_cleanup(observed, cold, water_cold_tokens::CleanupCallerRva);
+    NativeNasWaterRetirement::collect_cleanup(observed, summer, water_cold_tokens::CleanupCallerRva);
+    const auto journal = state.active_retirement->status();
+    need(journal.observed == 2 && journal.tokens == 3, "both attachment layouts publish exact pre-forward tokens");
+    state.put(original_scene + 0x78, std::uintptr_t{0});
+    state.put(original_scene + 0x3d, std::uint8_t{1});
+    return {0x123456789abcdef0, 551};
+}
+
 std::uintptr_t remove_scene(void* manager, const void* options, std::uint8_t pending, std::uint8_t force)
 {
     ++f->removal_calls;
     need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager && !pending && !force
         && field<std::uintptr_t>(options, 0) == source_weak_cell && field<std::uint8_t>(options, 8) == 1
         && field<std::uint8_t>(options, 9) == 1, "exact ready-owner removal options");
+    if (f->active_retirement) {
+        const auto returned = f->active_retirement->forward_owner(observer_context(), original_collection, original_scene, terminal_owner, f);
+        need(returned.value == 0x123456789abcdef0 && returned.error == 551, "full native owner result and error preserved");
+    }
     return 0;
 }
 
 bool removal_eligible(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
 {
-    return current(observed) && source == original_scene && collection == owner && f->removal_eligible;
+    return current(observed) && source == original_scene && collection == original_collection && f->removal_eligible;
 }
 
 bool removal_guarded(std::uintptr_t source, std::uintptr_t collection, const Phase& observed)
@@ -699,11 +747,9 @@ bool removal_guarded(std::uintptr_t source, std::uintptr_t collection, const Pha
         image, image + nas_water_guarded_consumer_return, consumer, collection, observed, read_range, nullptr);
 }
 
-void verify_guarded_removal()
+void prepare_original_removal_fields(Fixture& state)
 {
-    Fixture state;
-    initialize(state);
-    state.put(owner + 0x58, core);
+    state.put(original_collection + 0x58, core);
     state.put(core, image + 0x60ed268);
     state.put(core + 0xf38, std::uintptr_t{0x280000}); // A different native field.
     state.put(core + 0xf40, phase.manager);
@@ -713,9 +759,16 @@ void verify_guarded_removal()
     state.put(source_weak_cell + 4, std::uint8_t{1});
     state.put(source_weak_cell + 8, original_scene + 0x28);
     state.put(original_scene + 0xfc, std::uint8_t{0x40});
+}
+
+void verify_guarded_removal()
+{
+    Fixture state;
+    initialize(state);
+    prepare_original_removal_fields(state);
     need(!in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return + 1, consumer,
-        owner, phase, read_range, nullptr), "only the native streaming consumer caller qualifies");
-    need(removal_guarded(original_scene, owner, phase), "typed core and actual queue manager under streaming lock");
+        original_collection, phase, read_range, nullptr), "only the native streaming consumer caller qualifies");
+    need(removal_guarded(original_scene, original_collection, phase), "typed core and actual queue manager under streaming lock");
 
     water_scene_graph::Owner level;
     const water_scene_graph::OwnerApi owner_api{request, current, image + 0x60eaba0};
@@ -745,6 +798,123 @@ void verify_guarded_removal()
     need(submit() && removal.attempted() && state.removal_calls == 1 && !submit(), "one qualified producer call");
     need(!removal.release(next_phase) && removal.release(phase), "release weak-only request in its owning phase");
     need(level.Release(phase) && state.lease.Release(phase) && state.donor.Release(phase), "release retained fixture");
+}
+
+NativeNasWaterRetirement::Api retirement_api()
+{
+    return {
+        {image, request, removal_weak, removal_ready, removal_owner, remove_scene,
+         current, removal_eligible, removal_guarded},
+        {read, retirement_current, scene_type, mesh_type, image + nas_water_cold_vtable_rva,
+         image + nas_water_summer_vtable_rva, nullptr, retirement_current,
+         water_cold_tokens::Layout::SingleToken20405, water_cold_tokens::CleanupCallerRva},
+    };
+}
+
+void verify_stage_retirement(Fixture& state)
+{
+    prepare_original_removal_fields(state);
+    constexpr std::uintptr_t baseline_attachment = 0x213900;
+    state.put(mesh + 0x240, baseline_attachment);
+    state.put(baseline_attachment, image + nas_water_cold_vtable_rva);
+    state.put(baseline_attachment + 0x1b0, cold_token + 2);
+    const auto configure = [&] {
+        return state.stage.prepare_original_retirement(retirement_api(), retirement_phase, state.lease,
+                                                       state.donor, family, read_range, nullptr);
+    };
+    const auto submit = [&] {
+        return state.stage.submit_original_retirement(retirement_phase, state.lease, state.donor,
+                                                      family, read_range, nullptr);
+    };
+    state.put(cold + 0x1b0, UINT64_MAX);
+    need(!configure() && !state.stage.original_retirement().tracking(), "no original retirement without ready ice");
+    state.put(cold + 0x1b0, cold_token);
+    need(configure() && state.stage.original_retirement().tracks(original_scene), "ready ice admits exact original journal");
+    const auto baseline = state.stage.baseline();
+    need(baseline && baseline->resources == NativeNasWaterResourcePair{original_parent, original_child}
+        && baseline->cold_physical && !baseline->summer_physical,
+        "thaw baseline preserves the original resource pair and original collision roles");
+    state.observed_transform.position[1] += .25f;
+    need(!submit() && !state.removal_calls, "candidate height is rechecked before guarded retirement");
+    state.observed_transform = authored_transform;
+    state.guard_recursion = 0;
+    need(!submit() && !state.removal_calls, "ready candidate alone supplies no guarded removal window");
+    state.guard_recursion = 1;
+    need(submit() && state.removal_calls == 1 && !state.stage.original_retirement().complete(retirement_phase),
+         "actual guarded original request waits for native retirement callbacks");
+}
+
+void verify_retirement()
+{
+    for (const bool requested : {false, true}) {
+        Fixture state;
+        initialize(state);
+        prepare_original_removal_fields(state);
+        state.put(mesh + 0x240, cold);
+        state.put(mesh + 0x248, summer);
+        state.put(cold, image + nas_water_cold_vtable_rva);
+        state.put(cold + 0x1b0, cold_token);
+        state.put(cold + 0x1b8, std::uint64_t{0x3f8000003f800000});
+        state.put(summer, image + nas_water_summer_vtable_rva);
+        state.put(summer + 0x1b8, summer_tokens);
+        state.put(summer + 0x1c0, std::uint32_t{2});
+        state.put(summer_tokens, summer_token);
+        state.put(summer_tokens + 8, summer_token + 1);
+
+        NativeNasWaterRetirement retirement;
+        state.active_retirement = &retirement;
+        water_scene_graph::Owner level;
+        const water_scene_graph::OwnerApi owner_api{request, current, image + 0x60eaba0};
+        need(level.Acquire(owner_api, phase, state.lease, read), "retain retirement collection");
+        need(retirement.prepare(retirement_api(), retirement_phase, state.lease, level, read_range, nullptr)
+            && retirement.tracks(original_scene) && retirement.status().armed, "journal armed before requesting removal");
+        const std::array tokens{cold_token, summer_token, summer_token + 1};
+        retirement.destroyed(retirement_phase, retirement_phase, retirement_phase.world, tokens);
+        need(!retirement.status().destroyed, "early destruction before cleanup publication does not attest a token");
+        if (requested) {
+            need(retirement.submit(retirement_phase, state.lease, level, read_range, nullptr)
+                && retirement.origin() == NativeNasWaterRetirement::Origin::requested,
+                "synchronous guarded producer owns the requested retirement receipt");
+        } else {
+            state.observer_thread = phase.thread + 1;
+            const auto returned = retirement.forward_owner(observer_context(), original_collection, original_scene, terminal_owner, &state);
+            need(returned.value == 0x123456789abcdef0 && returned.error == 551
+                && retirement.origin() == NativeNasWaterRetirement::Origin::native && !retirement.attempted(),
+                "worker natural retirement retains its own lineage without submitting native removal");
+            state.observer_thread = phase.thread;
+        }
+        need(retirement.status().terminal && !retirement.complete(retirement_phase)
+            && !retirement.finish(retirement_phase) && !NativeNasWaterRetirement::observing_cleanup(),
+            "terminal owner alone cannot release while tokens are still outstanding");
+        auto stale = retirement_phase;
+        ++stale.epoch;
+        retirement.destroyed(retirement_phase, stale, stale.world, tokens);
+        retirement.destroyed(retirement_phase, retirement_phase, retirement_phase.world - 0x18, tokens);
+        need(!retirement.status().destroyed, "wrong World interface or epoch cannot retire a token");
+        retirement.destroyed(retirement_phase, retirement_phase, retirement_phase.world, std::span{tokens}.first(2));
+        need(retirement.status().destroyed == 2 && !retirement.complete(retirement_phase),
+             "every published token must be destroyed");
+        state.observer_thread = phase.thread + 1;
+        const auto worker = observer_context();
+        retirement.destroyed(worker, worker, worker.world, std::span{tokens}.last(1));
+        need(!retirement.complete(worker) && !retirement.finish(worker), "worker observes but cannot finish");
+        state.observer_thread = phase.thread;
+        need(retirement.complete(retirement_phase) && retirement.finish(retirement_phase)
+            && !retirement.tracking(), "same-World main phase releases the completed weak request exactly once");
+        need(!retirement.finish(retirement_phase) && level.Release(phase) && state.lease.Release(phase)
+            && state.donor.Release(phase), "terminal scope has no implicit second release");
+    }
+    {
+        Fixture state;
+        f = &state;
+        constexpr std::uintptr_t entries = 0x212800;
+        std::array<std::uint64_t, 513> observed{};
+        state.put(entries, cold_token);
+        state.put(entries + 512 * 8, summer_token);
+        need(copy_nas_water_destroy_tokens(entries, observed, read_range, nullptr)
+            && observed.front() == cold_token && observed.back() == summer_token,
+            "destruction batch copied in bounded native read chunks");
+    }
 }
 
 }  // namespace
@@ -809,5 +979,6 @@ int main(int argc, char** argv)
     verify_registration();
     verify_solid_readiness();
     verify_guarded_removal();
-    std::puts("Nas River Solid registration, native collision height, and guarded removal checks passed");
+    verify_retirement();
+    std::puts("Nas River native registration, collision, guarded removal, and retirement receipts passed");
 }

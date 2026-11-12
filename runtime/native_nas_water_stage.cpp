@@ -307,6 +307,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
                 && walk(api, read, solid_.Scene(phase, read), true, solid_after) && same_objects(solid, solid_after);
             if (bound_verified) {
                 original_ = source;
+                original_binding_ = *initial;
                 solid_members_ = std::move(solid_after);
                 solid_binding_ = expected;
             }
@@ -422,6 +423,36 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::solid_readiness(
     return evidence;
 }
 
+bool NativeNasWaterStage::prepare_original_retirement(
+    const NativeNasWaterRetirement::Api& api, const NativeNasWaterRetirement::Context& context,
+    const water_scene_lease::Lease& source, const water_pami::Owner& donor, const water_pami::Family& family,
+    NativeRangeReader read, void* opaque)
+{
+    const Read source_read{read, opaque};
+    if (!original_.scene || source.Scene(context.phase, source_read) != original_.scene
+        || !api_.source_current(original_.scene, context.phase)
+        || solid_readiness(context.phase, donor, family, read, opaque).gate != NativeNasWaterCollisionGate::ready) {
+        return false;
+    }
+    const auto captured = read_nas_water_baseline(api_.image, original_.mesh, read, opaque);
+    if (!captured || captured->resources != original_binding_
+        || !original_retirement_.prepare(api, context, source, owner_, read, opaque)) {
+        return false;
+    }
+    baseline_ = captured;
+    return true;
+}
+
+bool NativeNasWaterStage::submit_original_retirement(
+    const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
+    const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader read, void* opaque)
+{
+    return baseline_ && original_.scene && original_retirement_.tracks(original_.scene) && !original_retirement_.attempted()
+        && source.Scene(context.phase, Read{read, opaque}) == original_.scene
+        && solid_readiness(context.phase, donor, family, read, opaque).gate == NativeNasWaterCollisionGate::ready
+        && original_retirement_.submit(context, source, owner_, read, opaque);
+}
+
 bool NativeNasWaterStage::owned() const noexcept
 {
     return solid_.Owned() || solid_.Quarantined() || keeper_.Owned() || keeper_.Quarantined()
@@ -462,6 +493,8 @@ bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, vo
     api_ = {};
     phase_ = {};
     original_ = {};
+    original_binding_ = {};
+    baseline_.reset();
     solid_members_ = {};
     solid_binding_ = {};
     solid_mesh_ = 0;
