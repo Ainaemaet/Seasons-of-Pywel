@@ -307,6 +307,13 @@ public:
                                            void** transferred, std::uint64_t argument, void* configuration,
                                            std::uint64_t sixth, std::uint64_t seventh);
 
+    using SceneRegistration = void (*)(void*, void*, std::uint8_t, std::uint8_t);
+
+    // Forward the original native method while a verified Mesh caller can
+    // supply identity to the existing retention and factory observations.
+    void forward_scene_registration(SceneRegistration original, std::uint64_t caller, std::uint64_t mesh,
+                                    void* scene, void* attachment, std::uint8_t flag0, std::uint8_t flag1);
+
 private:
     static std::size_t read_range(void*, std::uint64_t, std::span<std::uint8_t>) noexcept;
     static void deliver(void*, const WaterLifetimeGatewayEvent&) noexcept;

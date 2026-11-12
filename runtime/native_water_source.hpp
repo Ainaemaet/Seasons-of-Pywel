@@ -245,6 +245,20 @@ bool matches_native_water_attachment_lifecycle_route(
 bool matches_native_water_attachment_registration_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
+struct NativeWaterSceneRegistrationRoute {
+    std::uint64_t slot;
+    std::uint64_t original;
+
+    bool operator==(const NativeWaterSceneRegistrationRoute&) const = default;
+};
+
+std::optional<NativeWaterSceneRegistrationRoute> inspect_native_water_scene_registration_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+std::optional<NativeWaterAttachmentRegistration> match_native_water_mesh_scene_call(
+    std::uint64_t image, std::uint64_t caller, std::uint64_t mesh, std::uint64_t scene,
+    std::uint64_t attachment, std::uint8_t flag0, std::uint8_t flag1) noexcept;
+
 std::optional<std::uint64_t> read_native_water_mesh_registration_parent(
     std::uint64_t image, std::uint64_t return_slot, NativeRangeReader read, void* context) noexcept;
 
@@ -493,9 +507,9 @@ struct NativeWaterFactoryAttachmentScope {
     std::uint64_t scene;
 };
 
-// Admit the Cold alternate and Summer factory paths beneath the live
-// Scene registration and its known Mesh parent.
-std::optional<NativeWaterAttachmentRegistration> read_native_water_factory_registration(
+// Verify the factory's inner native calls and locate the active Scene
+// entry return word. The caller must still identify the Mesh parent.
+std::optional<std::uint64_t> read_native_water_factory_scene_return_slot(
     std::uint64_t image, NativeWaterFactoryAttachmentScope scope, NativeRangeReader read, void* context) noexcept;
 
 

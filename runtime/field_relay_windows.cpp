@@ -4,12 +4,18 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 
 namespace pywel {
+
+// Keep C++ linkage so MSVC /EHsc unwinds the borrowed scope across the thunk.
+void pywel_call_native_water_scene(
+    void*, void*, std::uint8_t, std::uint8_t, WindowsWaterLifetimeSource::SceneRegistration, std::uint64_t*);
+extern "C" const std::uint8_t pywel_water_scene_native_return;
 
 FieldGatewayTarget WindowsFieldGatewayBinding::target() noexcept
 {
@@ -629,6 +635,49 @@ std::optional<std::array<WindowsFieldRelay, water_factory_slot_relay_count>> pla
     return generate_relay_plan(plan_water_factory_slot_relays, image, placements, target, read, context);
 }
 
+namespace {
+
+struct BorrowedSceneRegistration;
+constinit thread_local BorrowedSceneRegistration* current_scene_registration = nullptr;
+
+struct BorrowedSceneRegistration {
+    BorrowedSceneRegistration(const void* owner, std::optional<NativeWaterAttachmentRegistration> event) noexcept
+        : source(owner), registration(event), previous(std::exchange(current_scene_registration, this))
+    {}
+
+    ~BorrowedSceneRegistration() { current_scene_registration = previous; }
+    BorrowedSceneRegistration(const BorrowedSceneRegistration&) = delete;
+    BorrowedSceneRegistration& operator=(const BorrowedSceneRegistration&) = delete;
+
+    const void* const source;
+    const std::optional<NativeWaterAttachmentRegistration> registration;
+    BorrowedSceneRegistration* const previous;
+    std::uint64_t native_return_slot = 0;
+};
+
+std::optional<std::uint64_t> read_scene_registration_mesh(
+    const void* source, std::uint64_t image, std::uint64_t return_slot, std::uint64_t scene,
+    std::uint64_t attachment, NativeRangeReader read, void* context) noexcept
+{
+    const auto* active = current_scene_registration;
+    if (!active || active->source != source) {
+        return read_native_water_mesh_registration_parent(image, return_slot, read, context);
+    }
+    if (!active->registration || !return_slot || active->native_return_slot != return_slot
+        || active->registration->scene != scene || active->registration->attachment != attachment) {
+        return std::nullopt;
+    }
+    std::array<std::uint8_t, 8> address{};
+    if (!read || read(context, return_slot, address) != address.size()
+        || native_bytes::value_at<std::uint64_t>(address, 0)
+            != reinterpret_cast<std::uintptr_t>(&pywel_water_scene_native_return)) {
+        return std::nullopt;
+    }
+    return active->registration->mesh;
+}
+
+}  // namespace
+
 FieldGatewayTarget WindowsWaterLifetimeGatewayBinding::target() noexcept
 {
     return image_ == 0x140000000 && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};
@@ -714,15 +763,15 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
         event.object = gpr[1];
         break;
     case water_scene_attachment_registration: {
-        // The audited Scene prologue saves the caller's Mesh in its RBX
-        // home slot, one word after the return to the Mesh method.
+        // The native return word belongs to the Mesh method or the
+        // scoped forwarding thunk. Both must reach this retained boundary.
         constexpr std::uint64_t parent_offset = 0x48;
         if (!gpr[1] || gpr[2] != gpr[1] || !gpr[4]
             || snapshot->rsp > std::numeric_limits<std::uint64_t>::max() - parent_offset) {
             return;
         }
-        const auto mesh = read_native_water_mesh_registration_parent(binding.image_, snapshot->rsp + parent_offset,
-                                                                     binding.read_, binding.context_);
+        const auto mesh = read_scene_registration_mesh(binding.context_, binding.image_, snapshot->rsp + parent_offset,
+                                                       gpr[4], gpr[1], binding.read_, binding.context_);
         if (!mesh) {
             return;
         }
@@ -928,20 +977,27 @@ std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::observed_atta
 std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::copy_factory_attachment(
     NativeWaterFactoryAttachmentScope scope) const noexcept
 {
-    const auto registered = read_native_water_factory_registration(image_, scope, read_, context_);
-    if (!registered) {
+    const auto scene_return = read_native_water_factory_scene_return_slot(image_, scope, read_, context_);
+    if (!scene_return) {
         return std::nullopt;
     }
+    const auto mesh = read_scene_registration_mesh(this, image_, *scene_return, scope.scene, scope.attachment,
+                                                   read_, context_);
+    if (!mesh) {
+        return std::nullopt;
+    }
+    const NativeWaterAttachmentRegistration registered{water_scene_attachment_registration, *mesh, scope.scene,
+                                                        scope.attachment};
     const std::lock_guard lock{mutex_};
     const bool summer = scope.rva == water_summer_factory_call || scope.rva == water_summer_count_increment;
     const auto& lifetime = summer ? summer_ : cold_;
     const auto expected = lifetime.observed();
-    if (!expected || expected->address != scope.attachment || expected->source.mesh_address != registered->mesh
-        || expected->source.scene_address != registered->scene) {
+    if (!expected || expected->address != scope.attachment || expected->source.mesh_address != registered.mesh
+        || expected->source.scene_address != registered.scene) {
         return std::nullopt;
     }
     NativeWaterMeshStorage storage;
-    auto refreshed = scenes_.capture_registration(*registered, pami_, read_, context_, storage);
+    auto refreshed = scenes_.capture_registration(registered, pami_, read_, context_, storage);
     if (!refreshed || !matches_named(refreshed->source)) {
         return std::nullopt;
     }
@@ -1020,6 +1076,15 @@ std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
         complete(0);
         throw;
     }
+}
+
+void WindowsWaterLifetimeSource::forward_scene_registration(
+    SceneRegistration original, std::uint64_t caller, std::uint64_t mesh,
+    void* scene, void* attachment, std::uint8_t flag0, std::uint8_t flag1)
+{
+    BorrowedSceneRegistration scope(this, match_native_water_mesh_scene_call(image_, caller, mesh,
+        reinterpret_cast<std::uintptr_t>(scene), reinterpret_cast<std::uintptr_t>(attachment), flag0, flag1));
+    pywel_call_native_water_scene(scene, attachment, flag0, flag1, original, &scope.native_return_slot);
 }
 
 bool WindowsWaterLifetimeSource::matches_named(const ObservedWaterSource& source) const noexcept

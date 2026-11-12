@@ -113,4 +113,24 @@ field_gateway_flags_begin LABEL BYTE
     popfq
 field_gateway_template_end LABEL BYTE
 
+EXTERN __guard_dispatch_icall_fptr:QWORD
+PUBLIC ?pywel_call_native_water_scene@pywel@@YAXPEAX0EEP6AX00EE@ZPEA_K@Z
+PUBLIC pywel_water_scene_native_return
+
+; The fifth argument is the original method. The sixth receives the exact
+; native Scene return slot before the guarded call, below the thunk frame.
+?pywel_call_native_water_scene@pywel@@YAXPEAX0EEP6AX00EE@ZPEA_K@Z PROC FRAME
+    sub rsp, 28h
+    .allocstack 28h
+    .endprolog
+    mov r10, [rsp+58h]
+    lea r11, [rsp-8]
+    mov [r10], r11
+    mov rax, [rsp+50h]
+    call qword ptr [__guard_dispatch_icall_fptr]
+pywel_water_scene_native_return LABEL BYTE
+    add rsp, 28h
+    ret
+?pywel_call_native_water_scene@pywel@@YAXPEAX0EEP6AX00EE@ZPEA_K@Z ENDP
+
 END
