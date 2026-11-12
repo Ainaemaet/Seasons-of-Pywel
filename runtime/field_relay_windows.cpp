@@ -699,6 +699,22 @@ std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_world(
     return world_.copy_current(receiver, read_, context_, storage);
 }
 
+std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_guarded_body_world(
+    const BoundNativeWaterToken& candidate, NativeWaterGuardedBodyReturn event,
+    NativeWaterGuardedBodyWorldStorage& storage) const noexcept
+{
+    if (candidate.token.token != event.token_argument) {
+        return std::nullopt;
+    }
+    const std::lock_guard lock{mutex_};
+    const auto& attachment = candidate.token.attachment;
+    const auto& lifetime = attachment.role == NativeWaterAttachmentRole::cold ? cold_ : summer_;
+    if (lifetime.observed() != attachment) {
+        return std::nullopt;
+    }
+    return world_.copy_guarded_body_world({candidate.world, candidate.world_generation}, event, read_, context_, storage);
+}
+
 std::uint8_t WindowsWaterLifetimeSource::forward_world_initializer(
     WorldInitializer original, void* owner, std::uint8_t mode, void** transferred, std::uint64_t argument,
     void* configuration)

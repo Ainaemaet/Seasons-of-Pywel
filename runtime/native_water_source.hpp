@@ -365,6 +365,14 @@ struct NativeWaterWorldInitializerInvocation {
     bool operator==(const NativeWaterWorldInitializerInvocation&) const = default;
 };
 
+struct NativeWaterGuardedBodyReturn;
+
+struct NativeWaterGuardedBodyWorldStorage {
+    std::array<std::uint8_t, 8> context_slot, fallback_slot;
+    std::array<std::uint8_t, 0x68> context;
+    std::array<std::uint8_t, 0x128> world;
+};
+
 // Serialized callbacks from the qualified lifecycle sites. Copies must be
 // owned by the caller for the current observation. A generation describes
 // the observed lifetime and does not retain any native object or byte range.
@@ -391,6 +399,11 @@ public:
     std::optional<NativePhysicsWorldCopy> copy_current(
         std::uint64_t receiver, NativeRangeReader read, void* context,
         NativeWaterWorldOwnerStorage& storage) const noexcept;
+    // Only use at the mapped body getter return. The frame and shared scope
+    // must qualify before reading the live default World header.
+    std::optional<NativePhysicsWorldCopy> copy_guarded_body_world(
+        NativeWaterWorldIdentity expected, NativeWaterGuardedBodyReturn event, NativeRangeReader read, void* context,
+        NativeWaterGuardedBodyWorldStorage& storage) const noexcept;
 
 private:
     static bool matches_pending(NativeWaterWorldLifecycleBoundary begin, NativeWaterWorldLifecycleBoundary end) noexcept;

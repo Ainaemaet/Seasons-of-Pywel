@@ -252,6 +252,11 @@ public:
     // The caller owns the current native World scope and all copied ranges.
     std::optional<NativePhysicsWorldCopy> copy_world(std::uint64_t receiver,
                                                      NativeWaterWorldOwnerStorage& storage) const noexcept;
+    // A factory candidate selects the lifetime to copy. The caller still
+    // needs a same-call support record and live row membership.
+    std::optional<NativePhysicsWorldCopy> copy_guarded_body_world(
+        const BoundNativeWaterToken& candidate, NativeWaterGuardedBodyReturn event,
+        NativeWaterGuardedBodyWorldStorage& storage) const noexcept;
     // Forward a call borrowed from the audited initializer slot. Only the
     // successful native return can publish the World.
     std::uint8_t forward_world_initializer(WorldInitializer original, void* owner, std::uint8_t mode,

@@ -2152,6 +2152,18 @@ std::optional<std::uint64_t> guarded_native_water_context(
     return owner;
 }
 
+bool matches_native_water_body_guard(std::uint64_t image, NativeWaterGuardedBodyReturn event,
+                                     NativeRangeReader read, void* context) noexcept
+{
+    return image == pinned_water_image && read && event.rva == guarded_water_body_return
+        && event.body && event.token_argument != max_address
+        && read_native_at<std::uint64_t>(read, context, event.stack, 0x188) == image + 0x3d0c987
+        && read_native_at<std::uint64_t>(read, context, event.stack, 0x1d8) == image + 0x5c2a2a
+        && read_native_at<std::uint64_t>(read, context, event.stack, 0x218) == image + presence_consumer_return
+        && read_native_at<std::uint8_t>(read, context, event.stack, 0x1b0) == fresh_primary_shared
+        && read_native_at<std::uint32_t>(read, context, event.tls_block, default_physics_mode_offset) == 0u;
+}
+
 std::optional<NativeWaterMembership> copy_guarded_water_body_row(
     CopiedNativeBytes world, std::uint32_t handle, std::optional<std::uint64_t> returned_body,
     NativeRangeReader read, void* context) noexcept
@@ -2175,6 +2187,40 @@ std::optional<NativeWaterMembership> copy_guarded_water_body_row(
 }
 
 } // namespace
+
+std::optional<NativePhysicsWorldCopy> NativeWaterWorldLifetimeTrace::copy_guarded_body_world(
+    NativeWaterWorldIdentity expected, NativeWaterGuardedBodyReturn event, NativeRangeReader read, void* context,
+    NativeWaterGuardedBodyWorldStorage& storage) const noexcept
+{
+    if (identity(expected.address) != expected || !matches_native_water_body_guard(image_, event, read, context)) {
+        return std::nullopt;
+    }
+
+    const auto copy = [&](std::uint64_t address, auto& bytes) {
+        return address && address <= max_address - (bytes.size() - 1)
+            && read(context, address, bytes) == bytes.size();
+    };
+    const auto context_slot = image_ + physics_context_slot;
+    const auto fallback_slot = image_ + fallback_world_slot;
+    // The guarded getter uses the published context. The initializer's owner
+    // object is unnecessary here and this frame supplies no protection for it.
+    const auto native_context = active_->context;
+    if (!copy(context_slot, storage.context_slot)
+        || value_at<std::uint64_t>(storage.context_slot, 0) != native_context
+        || !copy(native_context, storage.context)
+        || value_at<std::uint64_t>(storage.context, 0x60) != expected.address
+        || !copy(fallback_slot, storage.fallback_slot)
+        || value_at<std::uint64_t>(storage.fallback_slot, 0) != expected.address
+        || !copy(expected.address, storage.world)) {
+        return std::nullopt;
+    }
+
+    const NativePhysicsWorldCopy world{
+        expected.generation, {context_slot, storage.context_slot}, {native_context, storage.context},
+        {fallback_slot, storage.fallback_slot}, {expected.address, storage.world},
+    };
+    return matches_default_physics_world(image_, world) ? std::optional{world} : std::nullopt;
+}
 
 bool matches_native_water_guarded_presence(
     std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept
@@ -2277,17 +2323,11 @@ std::optional<NativeWaterMembership> capture_guarded_native_water_body(
     NativeRangeReader read, void* context) noexcept
 {
     const auto image = expected.token.attachment.image_base;
-    if (image != pinned_water_image || !read || result.rva != guarded_water_body_return
-        || current != expected || result.token_argument != expected.token.token
-        || result.token_argument == max_address
+    if (current != expected || result.token_argument != expected.token.token
         || ((result.token_argument & direct_token_bit) != 0
             && static_cast<std::uint32_t>(result.token_argument) != observed_handle)
-        || !result.body || !matches_bound_physics_world(expected, world)
-        || read_native_at<std::uint64_t>(read, context, result.stack, 0x188) != image + 0x3d0c987
-        || read_native_at<std::uint64_t>(read, context, result.stack, 0x1d8) != image + 0x5c2a2a
-        || read_native_at<std::uint64_t>(read, context, result.stack, 0x218) != image + presence_consumer_return
-        || read_native_at<std::uint8_t>(read, context, result.stack, 0x1b0) != fresh_primary_shared
-        || read_native_at<std::uint32_t>(read, context, result.tls_block, default_physics_mode_offset) != 0u) {
+        || !matches_bound_physics_world(expected, world)
+        || !matches_native_water_body_guard(image, result, read, context)) {
         return std::nullopt;
     }
 

@@ -616,11 +616,20 @@ bool verify_water_lifetime_source()
     constexpr std::uint64_t summer_world_stack = summer_proxy - 0x1d0;
     constexpr std::uint64_t summer_proxy_output = summer_proxy + 0x1c8, summer_world_output = summer_world_stack + 0x1e0;
     constexpr std::uint64_t summer_entries = 0x5e0000, summer_token = 0x8000000000012360;
+    constexpr std::uint64_t body_stack = 0xbc0000, tls = 0xc00000;
+    constexpr std::uint64_t page_table = 0x450000, page = 0x460000;
+    constexpr auto handle = static_cast<std::uint32_t>(token);
+    constexpr auto page_slot = page_table + (handle / 42) * 8;
+    constexpr auto body_row = page + (handle % 42) * 0xc0;
     constexpr std::string_view path = "leveldata/hda/hda_water_river_fixture.pami";
     constexpr std::array<std::uint8_t, 16> uuid{1, 2, 3, 4};
     std::array<std::uint8_t, 8> owner_slot{}, owner_table{}, context_link{}, context_slot{}, world_slot{};
     std::array<std::uint8_t, 0x68> context_bytes{};
-    std::array<std::uint8_t, 0x28> world_bytes{};
+    std::array<std::uint8_t, 0x128> world_bytes{};
+    std::array<std::uint8_t, 8> body_caller{}, body_wrapper{}, body_consumer{}, body_page{};
+    std::array<std::uint8_t, 1> body_guard{0x47};
+    std::array<std::uint8_t, 4> physics_mode{};
+    std::array<std::uint8_t, 0x8d> body_bytes{};
     std::array<std::uint8_t, 0x21c> scene_bytes{};
     std::array<std::uint8_t, 0x250> mesh_bytes{};
     std::array<std::uint8_t, 0x1e0> parent_bytes{};
@@ -645,6 +654,15 @@ bool verify_water_lifetime_source()
     put(world_bytes, 0, image_base + 0x60df460);
     put(world_bytes, 0x18, image_base + 0x60df198);
     put(world_bytes, 0x20, image_base + 0x60def90);
+    put(world_bytes, 0x40, page_table);
+    put(world_bytes, 0x124, handle);
+    put(body_caller, 0, image_base + 0x3d0c987);
+    put(body_wrapper, 0, image_base + 0x5c2a2a);
+    put(body_consumer, 0, image_base + support_primary_key_dispatch + 5);
+    put(body_page, 0, page);
+    put(body_bytes, 0x50, handle);
+    body_bytes[0x54] = 2;
+    body_bytes[0x8c] = 1;
     put(scene_bytes, 0, image_base + 0x590d1b8);
     put(scene_bytes, 0x78, scene_link);
     put(scene_bytes, 0x200, uuid);
@@ -713,18 +731,34 @@ bool verify_water_lifetime_source()
         CopiedNativeBytes{summer_proxy + 0x1b8, summer_shared_return}, CopiedNativeBytes{summer_proxy - 8, world_return},
         CopiedNativeBytes{summer_proxy_output, summer_result}, CopiedNativeBytes{summer_world_output, summer_result},
         CopiedNativeBytes{summer_entries + 8, summer_result},
+        CopiedNativeBytes{body_stack + 0x188, body_caller}, CopiedNativeBytes{body_stack + 0x1d8, body_wrapper},
+        CopiedNativeBytes{body_stack + 0x218, body_consumer}, CopiedNativeBytes{body_stack + 0x1b0, body_guard},
+        CopiedNativeBytes{tls + 0xfa4b0, physics_mode}, CopiedNativeBytes{page_slot, body_page},
+        CopiedNativeBytes{body_row, body_bytes},
     };
     struct Memory {
         std::span<const CopiedNativeBytes> ranges;
         std::atomic<unsigned> reads{0};
         std::atomic<unsigned> world_reads{0};
         std::optional<BoundNativeWaterToken> delivered;
+        unsigned full_headers = 0;
+        unsigned row_reads = 0;
+        bool short_header = false;
     } memory{ranges, 0, 0, std::nullopt};
     const auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& memory = *static_cast<Memory*>(context);
         ++memory.reads;
         if (address == image_base + 0x70ddac8 || address == image_base + 0x70dc2f0 || address == world) {
             ++memory.world_reads;
+        }
+        if (address == world && out.size() == 0x128) {
+            ++memory.full_headers;
+            if (memory.short_header) {
+                return out.size() - 1;
+            }
+        }
+        if (address == page_slot || address == body_row) {
+            ++memory.row_reads;
         }
         for (const auto& range : memory.ranges) {
             if (address < range.address || address - range.address > range.bytes.size()) {
@@ -886,6 +920,54 @@ bool verify_water_lifetime_source()
         || memory.world_reads != world_reads) {
         return false;
     }
+    const auto first_token = *memory.delivered;
+    const NativeWaterGuardedBodyReturn body_event{guarded_water_body_return, body_stack, tls, token, body_row};
+    NativeWaterGuardedBodyWorldStorage guarded_storage;
+    const auto capture_world = [&] {
+        return source.copy_guarded_body_world(first_token, body_event, guarded_storage);
+    };
+    if (memory.full_headers != 0) {
+        return false;
+    }
+    body_guard[0] = 0x43;
+    if (capture_world()) {
+        return false;
+    }
+    body_guard[0] = 0x47;
+    physics_mode[0] = 1;
+    if (capture_world()) {
+        return false;
+    }
+    physics_mode[0] = 0;
+    body_consumer[0] ^= 1;
+    if (capture_world()) {
+        return false;
+    }
+    body_consumer[0] ^= 1;
+    put(context_bytes, 0x60, world + 8);
+    if (capture_world()) {
+        return false;
+    }
+    put(context_bytes, 0x60, world);
+    put(world_slot, 0, world + 8);
+    if (capture_world() || memory.full_headers != 0 || memory.row_reads != 0) {
+        return false;
+    }
+    put(world_slot, 0, world);
+    memory.short_header = true;
+    if (capture_world() || memory.full_headers != 1) {
+        return false;
+    }
+    memory.short_header = false;
+    const auto guarded_world = capture_world();
+    if (!guarded_world || guarded_world->generation != first_token.world_generation || memory.full_headers != 2
+        || memory.row_reads != 0
+        || capture_guarded_native_water_body(first_token, first_token, *guarded_world, body_event, handle, read, &memory)
+            != NativeWaterMembership::active
+        || memory.row_reads != 2) {
+        return false;
+    }
+
     memory.delivered.reset();
     run_factory();
     emit(water_world_context_delete_call, {{2, context}});
@@ -893,7 +975,7 @@ bool verify_water_lifetime_source()
     ready();
     world_reads = memory.world_reads.load();
     finish_factory();
-    if (memory.delivered || memory.world_reads != world_reads) {
+    if (memory.delivered || capture_world() || memory.world_reads != world_reads || memory.full_headers != 2) {
         return false;
     }
     run_factory();
@@ -938,7 +1020,10 @@ bool verify_water_lifetime_source()
         return false;
     }
     std::jthread([&] { emit(water_cold_cleanup_capture, {{2, cold}}); }).join();
-    if (cold_identity() || source.copy_factory_attachment(factory) || summer_identity() != first_summer) {
+    auto retired_cold = first_token;
+    retired_cold.world_generation = 2;
+    if (cold_identity() || source.copy_factory_attachment(factory) || summer_identity() != first_summer
+        || source.copy_guarded_body_world(retired_cold, body_event, guarded_storage) || memory.full_headers != 2) {
         return false;
     }
     select();
