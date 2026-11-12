@@ -1201,16 +1201,33 @@ bool matches_native_water_attachment_registration_route(
     constexpr std::uint8_t cold_factory[]{
         0x48, 0x8b, 0xcb, 0xe8, 0x1d, 0xee, 0xff, 0xff, 0x48, 0x89, 0x83, 0xb0, 0x01, 0, 0,
     };
+    constexpr std::uint8_t helper_entry[]{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9};
+    constexpr std::uint8_t helper_first_dispatch[]{0x48, 0x8b, 0x03, 0x48, 0x8b, 0xcb, 0xff, 0x90, 0x88, 0x03, 0, 0};
+    constexpr std::uint8_t helper_second_dispatch[]{0x48, 0x8b, 0x01, 0xff, 0x90, 0x88, 0x03, 0, 0};
+    constexpr std::uint8_t summer_thunk[]{0xe9, 0xcb, 0x19, 0xf6, 0x0c};
+    constexpr std::uint8_t summer_wrapper_entry[]{0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x41, 0x20, 0x48, 0x89, 0xcb};
+    constexpr std::uint8_t summer_wrapper_tail[]{0x48, 0x89, 0xd9, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xe9, 0xd4, 0xea, 0x09, 0xf3};
+    constexpr std::uint8_t summer_entry[]{
+        0x48, 0x8b, 0xc4, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+        0x48, 0x81, 0xec, 0xc0, 0x09, 0, 0,
+    };
+    constexpr std::uint8_t summer_receiver[]{0x4c, 0x8b, 0xf9, 0x45, 0x33, 0xf6};
     const auto matches = [&]<std::size_t N>(std::uint32_t rva, const std::uint8_t (&bytes)[N]) {
         return matches_native_window(image, rva, bytes, read, context);
     };
-    const auto matches_slot = [&](std::uint64_t table, std::uint32_t rva) {
+    const auto matches_slot = [&](std::uint64_t slot_rva, std::uint32_t method) {
         std::array<std::uint8_t, 8> slot{};
-        return read(context, image + table + 0x390, slot) == slot.size()
-            && value_at<std::uint64_t>(slot, 0) == image + rva;
+        return read(context, image + slot_rva, slot) == slot.size()
+            && value_at<std::uint64_t>(slot, 0) == image + method;
     };
-    return matches_slot(scene_vtable, 0x38e9fb0) && matches_slot(cold_attachment_vtable, 0x3a040d0)
+    return matches_slot(scene_vtable + 0x390, 0x38e9fb0)
+        && matches_slot(cold_attachment_vtable + 0x390, 0x3a040d0)
+        && matches_slot(summer_attachment_vtable + 0x388, 0x3a30c30)
         && matches(0x3a040d0, cold_entry) && matches(0x3a0413b, cold_factory)
+        && matches(0x39e5890, helper_entry) && matches(0x39e58ba, helper_first_dispatch)
+        && matches(0x39e592e, helper_second_dispatch) && matches(0x3a30c30, summer_thunk)
+        && matches(0x10992600, summer_wrapper_entry) && matches(0x1099265f, summer_wrapper_tail)
+        && matches(0x3a31140, summer_entry) && matches(0x3a31181, summer_receiver)
         && matches(0x38e9fb0, scene_entry) && matches(0x38ea184, retain_and_insert)
         && matches(0x38ea1ef, registration) && matches(0x36e4960, mesh_entry)
         && matches(0x36e4999, primary) && matches(0x36e49a0, mesh_dispatch)
@@ -1239,23 +1256,37 @@ std::optional<std::uint64_t> read_native_water_mesh_registration_parent(
     return mesh;
 }
 
-std::optional<NativeWaterAttachmentRegistration> read_native_water_cold_factory_registration(
+std::optional<NativeWaterAttachmentRegistration> read_native_water_factory_registration(
     std::uint64_t image, NativeWaterFactoryAttachmentScope scope, NativeRangeReader read, void* context) noexcept
 {
-    constexpr std::uint64_t cold_saved_register = 0x20;
-    constexpr std::uint64_t scene_mesh_return = 0x78;
+    const bool cold = scope.rva == water_cold_alternate_factory_call || scope.rva == water_cold_alternate_token_store;
+    const bool summer = scope.rva == water_summer_factory_call || scope.rva == water_summer_count_increment;
+    const std::uint64_t scene_mesh_return = summer ? 0xa78 : 0x78;
     if (image != pinned_water_image || !scope.attachment || !scope.scene || !scope.stack
-        || scope.stack > max_address - scene_mesh_return
-        || (scope.rva != water_cold_alternate_factory_call && scope.rva != water_cold_alternate_token_store)) {
+        || scope.stack > max_address - scene_mesh_return || (!cold && !summer)) {
         return std::nullopt;
     }
-    // Cold preserves the Scene's RBX (the same attachment) and returns to
-    // the instruction immediately after the native attachment dispatch.
-    std::array<std::uint8_t, 16> frame{};
-    if (!copy_owned_range(read, context, scope.stack + cold_saved_register, frame)
-        || value_at<std::uint64_t>(frame, 0) != scope.attachment
-        || value_at<std::uint64_t>(frame, 8) != image + 0x38ea20f) {
-        return std::nullopt;
+    const auto return_address = [&](std::uint64_t offset) -> std::uint64_t {
+        std::array<std::uint8_t, 16> frame{};
+        if (!copy_owned_range(read, context, scope.stack + offset, frame)
+            || value_at<std::uint64_t>(frame, 0) != scope.attachment) {
+            return 0;
+        }
+        return value_at<std::uint64_t>(frame, 8);
+    };
+    if (cold) {
+        // Cold returns directly to the Scene attachment dispatch.
+        if (return_address(0x20) != image + 0x38ea20f) {
+            return std::nullopt;
+        }
+    } else {
+        // The Summer wrapper restores its own stack and tail-jumps. The
+        // factory body still returns to one of the helper's two virtual calls.
+        const auto caller = return_address(0x9f0);
+        if ((caller != image + 0x39e58c6 && caller != image + 0x39e5937)
+            || return_address(0xa20) != image + 0x38ea203) {
+            return std::nullopt;
+        }
     }
     const auto mesh = read_native_water_mesh_registration_parent(image, scope.stack + scene_mesh_return, read, context);
     return mesh ? std::optional{NativeWaterAttachmentRegistration{
@@ -1371,9 +1402,10 @@ std::optional<ObservedWaterToken> match_native_water_token_write(
     return ObservedWaterToken{selected, copy.factory_result, copy.creation_id};
 }
 
-std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
-    const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory,
-    const NativePhysicsWorldCopy& world) noexcept
+namespace {
+
+std::optional<BoundNativeWaterToken> bind_native_water_factory_identity(
+    const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory, NativeWaterWorldIdentity world) noexcept
 {
     const auto& attachment = token.attachment;
     if (factory.creation_return_rva != water_factory_world_return
@@ -1381,11 +1413,22 @@ std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
         || token.creation_id == 0 || factory.creation_id != token.creation_id
         || attachment.address == 0 || factory.attachment != attachment.address
         || attachment.generation == 0 || factory.attachment_generation != attachment.generation
-        || !matches_default_physics_world(attachment.image_base, world)
-        || world.world.address > max_address - 0x18 || factory.receiver != world.world.address + 0x18) {
+        || !world.address || !world.generation || world.address > max_address - 0x18
+        || factory.receiver != world.address + 0x18) {
         return std::nullopt;
     }
-    return BoundNativeWaterToken{token, world.world.address, world.generation};
+    return BoundNativeWaterToken{token, world.address, world.generation};
+}
+
+}  // namespace
+
+std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
+    const ObservedWaterToken& token, const NativeWaterFactoryCopy& factory,
+    const NativePhysicsWorldCopy& world) noexcept
+{
+    return matches_default_physics_world(token.attachment.image_base, world)
+        ? bind_native_water_factory_identity(token, factory, {world.world.address, world.generation})
+        : std::nullopt;
 }
 
 std::optional<BoundNativeWaterToken> current_native_water_token(
@@ -1568,7 +1611,7 @@ std::optional<NativeWaterFactoryFrame> NativeWaterFactoryTrace::frame(std::uint3
         break;
     case Stage::store:
         if (rva == pending.store_rva && stack == pending.root_stack) {
-            return NativeWaterFactoryFrame{};
+            return NativeWaterFactoryFrame{0, 0, 0, pending.world_receiver - 0x18};
         }
         break;
     }
@@ -1592,15 +1635,15 @@ bool NativeWaterFactoryTrace::dispatch_proxy(const NativeWaterFactoryDispatch& e
     return true;
 }
 
-bool NativeWaterFactoryTrace::dispatch_world(const NativeWaterFactoryDispatch& event,
-                                             const NativePhysicsWorldCopy& world) noexcept
+bool NativeWaterFactoryTrace::dispatch_world(
+    const NativeWaterFactoryDispatch& event, NativeWaterWorldIdentity world) noexcept
 {
     if (!pending_ || pending_->stage != Stage::world_call || event.rva != water_factory_world_call
         || event.stack != pending_->world_stack || event.target != image_ + default_factory_world_entry
         || event.output != event.stack + world_output_offset
         || !matches_factory_stack_word(event.caller_return, pending_->proxy_stack - 8, image_ + water_factory_proxy_return)
-        || !matches_default_physics_world(image_, world) || world.world.address > max_address - 0x18
-        || event.receiver != world.world.address + 0x18) {
+        || !world.address || !world.generation || world.address > max_address - 0x18
+        || event.receiver != world.address + 0x18) {
         report_loss();
         return false;
     }
@@ -1637,7 +1680,7 @@ bool NativeWaterFactoryTrace::receive(const NativeWaterFactoryResult& result) no
 
 std::optional<BoundNativeWaterToken> NativeWaterFactoryTrace::store(
     std::uint64_t stack, const ObservedWaterAttachment& current,
-    NativeWaterTokenWriteCopy copy, const NativePhysicsWorldCopy& world) noexcept
+    NativeWaterTokenWriteCopy copy, NativeWaterWorldIdentity world) noexcept
 {
     const auto pending = std::exchange(pending_, std::nullopt);
     if (!pending || pending->stage != Stage::store || pending->root_stack != stack
@@ -1654,7 +1697,7 @@ std::optional<BoundNativeWaterToken> NativeWaterFactoryTrace::store(
         water_factory_world_return, pending->world_receiver, pending->token,
         current.address, current.generation, creation_,
     };
-    return bind_native_water_factory_world(*token, factory, world);
+    return bind_native_water_factory_identity(*token, factory, world);
 }
 
 std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
@@ -1995,6 +2038,12 @@ void NativeWaterWorldLifetimeTrace::report_loss() noexcept
 std::optional<std::uint64_t> NativeWaterWorldLifetimeTrace::active_generation() const noexcept
 {
     return active_ ? std::optional{generation_} : std::nullopt;
+}
+
+std::optional<NativeWaterWorldIdentity> NativeWaterWorldLifetimeTrace::identity(std::uint64_t receiver) const noexcept
+{
+    return active_ && active_->address == receiver ? std::optional{NativeWaterWorldIdentity{receiver, generation_}}
+                                                   : std::nullopt;
 }
 
 std::optional<NativePhysicsWorldCopy> NativeWaterWorldLifetimeTrace::current(

@@ -2621,14 +2621,15 @@ struct WaterSourceFixture {
             water_factory_proxy_return, proxy_stack, 0, {proxy_output, token_value},
         };
         NativeWaterFactoryTrace trace(image);
+        const NativeWaterWorldIdentity world_identity{world.world.address, world.generation};
         const auto root_call = cold ? write.executed_store_rva - 5 : water_summer_factory_call;
         const auto begin = [&](std::uint32_t rva) { return trace.begin(rva, root_stack, selected.address, selected); };
         const auto prepare = [&](std::uint32_t rva) {
-            return begin(rva) && trace.dispatch_proxy(proxy) && trace.dispatch_world(dispatch, world);
+            return begin(rva) && trace.dispatch_proxy(proxy) && trace.dispatch_world(dispatch, world_identity);
         };
         const auto receive_both = [&] { return trace.receive(created) && trace.receive(forwarded); };
 
-        require(!trace.store(root_stack, selected, write, world), "token store without a native factory call was admitted");
+        require(!trace.store(root_stack, selected, write, world_identity), "token store without a native factory call was admitted");
         auto wrong_proxy = proxy;
         wrong_proxy.target = image + 0x3509190;
         require(begin(root_call) && !trace.dispatch_proxy(wrong_proxy) && !trace.dispatch_proxy(proxy),
@@ -2638,7 +2639,7 @@ struct WaterSourceFixture {
         require(begin(root_call) && !trace.dispatch_proxy(wrong_proxy), "another builder frame reached the factory");
         auto wrong_dispatch = dispatch;
         wrong_dispatch.receiver += 8;
-        require(begin(root_call) && trace.dispatch_proxy(proxy) && !trace.dispatch_world(wrong_dispatch, world),
+        require(begin(root_call) && trace.dispatch_proxy(proxy) && !trace.dispatch_world(wrong_dispatch, world_identity),
                 "an unrelated world receiver was admitted");
         auto wrong_return = created;
         wrong_return.returned_pointer += 8;
@@ -2653,31 +2654,31 @@ struct WaterSourceFixture {
         put(token_value, 0, token.token);
         auto newer_world = world;
         ++newer_world.generation;
-        require(prepare(root_call) && receive_both() && !trace.store(root_stack, selected, write, newer_world),
+        require(prepare(root_call) && receive_both() && !trace.store(root_stack, selected, write, {world_identity.address, newer_world.generation}),
                 "factory token survived same-address world replacement");
         auto newer_attachment = selected;
         ++newer_attachment.source.resource.generation;
-        require(prepare(root_call) && receive_both() && !trace.store(root_stack, newer_attachment, write, world),
+        require(prepare(root_call) && receive_both() && !trace.store(root_stack, newer_attachment, write, world_identity),
                 "factory token survived same-address PAMI replacement");
         require(prepare(root_call) && receive_both(), "factory trace did not recover after an invalid invocation");
         trace.report_loss();
-        require(!trace.store(root_stack, selected, write, world), "lost factory events admitted a token store");
+        require(!trace.store(root_stack, selected, write, world_identity), "lost factory events admitted a token store");
 
         if (cold) {
             const auto original_rva = write.executed_store_rva;
             write.executed_store_rva = original_rva == 0x3a04143 ? 0x3a03ba9 : 0x3a04143;
             put(cold_caller, 0, image + write.executed_store_rva);
             require(prepare(write.executed_store_rva - 5) && receive_both()
-                    && trace.store(root_stack, selected, write, world).has_value(),
+                    && trace.store(root_stack, selected, write, world_identity).has_value(),
                     "the other Cold callsite did not bind its executed store");
             write.executed_store_rva = original_rva;
             put(cold_caller, 0, image + original_rva);
         }
         require(prepare(root_call) && receive_both(), "exact native factory return did not reach the store");
         write.creation_id = 0;
-        const auto bound = trace.store(root_stack, selected, write, world);
+        const auto bound = trace.store(root_stack, selected, write, world_identity);
         require(bound && bound->token.attachment == selected && bound->token.token == token.token
-                && bound->token.creation_id != 0 && !trace.store(root_stack, selected, write, world),
+                && bound->token.creation_id != 0 && !trace.store(root_stack, selected, write, world_identity),
                 "exact store did not bind once to a collector-issued factory invocation");
 
         const NativeWaterOwnedTokenCopy storage{write.attachment, cold ? 0u : 1u, write.appended_token};

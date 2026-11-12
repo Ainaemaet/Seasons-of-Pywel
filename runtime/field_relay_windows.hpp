@@ -152,15 +152,16 @@ std::optional<std::array<WindowsFieldRelay, water_active_relay_count>> plan_wind
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterUpdateGatewayBinding& binding,
     NativeRangeReader read, void* context) noexcept;
 
+using WaterFactoryTokenSink = void (*)(void*, const BoundNativeWaterToken&) noexcept;
+
 struct WaterFactoryGatewaySource {
     void* context;
     NativeRangeReader read;
-    // These callbacks qualify fresh owner-protected copies for the
-    // current native event. The returned spans must remain valid until
-    // the synchronous observer finishes.
+    // The attachment requires fresh owner-protected copies. The World
+    // callback takes a base address and returns its published identity only.
     std::optional<ObservedWaterAttachment> (*attachment)(void*, NativeWaterFactoryAttachmentScope) noexcept;
-    std::optional<NativePhysicsWorldCopy> (*world)(void*) noexcept;
-    void (*deliver)(void*, const BoundNativeWaterToken&) noexcept;
+    std::optional<NativeWaterWorldIdentity> (*world)(void*, std::uint64_t) noexcept;
+    WaterFactoryTokenSink deliver;
 };
 
 class WindowsWaterFactoryGatewayBinding {
@@ -177,7 +178,7 @@ private:
     static void observe(const GatewaySnapshot*, void*) noexcept;
     bool dispatch(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
     bool receive(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
-    bool store(const GatewaySnapshot&, std::uint32_t) noexcept;
+    bool store(const GatewaySnapshot&, std::uint32_t, NativeWaterFactoryFrame) noexcept;
 
     const std::uint64_t image_;
     const std::uint32_t thread_;
@@ -236,17 +237,18 @@ public:
 
     WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
         std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
-        NativeRangeReader read, void* context, WorldEntry world_entry) noexcept;
+        NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink = nullptr) noexcept;
     WindowsWaterLifetimeSource(const WindowsWaterLifetimeSource&) = delete;
     WindowsWaterLifetimeSource& operator=(const WindowsWaterLifetimeSource&) = delete;
 
     FieldGatewayTarget target() noexcept;
+    WaterFactoryGatewaySource factory_source() noexcept;
     void report_loss() noexcept;
     // An observation can identify a candidate for a later protected copy.
     std::optional<ObservedWaterAttachment> observed_attachment(NativeWaterAttachmentRole role) const noexcept;
-    // Revalidate the registered Cold attachment while its native factory
+    // Revalidate the registered attachment while its native factory
     // callback still runs within the protected Scene and Mesh parent.
-    std::optional<ObservedWaterAttachment> copy_cold_factory(NativeWaterFactoryAttachmentScope scope) const noexcept;
+    std::optional<ObservedWaterAttachment> copy_factory_attachment(NativeWaterFactoryAttachmentScope scope) const noexcept;
     // The caller owns the current native World scope and all copied ranges.
     std::optional<NativePhysicsWorldCopy> copy_world(std::uint64_t receiver,
                                                      NativeWaterWorldOwnerStorage& storage) const noexcept;
@@ -258,6 +260,9 @@ public:
 private:
     static std::size_t read_range(void*, std::uint64_t, std::span<std::uint8_t>) noexcept;
     static void deliver(void*, const WaterLifetimeGatewayEvent&) noexcept;
+    static std::optional<ObservedWaterAttachment> factory_attachment(void*, NativeWaterFactoryAttachmentScope) noexcept;
+    static std::optional<NativeWaterWorldIdentity> factory_world(void*, std::uint64_t) noexcept;
+    static void deliver_factory_token(void*, const BoundNativeWaterToken&) noexcept;
     void select(NativeWaterMeshSelectorReturn event) noexcept;
     void register_attachment(NativeWaterAttachmentRegistration event) noexcept;
     bool matches_named(const ObservedWaterSource& source) const noexcept;
@@ -268,6 +273,7 @@ private:
     const WorldEntry world_entry_;
     const NativeRangeReader read_;
     void* const context_;
+    const WaterFactoryTokenSink factory_sink_;
     mutable std::mutex mutex_;
     NativeWaterPamiLifetimeTrace pami_;
     NativeWaterSceneLifetimeTrace scenes_;

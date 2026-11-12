@@ -400,8 +400,10 @@ void verify_water_factory_gateway_binding()
                 ++state.selections;
                 return scope.attachment == state.attachment.address ? std::optional{state.attachment} : std::nullopt;
             },
-            [](void* context) noexcept -> std::optional<NativePhysicsWorldCopy> {
-                return static_cast<Fixture*>(context)->world;
+            [](void* context, std::uint64_t receiver) noexcept -> std::optional<NativeWaterWorldIdentity> {
+                const auto& world = static_cast<Fixture*>(context)->world;
+                return receiver == world.world.address ? std::optional{NativeWaterWorldIdentity{receiver, world.generation}}
+                                                       : std::nullopt;
             },
             [](void* context, const BoundNativeWaterToken& value) noexcept {
                 static_cast<Fixture*>(context)->delivered = value;

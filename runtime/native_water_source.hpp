@@ -295,6 +295,15 @@ struct ObservedWaterToken {
 std::optional<ObservedWaterToken> match_native_water_token_write(
     const ObservedWaterAttachment& selected, const NativeWaterTokenWriteCopy& copy) noexcept;
 
+// An identity issued after the native initializer publishes its World.
+// It contains no borrowed bytes and is not a protected membership copy.
+struct NativeWaterWorldIdentity {
+    std::uint64_t address;
+    std::uint64_t generation;
+
+    bool operator==(const NativeWaterWorldIdentity&) const = default;
+};
+
 struct NativePhysicsWorldCopy {
     // One collector-issued generation per native world lifetime.
     std::uint64_t generation;
@@ -374,6 +383,7 @@ public:
 
     // Sample the generation before collecting fresh owner/world copies.
     std::optional<std::uint64_t> active_generation() const noexcept;
+    std::optional<NativeWaterWorldIdentity> identity(std::uint64_t receiver) const noexcept;
     std::optional<NativePhysicsWorldCopy> current(std::uint64_t sampled_generation,
                                                   const NativeWaterWorldOwnerCopy& copy) const noexcept;
     // Call only inside a native scope that protects the current owner and world.
@@ -456,9 +466,9 @@ struct NativeWaterFactoryAttachmentScope {
     std::uint64_t scene;
 };
 
-// The Cold alternate builder can run beneath several callers. Admit only
-// the live Scene registration frame and its known Mesh parent.
-std::optional<NativeWaterAttachmentRegistration> read_native_water_cold_factory_registration(
+// Admit the Cold alternate and Summer factory paths beneath the live
+// Scene registration and its known Mesh parent.
+std::optional<NativeWaterAttachmentRegistration> read_native_water_factory_registration(
     std::uint64_t image, NativeWaterFactoryAttachmentScope scope, NativeRangeReader read, void* context) noexcept;
 
 
@@ -466,6 +476,7 @@ struct NativeWaterFactoryFrame {
     std::uint64_t output = 0;
     std::uint64_t caller_return = 0;
     std::uint64_t cold_builder_return = 0;
+    std::uint64_t world_address = 0;
 };
 
 struct NativeWaterFactoryDispatch {
@@ -488,8 +499,9 @@ struct NativeWaterFactoryResult {
 bool matches_native_water_factory_route(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
 // One in-flight creation on a serialized observer. Dispatch copies come from
-// the live call frame and the store is witnessed executing. World and
-// attachment snapshots at entry and finish must be current for those events.
+// the live call frame and the store is witnessed executing. At dispatch and
+// store, the World identity comes from the current native initializer record.
+// Attachment copies remain scoped to the game owner at both observations.
 class NativeWaterFactoryTrace {
 public:
     explicit NativeWaterFactoryTrace(std::uint64_t image) noexcept : image_(image) {}
@@ -499,10 +511,10 @@ public:
     // These addresses are available only for the next exact native frame.
     std::optional<NativeWaterFactoryFrame> frame(std::uint32_t rva, std::uint64_t stack) const noexcept;
     bool dispatch_proxy(const NativeWaterFactoryDispatch& event) noexcept;
-    bool dispatch_world(const NativeWaterFactoryDispatch& event, const NativePhysicsWorldCopy& world) noexcept;
+    bool dispatch_world(const NativeWaterFactoryDispatch& event, NativeWaterWorldIdentity world) noexcept;
     bool receive(const NativeWaterFactoryResult& result) noexcept;
     std::optional<BoundNativeWaterToken> store(std::uint64_t stack, const ObservedWaterAttachment& current,
-                                              NativeWaterTokenWriteCopy copy, const NativePhysicsWorldCopy& world) noexcept;
+                                              NativeWaterTokenWriteCopy copy, NativeWaterWorldIdentity world) noexcept;
     void report_loss() noexcept { pending_.reset(); }
 
 private:

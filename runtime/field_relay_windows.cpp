@@ -346,7 +346,7 @@ void WindowsWaterFactoryGatewayBinding::observe(const GatewaySnapshot* snapshot,
     } else if (rva == water_factory_proxy_return || rva == water_factory_world_return) {
         accepted = binding.receive(*snapshot, rva, *frame);
     } else {
-        accepted = binding.store(*snapshot, rva);
+        accepted = binding.store(*snapshot, rva, *frame);
     }
     if (!accepted) {
         binding.trace_.report_loss();
@@ -381,7 +381,10 @@ bool WindowsWaterFactoryGatewayBinding::dispatch(
     if (!world_call) {
         return trace_.dispatch_proxy(event);
     }
-    const auto world = source_.world(source_.context);
+    if (receiver <= 0x18) {
+        return false;
+    }
+    const auto world = source_.world(source_.context, receiver - 0x18);
     return world && trace_.dispatch_world(event, *world);
 }
 
@@ -398,7 +401,8 @@ bool WindowsWaterFactoryGatewayBinding::receive(
         && trace_.receive({rva, snapshot.rsp, returned, {frame.output, token}});
 }
 
-bool WindowsWaterFactoryGatewayBinding::store(const GatewaySnapshot& snapshot, std::uint32_t rva) noexcept
+bool WindowsWaterFactoryGatewayBinding::store(
+    const GatewaySnapshot& snapshot, std::uint32_t rva, NativeWaterFactoryFrame frame) noexcept
 {
     const bool summer = rva == water_summer_count_increment;
     const auto address = snapshot.gpr[summer ? 14 : 1];
@@ -409,7 +413,7 @@ bool WindowsWaterFactoryGatewayBinding::store(const GatewaySnapshot& snapshot, s
     if (!selected || selected->address != address) {
         return false;
     }
-    const auto world = source_.world(source_.context);
+    const auto world = source_.world(source_.context, frame.world_address);
     if (!world) {
         return false;
     }
@@ -580,14 +584,54 @@ void WindowsWaterLifetimeGatewayBinding::observe(const GatewaySnapshot* snapshot
 
 WindowsWaterLifetimeSource::WindowsWaterLifetimeSource(std::uint64_t image, AuthoredWaterIdentity target,
     std::span<PamiResourceLifetime> pami_slots, std::span<NativeWaterSceneLifetimeTrace::Slot> scene_slots,
-    NativeRangeReader read, void* context, WorldEntry world_entry) noexcept
-    : image_(image), named_(target), world_entry_(world_entry), read_(read), context_(context), pami_(image, pami_slots),
-      scenes_(image, scene_slots), world_(image), binding_(image, read_range, deliver, this)
+    NativeRangeReader read, void* context, WorldEntry world_entry, WaterFactoryTokenSink factory_sink) noexcept
+    : image_(image), named_(target), world_entry_(world_entry), read_(read), context_(context),
+      factory_sink_(factory_sink), pami_(image, pami_slots), scenes_(image, scene_slots), world_(image),
+      binding_(image, read_range, deliver, this)
 {}
 
 FieldGatewayTarget WindowsWaterLifetimeSource::target() noexcept
 {
     return read_ && !named_.pami_path.empty() ? binding_.target() : FieldGatewayTarget{};
+}
+
+WaterFactoryGatewaySource WindowsWaterLifetimeSource::factory_source() noexcept
+{
+    if (!target().observe || !factory_sink_) {
+        return {};
+    }
+    return {this, read_range, factory_attachment, factory_world, deliver_factory_token};
+}
+
+std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::factory_attachment(
+    void* context, NativeWaterFactoryAttachmentScope scope) noexcept
+{
+    return static_cast<WindowsWaterLifetimeSource*>(context)->copy_factory_attachment(scope);
+}
+
+std::optional<NativeWaterWorldIdentity> WindowsWaterLifetimeSource::factory_world(
+    void* context, std::uint64_t receiver) noexcept
+{
+    const auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+    const std::lock_guard lock{source.mutex_};
+    return source.world_.identity(receiver);
+}
+
+void WindowsWaterLifetimeSource::deliver_factory_token(void* context, const BoundNativeWaterToken& token) noexcept
+{
+    const auto& source = *static_cast<WindowsWaterLifetimeSource*>(context);
+    {
+        const std::lock_guard lock{source.mutex_};
+        const auto& lifetime = token.token.attachment.role == NativeWaterAttachmentRole::cold
+            ? source.cold_ : source.summer_;
+        if (lifetime.observed() != token.token.attachment
+            || source.world_.identity(token.world) != NativeWaterWorldIdentity{token.world, token.world_generation}) {
+            return;
+        }
+    }
+    // Only scalar observations leave this callback. A later membership
+    // consumer must still qualify the token and the protected World.
+    source.factory_sink_(source.context_, token);
 }
 
 std::size_t WindowsWaterLifetimeSource::read_range(
@@ -620,26 +664,32 @@ std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::observed_atta
     return role == NativeWaterAttachmentRole::cold ? cold_.observed() : summer_.observed();
 }
 
-std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::copy_cold_factory(
+std::optional<ObservedWaterAttachment> WindowsWaterLifetimeSource::copy_factory_attachment(
     NativeWaterFactoryAttachmentScope scope) const noexcept
 {
-    const auto registered = read_native_water_cold_factory_registration(image_, scope, read_, context_);
+    const auto registered = read_native_water_factory_registration(image_, scope, read_, context_);
     if (!registered) {
         return std::nullopt;
     }
     const std::lock_guard lock{mutex_};
-    const auto expected = cold_.observed();
+    const bool summer = scope.rva == water_summer_factory_call || scope.rva == water_summer_count_increment;
+    const auto& lifetime = summer ? summer_ : cold_;
+    const auto expected = lifetime.observed();
     if (!expected || expected->address != scope.attachment || expected->source.mesh_address != registered->mesh
         || expected->source.scene_address != registered->scene) {
         return std::nullopt;
     }
     NativeWaterMeshStorage storage;
     auto refreshed = scenes_.capture_registration(*registered, pami_, read_, context_, storage);
-    if (!refreshed || !refreshed->cold || !matches_named(refreshed->source)) {
+    if (!refreshed || !matches_named(refreshed->source)) {
         return std::nullopt;
     }
-    refreshed->cold->attachment_generation = expected->generation;
-    return cold_.current(refreshed->source, *refreshed->cold);
+    auto& attachment = summer ? refreshed->summer : refreshed->cold;
+    if (!attachment) {
+        return std::nullopt;
+    }
+    attachment->attachment_generation = expected->generation;
+    return lifetime.current(refreshed->source, *attachment);
 }
 
 std::optional<NativePhysicsWorldCopy> WindowsWaterLifetimeSource::copy_world(
