@@ -364,6 +364,93 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_world_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    if (!matches_native_water_world_lifecycle_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_world_lifecycle_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_world_lifecycle_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_world_lifecycle_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x60e16a0u, 0x60e16a8u, 0x3cea3eau, water_world_initialize, 0x3cea54du,
+                           0x3cea5d8u, 0x3cea5fau, water_world_initialized, water_world_teardown_call,
+                           water_world_context_delete_call, 0x3cf018cu, 0x34eb842u, 0x34ec27cu, 0x3ce9989u}) {
+        image.alter(rva);
+        if (matches_native_water_world_lifecycle_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
+bool verify_world_lifetime()
+{
+    constexpr std::uint64_t stack = 0xb00000, owner = 0x410000, context = 0x420000, world = 0x430000;
+    std::array<std::uint8_t, 8> published_owner{}, owner_header{}, owner_context{}, context_slot{}, fallback_slot{};
+    std::array<std::uint8_t, 0x68> context_bytes{};
+    std::array<std::uint8_t, 0x128> world_bytes{};
+    const auto put = [](auto& bytes, std::size_t offset, std::uint64_t value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    put(published_owner, 0, owner);
+    put(owner_header, 0, image_base + 0x60e16a0);
+    put(owner_context, 0, context);
+    put(context_slot, 0, context);
+    put(fallback_slot, 0, world);
+    put(context_bytes, 0x60, world);
+    put(world_bytes, 0, image_base + 0x60df460);
+    put(world_bytes, 0x18, image_base + 0x60df198);
+    put(world_bytes, 0x20, image_base + 0x60def90);
+    const NativeWaterWorldOwnerCopy copies{
+        {image_base + 0x70ddac8, published_owner}, {owner, owner_header}, {owner + 0x340, owner_context},
+        {99, {image_base + 0x70dc2f0, context_slot}, {context, context_bytes},
+         {image_base + 0x71ac260, fallback_slot}, {world, world_bytes}},
+    };
+
+    NativeWaterWorldLifetimeTrace trace(image_base);
+    const NativeWaterWorldLifecycleBoundary enter{water_world_initialize, stack, owner};
+    const NativeWaterWorldLifecycleBoundary complete{water_world_initialized, stack - 0x138, owner};
+    const NativeWaterWorldLifecycleBoundary teardown{water_world_teardown_call, stack, owner};
+    const NativeWaterWorldLifecycleBoundary delete_context{water_world_context_delete_call, stack, context};
+    if (trace.complete(complete, copies) || trace.active_generation() || trace.current(0, copies)
+        || !trace.begin(enter)
+        || trace.complete({complete.rva, complete.stack + 8, owner}, copies)
+        || trace.complete(complete, copies) || !trace.begin(enter)) {
+        return false;
+    }
+    put(owner_context, 0, context + 8);
+    if (trace.complete(complete, copies) || trace.active_generation()) {
+        return false;
+    }
+
+    put(owner_context, 0, context);
+    if (!trace.begin(enter) || !trace.complete(complete, copies) || trace.active_generation() != 1
+        || trace.retire({teardown.rva, stack, owner + 8})) {
+        return false;
+    }
+    const auto first = trace.current(1, copies);
+    if (!first || first->generation != 1 || first->world.address != world || trace.current(99, copies)) {
+        return false;
+    }
+    put(fallback_slot, 0, world + 8);
+    if (trace.current(1, copies)) {
+        return false;
+    }
+
+    put(fallback_slot, 0, world);
+    if (!trace.retire(teardown) || trace.active_generation() || trace.current(1, copies)
+        || !trace.begin(enter) || !trace.complete(complete, copies) || trace.active_generation() != 2
+        || trace.current(1, copies) || !trace.current(2, copies)
+        || !trace.retire(delete_context) || trace.current(2, copies)
+        || !trace.begin(enter) || trace.begin(enter) || trace.complete(complete, copies)
+        || !trace.begin(enter) || !trace.complete(complete, copies) || !trace.current(3, copies)) {
+        return false;
+    }
+    trace.report_loss();
+    return !trace.active_generation() && !trace.current(3, copies);
+}
+
 bool verify_queued_removal_route(ImageFile& image, NonExecutingImage& mapped)
 {
     const auto disk = inspect_native_water_queued_removal_route(image_base, ImageFile::read_image, &image);
@@ -974,6 +1061,14 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_world_lifecycle_route(image, mapped)) {
+        std::puts("The pinned native world lifecycle route did not match.");
+        return 15;
+    }
+    if (!verify_world_lifetime()) {
+        std::puts("The native world lifetime generation checks failed.");
+        return 16;
     }
     if (!verify_membership_route(image, mapped) || !verify_guarded_presence()) {
         std::puts("The native membership table or default-world shared guard did not match.");

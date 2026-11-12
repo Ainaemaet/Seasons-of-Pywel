@@ -114,6 +114,56 @@ struct NativePhysicsWorldCopy {
     CopiedNativeBytes world;
 };
 
+inline constexpr std::uint32_t water_world_initialize = 0x3ce9ad0;
+inline constexpr std::uint32_t water_world_initialized = 0x3ceafe1;
+inline constexpr std::uint32_t water_world_teardown_call = 0x3ce9162;
+inline constexpr std::uint32_t water_world_context_delete_call = 0x3d25bb8;
+
+struct NativeWaterWorldLifecycleBoundary {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t receiver;
+};
+
+struct NativeWaterWorldOwnerCopy {
+    CopiedNativeBytes published_owner;
+    CopiedNativeBytes owner;
+    CopiedNativeBytes context_link;
+    NativePhysicsWorldCopy physics;
+};
+
+bool matches_native_water_world_lifecycle_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Serialized callbacks from the qualified lifecycle sites. Copies must be
+// owned by the caller for the current observation. A generation describes
+// the observed lifetime and does not retain any native object or byte range.
+class NativeWaterWorldLifetimeTrace {
+public:
+    explicit NativeWaterWorldLifetimeTrace(std::uint64_t image) noexcept : image_(image) {}
+
+    bool begin(NativeWaterWorldLifecycleBoundary event) noexcept;
+    bool complete(NativeWaterWorldLifecycleBoundary event, const NativeWaterWorldOwnerCopy& copy) noexcept;
+    bool retire(NativeWaterWorldLifecycleBoundary event) noexcept;
+    void report_loss() noexcept;
+
+    // Sample the generation before collecting fresh owner/world copies.
+    std::optional<std::uint64_t> active_generation() const noexcept;
+    std::optional<NativePhysicsWorldCopy> current(std::uint64_t sampled_generation,
+                                                  const NativeWaterWorldOwnerCopy& copy) const noexcept;
+
+private:
+    struct World {
+        std::uint64_t owner;
+        std::uint64_t context;
+        std::uint64_t address;
+    };
+    const std::uint64_t image_;
+    std::uint64_t generation_ = 0;
+    std::optional<NativeWaterWorldLifecycleBoundary> pending_;
+    std::optional<World> active_;
+};
+
 struct NativeWaterFactoryCopy {
     std::uint32_t creation_return_rva;
     std::uint64_t receiver;
