@@ -30,11 +30,11 @@ bool append_water_probe_report(const std::filesystem::path& file, std::string_vi
     const auto remaining = sizeof(line) - static_cast<std::size_t>(base);
     const auto tail = counts
         ? std::snprintf(line + base, remaining,
-              " presence_default=%u/%u presence_alternate=%u/%u presence_guarded=%u/%u active=%u/%u",
+              " presence_default=%u/%u presence_alternate=%u/%u presence_guarded=%u/%u active=%u/%u shape_body_pairs=%u",
               counts->presence[0].negative, counts->presence[0].positive,
               counts->presence[1].negative, counts->presence[1].positive,
               counts->presence[2].negative, counts->presence[2].positive,
-              counts->active.negative, counts->active.positive)
+              counts->active.negative, counts->active.positive, counts->shape_body_pairs)
         : 0;
     if (tail < 0 || static_cast<std::size_t>(tail) >= remaining) {
         return false;

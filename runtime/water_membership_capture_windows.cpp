@@ -9,6 +9,7 @@
 #include <limits>
 #include <mutex>
 #include <type_traits>
+#include <utility>
 
 namespace pywel {
 namespace {
@@ -16,17 +17,23 @@ namespace {
 template<bool active>
 std::uint8_t forward_membership(void* receiver, std::uint64_t token);
 
-struct InvocationCounts {
-    static constexpr std::uint32_t sealed = std::uint32_t{1} << 31;
-    static_assert(water_membership_count_limit < sealed);
+const void* forward_shape_body(void* receiver, std::uint64_t token);
 
+constexpr std::uint32_t sealed = std::uint32_t{1} << 31;
+static_assert(water_membership_count_limit < sealed);
+
+void record_count(std::atomic<std::uint32_t>& count) noexcept
+{
+    auto previous = count.load(std::memory_order_relaxed);
+    while (previous < water_membership_count_limit
+           && !count.compare_exchange_strong(previous, previous + 1, std::memory_order_relaxed)) {
+    }
+}
+
+struct InvocationCounts {
     void record(std::uint8_t answer) noexcept
     {
-        auto& count = answers[answer];
-        auto previous = count.load(std::memory_order_relaxed);
-        while (previous < water_membership_count_limit
-               && !count.compare_exchange_strong(previous, previous + 1, std::memory_order_relaxed)) {
-        }
+        record_count(answers[answer]);
     }
 
     void stop() noexcept
@@ -46,16 +53,33 @@ struct InvocationCounts {
 };
 
 using WaterMembershipMethod = std::uint8_t (*)(void*, std::uint64_t);
+using WaterBodyMethod = const void* (*)(void*, std::uint64_t);
 
-std::array<WindowsImageDispatchEntry, 4> membership_entries(const NativeWaterMembershipRoute& route) noexcept
+struct ShapeCall {
+    std::uintptr_t receiver;
+    std::uint64_t token;
+    std::uintptr_t return_slot;
+
+    bool operator==(const ShapeCall&) const = default;
+};
+
+// The pinned positive branch calls the getter next from the same frame.
+// These values are used only for equality and never dereferenced here.
+constinit thread_local ShapeCall active_shape_call{};
+
+std::array<WindowsImageDispatchEntry, 6> membership_entries(const NativeWaterMembershipRoute& route) noexcept
 {
     auto* const presence = reinterpret_cast<void*>(route.presence_entry);
     auto* const active = reinterpret_cast<void*>(route.active_entry);
     auto* const presence_forward = reinterpret_cast<void*>(forward_membership<false>);
     auto* const active_forward = reinterpret_cast<void*>(forward_membership<true>);
+    auto* const body = reinterpret_cast<void*>(route.body_entry);
+    auto* const body_forward = reinterpret_cast<void*>(forward_shape_body);
     return {{
         {route.presence_slots[0], presence, presence_forward}, {route.active_slots[0], active, active_forward},
-        {route.presence_slots[1], presence, presence_forward}, {route.active_slots[1], active, active_forward}
+        {route.body_slots[0], body, body_forward},
+        {route.presence_slots[1], presence, presence_forward}, {route.active_slots[1], active, active_forward},
+        {route.body_slots[1], body, body_forward}
     }};
 }
 
@@ -91,6 +115,7 @@ struct Capture {
     std::atomic_bool sampling = false;
     std::array<InvocationCounts, 3> presence_counts;
     InvocationCounts active_counts;
+    std::atomic<std::uint32_t> shape_body_pairs{};
 };
 
 static_assert(std::is_trivially_destructible_v<Capture>);
@@ -110,7 +135,30 @@ std::uint8_t forward_membership(void* receiver, std::uint64_t token)
     if (sampling) {
         state.record<active>(caller, answer);
     }
+    if constexpr (active) {
+        active_shape_call = {};
+        if (sampling && answer == 1 && caller == state.image + state.route.active_return
+            && state.shape_body_pairs.load(std::memory_order_relaxed) < water_membership_count_limit) {
+            active_shape_call = ShapeCall{reinterpret_cast<std::uintptr_t>(receiver), token,
+                                          reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress())};
+        }
+    }
     return answer;
+}
+
+const void* forward_shape_body(void* receiver, std::uint64_t token)
+{
+    auto& state = *published.load(std::memory_order_acquire);
+    const auto method = reinterpret_cast<WaterBodyMethod>(state.route.body_entry);
+    const auto pending = std::exchange(active_shape_call, ShapeCall{});
+    const auto body = method(receiver, token);
+    if (pending.return_slot && body && state.sampling.load(std::memory_order_acquire)
+        && reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == state.image + state.route.body_return
+        && pending == ShapeCall{reinterpret_cast<std::uintptr_t>(receiver), token,
+                                reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress())}) {
+        record_count(state.shape_body_pairs);
+    }
+    return body;
 }
 
 }  // namespace
@@ -118,7 +166,7 @@ std::uint8_t forward_membership(void* receiver, std::uint64_t token)
 bool install_windows_water_membership_capture(std::uint64_t image, const NativeWaterMembershipRoute& route)
 {
     const std::lock_guard lock(control);
-    if (capture) {
+    if (capture || !route.active_return || !route.body_return) {
         return false;
     }
 
@@ -144,6 +192,7 @@ bool stop_windows_water_membership_capture()
         counts.stop();
     }
     capture->active_counts.stop();
+    capture->shape_body_pairs.fetch_or(sealed, std::memory_order_relaxed);
     return capture->slots.restore();
 }
 
@@ -158,6 +207,7 @@ std::optional<WaterMembershipCaptureCounts> windows_water_membership_counts() no
         counts.presence[index] = state->presence_counts[index].copy();
     }
     counts.active = state->active_counts.copy();
+    counts.shape_body_pairs = state->shape_body_pairs.load(std::memory_order_relaxed) & ~sealed;
     return counts;
 }
 

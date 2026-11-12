@@ -52,6 +52,7 @@ constexpr std::uint32_t shape_active_return = 0x3cbcd71;
 constexpr std::uint32_t shape_body_return = 0x3cbcd8d;
 constexpr std::uint32_t shape_dispatch_call = 0x3cbcdb1;
 constexpr std::uint32_t body_resolver_return = 0x3ccfe92;
+constexpr std::uint32_t world_body_entry = 0x3ccfe70;
 constexpr std::uint64_t shape_dispatch_table_slot = 0x704f550;
 constexpr std::uint32_t water_query_return = 0x7d80a7;
 constexpr std::uint32_t water_hit_converter_return = 0x3cfc743;
@@ -614,6 +615,7 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
     constexpr std::uint64_t alternate_membership_vtable = 0x56b9c78;
     constexpr std::uint64_t presence_offset = 0x70;
     constexpr std::uint64_t active_offset = 0x78;
+    constexpr std::uint64_t body_offset = 0x80;
     constexpr std::array<std::uint32_t, 3> presence_returns{
         presence_default_return, presence_alternate_return, presence_guarded_return
     };
@@ -630,6 +632,14 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48, 0x8b, 0xce,
         0xff, 0x50, 0x78, 0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0x00, 0x00
     };
+    constexpr std::uint8_t body_dispatch[]{
+        0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48, 0x8b, 0xce,
+        0xff, 0x90, 0x80, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x70, 0x78
+    };
+    constexpr std::uint8_t body_entry_tail[]{
+        0x48, 0x8b, 0x4b, 0x20, 0x44, 0x2b, 0xc8, 0x49, 0x63, 0xc1, 0x48, 0x8d, 0x04, 0x40,
+        0x48, 0xc1, 0xe0, 0x06, 0x48, 0x03, 0x04, 0xd1, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3
+    };
     constexpr std::uint8_t predicate_entry[]{
         0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9
     };
@@ -644,8 +654,9 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
         return matches_native_window(image, rva, expected, read, context);
     };
     if (!matches(0x452fe1d, publish_alternate) || !matches(0x3cf0160, publish_default)
-        || !matches(0x3cbcd60, active_dispatch)
+        || !matches(0x3cbcd60, active_dispatch) || !matches(active_shape_return_positive, body_dispatch)
         || !matches(world_presence_entry, predicate_entry) || !matches(world_active_entry, predicate_entry)
+        || !matches(world_body_entry, predicate_entry) || !matches(0x3ccfec0, body_entry_tail)
         || !matches(0x3ccff6b, presence_checks) || !matches(0x3cd0008, active_checks)) {
         return std::nullopt;
     }
@@ -658,14 +669,18 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
     const NativeWaterMembershipRoute route{
         {image + world_membership_vtable + presence_offset, image + alternate_membership_vtable + presence_offset},
         {image + world_membership_vtable + active_offset, image + alternate_membership_vtable + active_offset},
-        image + world_presence_entry, image + world_active_entry, presence_returns, shape_active_return
+        image + world_presence_entry, image + world_active_entry, presence_returns, shape_active_return,
+        {image + world_membership_vtable + body_offset, image + alternate_membership_vtable + body_offset},
+        image + world_body_entry, shape_body_return
     };
-    static_assert(active_offset == presence_offset + sizeof(std::uint64_t));
+    constexpr auto word = sizeof(std::uint64_t);
+    static_assert(active_offset == presence_offset + word && body_offset == active_offset + word);
     for (const auto slot : route.presence_slots) {
-        std::array<std::uint8_t, 2 * sizeof(std::uint64_t)> methods{};
+        std::array<std::uint8_t, 3 * word> methods{};
         if (read(context, slot, methods) != methods.size()
             || value_at<std::uint64_t>(methods, 0) != route.presence_entry
-            || value_at<std::uint64_t>(methods, sizeof(std::uint64_t)) != route.active_entry) {
+            || value_at<std::uint64_t>(methods, word) != route.active_entry
+            || value_at<std::uint64_t>(methods, 2 * word) != route.body_entry) {
             return std::nullopt;
         }
     }

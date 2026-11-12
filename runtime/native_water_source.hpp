@@ -165,6 +165,9 @@ struct NativeWaterMembershipRoute {
     std::uint64_t active_entry;
     std::array<std::uint32_t, 3> presence_returns;
     std::uint32_t active_return;
+    std::array<std::uint64_t, 2> body_slots;
+    std::uint64_t body_entry;
+    std::uint32_t body_return;
 
     bool operator==(const NativeWaterMembershipRoute&) const = default;
 };

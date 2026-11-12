@@ -43,9 +43,9 @@ private:
     bool restore_protection(Page& page) const noexcept;
 
     const std::uint64_t image_;
-    std::array<Slot, 4> slots_{};
+    std::array<Slot, 6> slots_{};
     const std::size_t slot_count_;
-    std::array<Page, 4> pages_{};
+    std::array<Page, 6> pages_{};
     std::uint32_t page_bytes_ = 0;
 };
 

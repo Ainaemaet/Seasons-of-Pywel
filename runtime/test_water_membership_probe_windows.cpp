@@ -55,9 +55,9 @@ int wmain(int argc, wchar_t** argv)
     input.close();
     if (lines.find("phase=route-verified elapsed_ms=0\r\n") == std::string::npos
         || lines.find("phase=sample elapsed_ms=30000 presence_default=1/2 presence_alternate=3/4"
-                      " presence_guarded=5/6 active=7/8\r\n") == std::string::npos
+                      " presence_guarded=5/6 active=7/8 shape_body_pairs=0\r\n") == std::string::npos
         || lines.find("phase=sample elapsed_ms=90000 presence_default=1/2 presence_alternate=3/4"
-                      " presence_guarded=5/6 active=7/8 selected_actor=17/19\r\n") == std::string::npos) {
+                      " presence_guarded=5/6 active=7/8 shape_body_pairs=0 selected_actor=17/19\r\n") == std::string::npos) {
         return 8;
     }
     std::filesystem::resize_file(report, 64 * 1024);

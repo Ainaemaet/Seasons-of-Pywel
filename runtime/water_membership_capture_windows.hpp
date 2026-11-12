@@ -14,6 +14,7 @@ struct WaterMembershipInvocationCounts {
 struct WaterMembershipCaptureCounts {
     std::array<WaterMembershipInvocationCounts, 3> presence;
     WaterMembershipInvocationCounts active;
+    std::uint32_t shape_body_pairs = 0;
 
     bool operator==(const WaterMembershipCaptureCounts&) const = default;
 };
@@ -24,7 +25,8 @@ inline constexpr std::uint32_t water_membership_count_limit = 1024;
 std::optional<NativeWaterMembershipRoute> inspect_current_water_membership_route();
 
 // The caller qualifies the mapped-image route first. One diagnostic can be
-// installed per process. Sampling retains no native receiver or token.
+// installed per process. The active and getter callbacks compare temporary
+// identities on the same thread. Only counts are exposed.
 bool install_windows_water_membership_capture(std::uint64_t image, const NativeWaterMembershipRoute& route);
 
 // Stop sampling and restore the exact original entries. On a conflict the

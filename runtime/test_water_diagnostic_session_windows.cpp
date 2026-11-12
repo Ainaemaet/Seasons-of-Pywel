@@ -330,13 +330,16 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
         || disk->active_slots != std::array{image_base + 0x60df008, image_base + 0x56b9cf0}
         || disk->presence_entry != image_base + 0x3ccfef0 || disk->active_entry != image_base + 0x3ccff90
         || disk->presence_returns != std::array{0x3509875u, 0x350988bu, 0x3509a55u}
-        || disk->active_return != 0x3cbcd71
+        || disk->active_return != 0x3cbcd71 || disk->body_return != 0x3cbcd8d
+        || disk->body_slots != std::array{image_base + 0x60df010, image_base + 0x56b9cf8}
+        || disk->body_entry != image_base + 0x3ccfe70
         || inspect_native_water_membership_route(image_base + 0x1000, ImageFile::read_image, &image)
         || inspect_native_water_membership_route(image_base, nullptr, nullptr)) {
         return false;
     }
     for (const auto rva : {0x60df000u, 0x60df008u, 0x56b9ce8u, 0x56b9cf0u, 0x452fe24u, 0x3cf0167u,
-                           0x3509872u, 0x3509888u, 0x3509a52u, 0x3cbcd6eu, 0x3ccff6bu, 0x3cd0016u}) {
+                           0x3509872u, 0x3509888u, 0x3509a52u, 0x3cbcd6eu, 0x3ccff6bu, 0x3cd0016u,
+                           0x60df010u, 0x56b9cf8u, 0x3cbcd87u, 0x3ccfe70u, 0x3ccfed2u}) {
         image.alter(rva);
         if (inspect_native_water_membership_route(image_base, ImageFile::read_image, &image)) {
             return false;
