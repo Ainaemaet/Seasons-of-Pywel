@@ -239,6 +239,20 @@ bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,
                                          const NativePhysicsWorldCopy& world,
                                          const NativeWaterQueuedRemovalCopy& copy) noexcept;
 
+struct NativeWaterQueuedRemovalScope {
+    // Entry return slot of the concrete removal callback, before its prologue.
+    std::uint64_t return_slot;
+    std::uint64_t tls_vector;
+};
+
+// Identify the normal mode-zero queue call under its outer exclusive scope.
+// The provider owns the copied ranges. This witness is not row lifetime or
+// evidence that the removal took effect.
+bool matches_native_water_queued_removal_scope(
+    const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world,
+    const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+    NativeRangeReader read, void* context) noexcept;
+
 inline constexpr std::uint32_t active_shape_predicate_entry = 0x3ccff96;
 inline constexpr std::uint32_t active_shape_predicate_row = 0x3cd0016;
 inline constexpr std::uint32_t active_shape_return_positive = 0x3cbcd79;

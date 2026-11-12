@@ -737,35 +737,38 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
 
 namespace {
 
+template<class Value>
+std::optional<Value> read_native_at(NativeRangeReader read, void* context,
+                                    std::uint64_t base, std::uint64_t offset = 0) noexcept
+{
+    std::array<std::uint8_t, sizeof(Value)> bytes{};
+    if (!base || base > max_address - offset - (bytes.size() - 1)
+        || read(context, base + offset, bytes) != bytes.size()) {
+        return std::nullopt;
+    }
+    return value_at<Value>(bytes, 0);
+}
+
+bool matches_default_physics_tls(NativeRangeReader read, void* context, std::uint64_t vector) noexcept
+{
+    constexpr std::uint64_t default_mode_offset = 0xfa3e0 + 0xd0;
+    const auto tls = read_native_at<std::uint64_t>(read, context, vector);
+    return tls && read_native_at<std::uint32_t>(read, context, *tls, default_mode_offset) == 0u;
+}
+
 std::optional<std::uint64_t> guarded_native_water_context(
     std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept
 {
     constexpr std::uint64_t descriptor_offset = 0x178;
-    constexpr std::uint64_t default_mode_offset = 0xfa3e0 + 0xd0;
     constexpr std::uint8_t fresh_primary_shared = 0x47;
-    if (image != pinned_water_image || !read || !call.return_slot || !call.tls_vector || call.receiver <= 0x20) {
+    if (image != pinned_water_image || !read || call.receiver <= 0x20
+        || read_native_at<std::uint64_t>(read, context, call.return_slot) != image + presence_guarded_return
+        || read_native_at<std::uint8_t>(read, context, call.return_slot, descriptor_offset) != fresh_primary_shared
+        || !matches_default_physics_tls(read, context, call.tls_vector)) {
         return std::nullopt;
     }
-
-    const auto copy = [&]<typename Value>(std::uint64_t base, std::uint64_t offset = 0) -> std::optional<Value> {
-        std::array<std::uint8_t, sizeof(Value)> bytes{};
-        if (!base || base > max_address - offset - (bytes.size() - 1)
-            || read(context, base + offset, bytes) != bytes.size()) {
-            return std::nullopt;
-        }
-        return value_at<Value>(bytes, 0);
-    };
-
-    if (copy.operator()<std::uint64_t>(call.return_slot) != image + presence_guarded_return
-        || copy.operator()<std::uint8_t>(call.return_slot, descriptor_offset) != fresh_primary_shared) {
-        return std::nullopt;
-    }
-    const auto tls = copy.operator()<std::uint64_t>(call.tls_vector);
-    if (!tls || copy.operator()<std::uint32_t>(*tls, default_mode_offset) != 0u) {
-        return std::nullopt;
-    }
-    const auto owner = copy.operator()<std::uint64_t>(image + physics_context_slot);
-    if (!owner || copy.operator()<std::uint64_t>(*owner, 0x60) != call.receiver - 0x20) {
+    const auto owner = read_native_at<std::uint64_t>(read, context, image + physics_context_slot);
+    if (!owner || read_native_at<std::uint64_t>(read, context, *owner, 0x60) != call.receiver - 0x20) {
         return std::nullopt;
     }
     return owner;
@@ -933,6 +936,43 @@ std::optional<ObservedNativeWaterRow> read_active_row(NativeWaterActivePredicate
 }
 
 }  // namespace
+
+bool matches_native_water_queued_removal_scope(
+    const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world,
+    const NativeWaterQueuedRemovalCopy& command, NativeWaterQueuedRemovalScope scope,
+    NativeRangeReader read, void* context) noexcept
+{
+    constexpr std::uint64_t interpreter_return_offset = 8 + 0x8 + 0xd0;
+    constexpr std::uint64_t manager_return_offset = interpreter_return_offset + 8 + 0x38 + 0x340;
+    constexpr std::uint64_t saved_owner_offset = manager_return_offset - 0x30;
+    constexpr std::uint64_t descriptor_offset = manager_return_offset + 8 + 0x278;
+    constexpr std::uint8_t fresh_primary_and_secondary_exclusive = 0xe5;
+    const auto image = token.token.attachment.image_base;
+    const auto stack = scope.return_slot;
+    if (image != pinned_water_image || !read || !stack || stack > max_address - descriptor_offset
+        || !matches_native_water_queued_removal(token, world, command)
+        || !matches_stack_return(image, stack, {0x452a121}, read, context)
+        || !matches_stack_return(image, stack + interpreter_return_offset, {0x34ed787}, read, context)
+        || !matches_stack_return(image, stack + manager_return_offset, {0x3cec5a1}, read, context)
+        || read_native_at<std::uint8_t>(read, context, stack, descriptor_offset) != fresh_primary_and_secondary_exclusive
+        || !matches_default_physics_tls(read, context, scope.tls_vector)) {
+        return false;
+    }
+
+    const auto owner = read_native_at<std::uint64_t>(read, context, stack, saved_owner_offset);
+    if (!owner || !*owner || read_native_at<std::uint64_t>(read, context, image + physics_owner_slot) != *owner
+        || read_native_at<std::uint64_t>(read, context, *owner) != image + physics_owner_vtable
+        || read_native_at<std::uint64_t>(read, context, *owner, 0x340) != world.context.address
+        || read_native_at<std::uint64_t>(read, context, image + physics_context_slot) != world.context.address
+        || read_native_at<std::uint64_t>(read, context, world.context.address, 0x60) != world.world.address) {
+        return false;
+    }
+
+    // The manager retains this world before publication. These copied fields
+    // confirm a reference exists in the observation, without taking one.
+    return value_at<std::uint64_t>(world.world.bytes, 8) != 0
+        && value_at<std::int64_t>(world.world.bytes, 0x10) > 0;
+}
 
 bool NativeWaterActiveBodyTrace::begin(
     NativeWaterActivePredicateEntry entry, const BoundNativeWaterToken& token) noexcept

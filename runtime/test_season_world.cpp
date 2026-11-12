@@ -1883,6 +1883,69 @@ struct WaterSourceFixture {
         require(!match_native_water_token_write(summer_identity, invalid), "Summer invalid sentinel admitted");
     }
 
+    void verify_queued_removal_scope(const BoundNativeWaterToken& token, NativePhysicsWorldCopy world,
+                                     const NativeWaterQueuedRemovalCopy& command) const
+    {
+        constexpr std::uint64_t stack = 0x910000, tls_vector = 0x920000, tls = 0x930000;
+        constexpr std::uint64_t owner = 0x940000;
+        const auto image = token.token.attachment.image_base;
+        std::array<std::uint8_t, 0x128> world_bytes{};
+        std::ranges::copy(world.world.bytes.first(world_bytes.size()), world_bytes.begin());
+        world.world.bytes = world_bytes;
+        put(world_bytes, 8, std::uint64_t{0x950000});
+        put(world_bytes, 0x10, std::uint64_t{2});
+        std::array values{
+            std::pair{stack, image + 0x452a121},
+            std::pair{stack + 0xe0, image + 0x34ed787},
+            std::pair{stack + 0x460, image + 0x3cec5a1},
+            std::pair{stack + 0x6e0, std::uint64_t{0xe5}},
+            std::pair{tls_vector, tls},
+            std::pair{tls + 0xfa4b0, std::uint64_t{0}},
+            std::pair{stack + 0x430, owner},
+            std::pair{image + 0x70ddac8, owner},
+            std::pair{owner, image + 0x60e16a0},
+            std::pair{owner + 0x340, world.context.address},
+            std::pair{image + 0x70dc2f0, world.context.address},
+            std::pair{world.context.address + 0x60, world.world.address}
+        };
+        const auto read = [](void* context, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+            const auto& ranges = *static_cast<decltype(values)*>(context);
+            const auto found = std::ranges::find_if(ranges, [at](const auto& entry) { return entry.first == at; });
+            if (found == ranges.end() || bytes.size() > sizeof(found->second)) {
+                return 0;
+            }
+            std::memcpy(bytes.data(), &found->second, bytes.size());
+            return bytes.size();
+        };
+        const auto matches = [&] {
+            return matches_native_water_queued_removal_scope(token, world, command, {stack, tls_vector},
+                                                            read, &values);
+        };
+        require(matches(), "default queued removal under the owner gate was refused");
+        for (auto& [address, contents] : values) {
+            const auto saved_address = address;
+            ++address;
+            require(!matches(), "queued removal accepted a missing native scope range");
+            address = saved_address;
+            const auto saved_contents = contents;
+            ++contents;
+            require(!matches(), "queued removal accepted a changed native scope value");
+            contents = saved_contents;
+        }
+        // Teardown drives the same manager with mode zero from a different return.
+        values[2].second = image + 0x3ce976e;
+        require(!matches(), "teardown manager call admitted as an ordinary queue update");
+        values[2].second = image + 0x3cec5a1;
+        values[3].second = 0x61;
+        require(!matches(), "inherited outer lock admitted as fresh exclusive ownership");
+        values[3].second = 0xe5;
+        put(world_bytes, 0x10, std::uint64_t{0});
+        require(!matches(), "world without a positive reference count was accepted");
+        put(world_bytes, 0x10, std::uint64_t{2});
+        put(world_bytes, 8, std::uint64_t{0});
+        require(!matches(), "world with reference counting disabled was accepted");
+    }
+
     void verify_queued_removal(const BoundNativeWaterToken& token, const NativePhysicsWorldCopy& world) const
     {
         constexpr std::uint64_t record_address = 0x370000;
@@ -1898,6 +1961,7 @@ struct WaterSourceFixture {
             return matches_native_water_queued_removal(token, world, candidate);
         };
         require(matches(command), "exact native queued removal was refused");
+        verify_queued_removal_scope(token, world, command);
         command.lane = record[0x10] = 1;
         require(matches(command), "second native queued removal lane was refused");
         record[0x10] = 0;
