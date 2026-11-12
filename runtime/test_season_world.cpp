@@ -1837,6 +1837,57 @@ struct WaterSourceFixture {
         parent_path = path;
     }
 
+    void verify_scene_lifetime()
+    {
+        std::array<std::uint8_t, 0x10> owner_link{};
+        std::array<std::uint8_t, 0x16> owner_header{};
+        const NativeWaterSceneOwnerCopy owner{copy.scene, {0x1e0000, owner_link}, {0x1f0028, owner_header}};
+        put(scene, 0x78, owner.link.address);
+        put(owner_link, 8, owner.header.address);
+        const auto scene_address = copy.scene.address;
+        const auto destination = scene_address + 0x78;
+        constexpr std::uint64_t stack = 0xa10000;
+        const NativeWaterSceneBoundary store{water_scene_owner_store, stack, scene_address};
+        const NativeWaterSceneBoundary owner_retained{water_scene_owner_retained, stack, scene_address};
+        const NativeWaterSceneBoundary removed{water_scene_remove, stack, scene_address};
+        const NativeWaterSceneBoundary destroyed{water_scene_destroy, stack, scene_address};
+
+        NativeWaterSceneLifetimeTrace trace(copy.image_base);
+        require(!trace.complete(owner_retained, owner), "Scene continuation without a store admitted");
+        require(!trace.begin(store, destination + 8, owner.link.address), "wrong Scene owner slot admitted");
+        require(trace.begin(store, destination, owner.link.address), "Scene owner store refused");
+        require(!trace.complete({owner_retained.rva, stack + 8, scene_address}, owner), "different owner assignment frame admitted");
+        require(!trace.complete(owner_retained, owner), "consumed owner assignment reused");
+
+        require(trace.begin(store, destination, owner.link.address), "Scene retry refused");
+        require(trace.complete(owner_retained, owner) && trace.active_generation() == 1, "Scene lifetime was not issued");
+        const auto first = trace.current(1, copy, owner.link, owner.header);
+        require(first && first->scene_generation == 1 && first->resource == retained.resource,
+                "Scene generation did not flow through named PAMI source decoding");
+        require(!trace.current(copy.scene_generation, copy, owner.link, owner.header), "caller Scene generation admitted");
+        owner_header[0x15] = 1;
+        require(!trace.current(1, copy, owner.link, owner.header), "retired stream owner admitted");
+        owner_header[0x15] = 0;
+        require(!trace.retire({removed.rva, stack, scene_address + 8}), "unrelated Scene retired the active Scene");
+        require(trace.retire(removed) && !trace.current(1, copy, owner.link, owner.header), "Scene removal kept a stale lease");
+
+        require(trace.begin(store, destination, owner.link.address) && trace.complete(owner_retained, owner)
+                && trace.active_generation() == 2, "same-address Scene did not receive a fresh generation");
+        require(!trace.current(1, copy, owner.link, owner.header), "previous generation survived Scene reuse");
+        require(!trace.begin(store, destination, 0) && !trace.active_generation(), "cleared owner retained a generation");
+        require(trace.begin(store, destination, owner.link.address) && trace.complete(owner_retained, owner)
+                && trace.active_generation() == 3, "reassigned owner did not issue a fresh generation");
+        require(trace.retire(destroyed) && !trace.active_generation(), "Scene destructor kept the generation");
+        require(trace.begin(store, destination, owner.link.address)
+                && !trace.begin(store, destination, owner.link.address) && !trace.complete(owner_retained, owner),
+                "reentered Scene assignment was not discarded");
+        require(trace.begin(store, destination, owner.link.address) && trace.complete(owner_retained, owner),
+                "fresh owner after a failed assignment refused");
+        trace.report_loss();
+        require(!trace.current(4, copy, owner.link, owner.header), "lost Scene observation kept its source");
+        put(scene, 0x78, std::uint64_t{0});
+    }
+
     void verify_attachment_selection(const AuthoredWaterAsset& asset, const DeliveredWaterAsset& delivery)
     {
         std::array<std::uint8_t, 0x250> selected_mesh{};
@@ -4721,6 +4772,7 @@ void verify(std::span<const std::uint32_t> climate)
         {0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0}
     };
     WaterSourceFixture source_fixture(nas);
+    source_fixture.verify_scene_lifetime();
     const auto decoded_source = decode_native_water_source(source_fixture.copy);
     require(decoded_source && decoded_source->scene_uuid == nas.scene_uuid
             && decoded_source->pami_path == nas.pami_path, "failed to decode the known Nas River source");

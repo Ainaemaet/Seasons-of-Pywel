@@ -364,6 +364,25 @@ bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
     return true;
 }
 
+bool verify_scene_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    if (!matches_native_water_scene_lifecycle_route(image_base, ImageFile::read_image, &image)
+        || !matches_native_water_scene_lifecycle_route(image_base, NonExecutingImage::read_image, &mapped)
+        || matches_native_water_scene_lifecycle_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || matches_native_water_scene_lifecycle_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x590d1b8u, 0x590d5b8u, 0x38ea9fcu, water_scene_owner_store, water_scene_owner_retained,
+                           0x3df53e4u, 0x3df7507u, 0x3e44dd5u, water_scene_remove, water_scene_destroy}) {
+        image.alter(rva);
+        if (matches_native_water_scene_lifecycle_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
 bool verify_world_lifecycle_route(ImageFile& image, NonExecutingImage& mapped)
 {
     if (!matches_native_water_world_lifecycle_route(image_base, ImageFile::read_image, &image)
@@ -1061,6 +1080,10 @@ int wmain(int argc, wchar_t** argv)
     NonExecutingImage mapped;
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
+    }
+    if (!verify_scene_lifecycle_route(image, mapped)) {
+        std::puts("The pinned native Scene owner and retirement route did not match.");
+        return 17;
     }
     if (!verify_world_lifecycle_route(image, mapped)) {
         std::puts("The pinned native world lifecycle route did not match.");

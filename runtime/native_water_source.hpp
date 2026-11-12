@@ -51,6 +51,58 @@ struct ObservedWaterSource {
     }
 };
 
+inline constexpr std::uint32_t water_scene_owner_store = 0x38eaa09;
+inline constexpr std::uint32_t water_scene_owner_retained = 0x38eaa1e;
+inline constexpr std::uint32_t water_scene_remove = 0x3de6500;
+inline constexpr std::uint32_t water_scene_destroy = 0x50c8c0;
+
+struct NativeWaterSceneBoundary {
+    std::uint32_t rva;
+    std::uint64_t stack;
+    std::uint64_t scene;
+};
+
+struct NativeWaterSceneOwnerCopy {
+    CopiedNativeBytes scene;
+    CopiedNativeBytes link;
+    CopiedNativeBytes header;
+};
+
+bool matches_native_water_scene_lifecycle_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Tracks one streamed Scene from serialized native owner events. The caller
+// protects the live ranges while copying. Only scalar identities are kept.
+class NativeWaterSceneLifetimeTrace {
+public:
+    explicit NativeWaterSceneLifetimeTrace(std::uint64_t image) noexcept : image_(image) {}
+
+    bool begin(NativeWaterSceneBoundary event, std::uint64_t destination, std::uint64_t link) noexcept;
+    bool complete(NativeWaterSceneBoundary event, const NativeWaterSceneOwnerCopy& owner) noexcept;
+    bool retire(NativeWaterSceneBoundary event) noexcept;
+    void report_loss() noexcept;
+
+    std::optional<std::uint64_t> active_generation() const noexcept;
+    std::optional<ObservedWaterSource> current(std::uint64_t sampled_generation, NativeWaterSourceCopy source,
+                                               CopiedNativeBytes link, CopiedNativeBytes header) const noexcept;
+
+private:
+    struct Pending {
+        NativeWaterSceneBoundary event;
+        std::uint64_t link;
+    };
+    struct Scene {
+        std::uint64_t address;
+        std::uint64_t link;
+        std::uint64_t owner;
+    };
+
+    const std::uint64_t image_;
+    std::uint64_t generation_ = 0;
+    std::optional<Pending> pending_;
+    std::optional<Scene> active_;
+};
+
 enum class NativeWaterAttachmentRole { cold, summer };
 
 struct NativeWaterAttachmentCopy {
