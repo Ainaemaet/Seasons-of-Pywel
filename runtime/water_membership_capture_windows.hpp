@@ -1,0 +1,34 @@
+#pragma once
+
+#include "native_water_source.hpp"
+
+namespace pywel {
+
+struct WaterMembershipInvocationCounts {
+    std::uint32_t negative;
+    std::uint32_t positive;
+
+    bool operator==(const WaterMembershipInvocationCounts&) const = default;
+};
+
+struct WaterMembershipCaptureCounts {
+    std::array<WaterMembershipInvocationCounts, 3> presence;
+    WaterMembershipInvocationCounts active;
+
+    bool operator==(const WaterMembershipCaptureCounts&) const = default;
+};
+
+inline constexpr std::uint32_t water_membership_count_limit = 1024;
+
+// The caller qualifies the mapped-image route first. One diagnostic can be
+// installed per process. Sampling retains no native receiver or token.
+bool install_windows_water_membership_capture(std::uint64_t image, const NativeWaterMembershipRoute& route);
+
+// Stop sampling and restore the exact original entries. On a conflict the
+// remaining forwarders stay callable and restoration can be retried.
+bool stop_windows_water_membership_capture();
+
+// Each counter is independent and saturates at water_membership_count_limit.
+std::optional<WaterMembershipCaptureCounts> windows_water_membership_counts() noexcept;
+
+}  // namespace pywel
