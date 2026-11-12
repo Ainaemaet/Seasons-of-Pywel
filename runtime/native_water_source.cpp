@@ -321,27 +321,48 @@ bool matches_bound_physics_world(const BoundNativeWaterToken& token, const Nativ
         && present(world.world, 0x128);
 }
 
+bool contains_water_body_index(CopiedNativeBytes world, std::uint32_t index) noexcept
+{
+    constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
+    const auto last = value_at<std::uint32_t>(world.bytes, 0x124);
+    return index != world_body_index_mask && last != empty_world && index <= last;
+}
+
+std::optional<std::uint64_t> water_body_page_slot(CopiedNativeBytes world, std::uint32_t index) noexcept
+{
+    const auto table = value_at<std::uint64_t>(world.bytes, 0x40);
+    const auto offset = static_cast<std::uint64_t>(index / world_bodies_per_page) * sizeof(std::uint64_t);
+    if (table == 0 || table > max_address - offset - (sizeof(std::uint64_t) - 1)) {
+        return std::nullopt;
+    }
+    return table + offset;
+}
+
+std::optional<std::uint64_t> water_body_row_address(CopiedNativeBytes page_slot, std::uint32_t index) noexcept
+{
+    const auto page = value_at<std::uint64_t>(page_slot.bytes, 0);
+    const auto offset = (index % world_bodies_per_page) * world_body_stride;
+    if (page == 0 || page > max_address - offset - 0x8c) {
+        return std::nullopt;
+    }
+    return page + offset;
+}
+
 std::optional<NativeWaterMembership> read_water_body_row(
     std::uint32_t handle, bool active_check, CopiedNativeBytes world,
     CopiedNativeBytes page_pointer, CopiedNativeBytes body_copy) noexcept
 {
-    constexpr auto empty_world = std::numeric_limits<std::uint32_t>::max();
     const auto index = handle & world_body_index_mask;
-    const auto last = value_at<std::uint32_t>(world.bytes, 0x124);
-    if (index == world_body_index_mask || last == empty_world || index > last) {
+    if (!contains_water_body_index(world, index)) {
         return NativeWaterMembership::absent;
     }
 
-    const auto table = value_at<std::uint64_t>(world.bytes, 0x40);
-    const auto page_offset = static_cast<std::uint64_t>(index / world_bodies_per_page) * sizeof(std::uint64_t);
-    if (table == 0 || table > max_address - page_offset - 7
-        || !present(page_pointer, 8) || page_pointer.address != table + page_offset) {
+    const auto slot = water_body_page_slot(world, index);
+    if (!slot || page_pointer.address != *slot || !present(page_pointer, sizeof(std::uint64_t))) {
         return std::nullopt;
     }
-    const auto page = value_at<std::uint64_t>(page_pointer.bytes, 0);
-    const auto body_offset = (index % world_bodies_per_page) * world_body_stride;
-    if (page == 0 || page > max_address - body_offset - 0x8c
-        || !present(body_copy, active_check ? 0x8d : 0x55) || body_copy.address != page + body_offset) {
+    const auto address = water_body_row_address(page_pointer, index);
+    if (!address || body_copy.address != *address || !present(body_copy, active_check ? 0x8d : 0x55)) {
         return std::nullopt;
     }
 
@@ -714,14 +735,16 @@ std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
     return route;
 }
 
-bool matches_native_water_guarded_presence(
+namespace {
+
+std::optional<std::uint64_t> guarded_native_water_context(
     std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept
 {
     constexpr std::uint64_t descriptor_offset = 0x178;
     constexpr std::uint64_t default_mode_offset = 0xfa3e0 + 0xd0;
     constexpr std::uint8_t fresh_primary_shared = 0x47;
     if (image != pinned_water_image || !read || !call.return_slot || !call.tls_vector || call.receiver <= 0x20) {
-        return false;
+        return std::nullopt;
     }
 
     const auto copy = [&]<typename Value>(std::uint64_t base, std::uint64_t offset = 0) -> std::optional<Value> {
@@ -735,14 +758,25 @@ bool matches_native_water_guarded_presence(
 
     if (copy.operator()<std::uint64_t>(call.return_slot) != image + presence_guarded_return
         || copy.operator()<std::uint8_t>(call.return_slot, descriptor_offset) != fresh_primary_shared) {
-        return false;
+        return std::nullopt;
     }
     const auto tls = copy.operator()<std::uint64_t>(call.tls_vector);
     if (!tls || copy.operator()<std::uint32_t>(*tls, default_mode_offset) != 0u) {
-        return false;
+        return std::nullopt;
     }
     const auto owner = copy.operator()<std::uint64_t>(image + physics_context_slot);
-    return owner && copy.operator()<std::uint64_t>(*owner, 0x60) == call.receiver - 0x20;
+    if (!owner || copy.operator()<std::uint64_t>(*owner, 0x60) != call.receiver - 0x20) {
+        return std::nullopt;
+    }
+    return owner;
+}
+
+} // namespace
+
+bool matches_native_water_guarded_presence(
+    std::uint64_t image, NativeWaterGuardedPresenceCall call, NativeRangeReader read, void* context) noexcept
+{
+    return guarded_native_water_context(image, call, read, context).has_value();
 }
 
 std::optional<NativeWaterMembership> match_native_water_membership(
@@ -805,6 +839,45 @@ std::optional<NativeWaterMembership> read_copied_native_water_membership(
         return std::nullopt;
     }
     return read_water_body_row(*handle, true, world.world, snapshot.page_pointer, snapshot.body);
+}
+
+std::optional<NativeWaterMembership> replay_guarded_native_water_membership(
+    const BoundNativeWaterToken& expected, const std::optional<BoundNativeWaterToken>& current,
+    const NativePhysicsWorldCopy& world, NativeWaterGuardedPresenceResult result,
+    NativeRangeReader read, void* context) noexcept
+{
+    if (current != expected || result.token_argument != expected.token.token
+        || (result.token_argument & direct_token_bit) == 0 || result.token_argument == max_address
+        || !matches_bound_physics_world(expected, world)
+        || result.call.receiver <= 0x20 || result.call.receiver - 0x20 != world.world.address
+        || guarded_native_water_context(expected.token.attachment.image_base, result.call, read, context)
+            != world.context.address) {
+        return std::nullopt;
+    }
+
+    const auto index = static_cast<std::uint32_t>(result.token_argument) & world_body_index_mask;
+    if (!contains_water_body_index(world.world, index)) {
+        return result.present ? std::nullopt : std::optional{NativeWaterMembership::absent};
+    }
+
+    const auto slot = water_body_page_slot(world.world, index);
+    std::array<std::uint8_t, sizeof(std::uint64_t)> page_bytes{};
+    if (!slot || read(context, *slot, page_bytes) != page_bytes.size()) {
+        return std::nullopt;
+    }
+
+    const CopiedNativeBytes page{*slot, page_bytes};
+    const auto row = water_body_row_address(page, index);
+    std::array<std::uint8_t, 0x8d> row_bytes{};
+    if (!row || read(context, *row, row_bytes) != row_bytes.size()) {
+        return std::nullopt;
+    }
+
+    const auto membership = read_copied_native_water_membership(expected, {{}, {}, page, {*row, row_bytes}}, world);
+    if (!membership || result.present != (*membership != NativeWaterMembership::absent)) {
+        return std::nullopt;
+    }
+    return membership;
 }
 
 bool matches_native_water_queued_removal(const BoundNativeWaterToken& token,

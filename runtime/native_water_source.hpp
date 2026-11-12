@@ -209,6 +209,20 @@ std::optional<NativeWaterMembership> read_copied_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipSnapshot& snapshot,
     const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterGuardedPresenceResult {
+    NativeWaterGuardedPresenceCall call;
+    std::uint64_t token_argument;
+    bool present;
+};
+
+// Replay a direct-token result against a protected copy provider. The current
+// binding, world copy and all provider ranges must belong to the same native
+// observation. The guard check alone cannot supply that lifetime.
+std::optional<NativeWaterMembership> replay_guarded_native_water_membership(
+    const BoundNativeWaterToken& expected, const std::optional<BoundNativeWaterToken>& current,
+    const NativePhysicsWorldCopy& world, NativeWaterGuardedPresenceResult result,
+    NativeRangeReader read, void* context) noexcept;
+
 struct NativeWaterQueuedRemovalCopy {
     std::uint32_t dispatch_call_rva;
     std::uint64_t receiver;

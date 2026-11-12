@@ -354,12 +354,20 @@ bool verify_guarded_presence()
 {
     constexpr std::uint64_t stack = 0xa20000, vector = 0xa40000, tls = 0xb20000;
     constexpr std::uint64_t owner = 0x420000, world = 0x450000;
+    constexpr std::uint64_t table = 0x460000, page = 0x470000, row = page + 0x180;
+    constexpr std::uint32_t handle = 0x1200002c;
+    constexpr std::uint64_t token = (std::uint64_t{1} << 63) | handle;
     struct Fixture {
         std::uint64_t caller = image_base + 0x3509a55;
         std::uint8_t descriptor = 0x47;
         std::uint32_t mode = 0;
         std::uint64_t owner_value = owner;
         unsigned world_reads = 0;
+        std::uint64_t page_address = page;
+        std::array<std::uint8_t, 0x8d> body{};
+        std::size_t row_size = body.size();
+        unsigned page_reads = 0;
+        unsigned body_reads = 0;
     } fixture;
     const auto read = [](void* context, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
         auto& f = *static_cast<Fixture*>(context);
@@ -386,7 +394,16 @@ bool verify_guarded_presence()
             ++f.world_reads;
             return copy(f.owner_value);
         }
-        return at == owner + 0x60 ? copy(world) : 0;
+        if (at == table + 8) {
+            ++f.page_reads;
+            return copy(f.page_address);
+        }
+        if (at == row && bytes.size() == f.body.size()) {
+            ++f.body_reads;
+            std::memcpy(bytes.data(), f.body.data(), f.row_size);
+            return f.row_size;
+        }
+        return at == owner + 0x60 || at == owner + 0x68 ? copy(world) : 0;
     };
     constexpr NativeWaterGuardedPresenceCall call{stack, vector, world + 0x20};
     if (!matches_native_water_guarded_presence(image_base, call, read, &fixture) || fixture.world_reads != 1) {
@@ -415,7 +432,115 @@ bool verify_guarded_presence()
         return false;
     }
     fixture.owner_value = 0;
-    return !matches_native_water_guarded_presence(image_base, call, read, &fixture);
+    if (matches_native_water_guarded_presence(image_base, call, read, &fixture)) {
+        return false;
+    }
+    fixture.owner_value = owner;
+
+    const auto put = [](auto& bytes, std::size_t offset, auto value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    std::array<std::uint8_t, 8> context_slot{}, fallback_slot{};
+    std::array<std::uint8_t, 0x68> context{};
+    std::array<std::uint8_t, 0x128> world_bytes{};
+    put(context_slot, 0, owner);
+    put(fallback_slot, 0, world);
+    put(context, 0x60, world);
+    put(world_bytes, 0, image_base + 0x60df460);
+    put(world_bytes, 0x18, image_base + 0x60df198);
+    put(world_bytes, 0x20, image_base + 0x60def90);
+    put(world_bytes, 0x40, table);
+    put(world_bytes, 0x124, std::uint32_t{44});
+    put(fixture.body, 0x50, handle);
+    fixture.body[0x54] = 2;
+    fixture.body[0x8c] = 1;
+    const NativePhysicsWorldCopy world_copy{
+        7, {image_base + 0x70dc2f0, context_slot}, {owner, context},
+        {image_base + 0x71ac260, fallback_slot}, {world, world_bytes}
+    };
+    const BoundNativeWaterToken expected{
+        {{NativeWaterAttachmentRole::cold, image_base, 0x481000, 3, {{0x482000, 1}, 0x483000, 2, 0x484000}},
+         token, 5},
+        world, world_copy.generation
+    };
+    NativeWaterGuardedPresenceResult result{call, token, true};
+    auto current = std::optional{expected};
+    auto copied_world = world_copy;
+    const auto replay = [&] {
+        return replay_guarded_native_water_membership(expected, current, copied_world, result, read, &fixture);
+    };
+    ++copied_world.generation;
+    if (replay()) {
+        return false;
+    }
+    copied_world = world_copy;
+    ++current->token.attachment.source.scene_generation;
+    if (replay()) {
+        return false;
+    }
+    current = expected;
+    ++current->token.attachment.generation;
+    if (replay()) {
+        return false;
+    }
+    current.reset();
+    if (replay()) {
+        return false;
+    }
+    current = expected;
+    result.token_argument ^= std::uint64_t{1} << 49;
+    if (replay()) {
+        return false;
+    }
+    result.token_argument = token;
+    fixture.owner_value += 8;
+    if (replay()) {
+        return false;
+    }
+    fixture.owner_value = owner;
+    fixture.descriptor = 0x43;
+    if (replay() || fixture.page_reads != 0 || fixture.body_reads != 0) {
+        return false;
+    }
+
+    fixture.descriptor = 0x47;
+    if (replay() != NativeWaterMembership::active || fixture.page_reads != 1 || fixture.body_reads != 1) {
+        return false;
+    }
+    fixture.body[0x8c] = 0;
+    if (replay() != NativeWaterMembership::present) {
+        return false;
+    }
+    result.present = false;
+    if (replay()) {
+        return false;
+    }
+    put(fixture.body, 0x50, handle ^ 0x01000000u);
+    if (replay() != NativeWaterMembership::absent) {
+        return false;
+    }
+    result.present = true;
+    if (replay()) {
+        return false;
+    }
+    put(fixture.body, 0x50, handle);
+    --fixture.row_size;
+    if (replay()) {
+        return false;
+    }
+    const auto row_reads = fixture.body_reads;
+    fixture.page_address = 0;
+    if (replay() || fixture.body_reads != row_reads) {
+        return false;
+    }
+    put(world_bytes, 0x124, std::uint32_t{43});
+    const auto page_reads = fixture.page_reads;
+    if (replay()) {
+        return false;
+    }
+    result.present = false;
+    return replay() == NativeWaterMembership::absent
+        && fixture.page_reads == page_reads && fixture.body_reads == row_reads;
 }
 
 bool verify_actor_retention_route(ImageFile& image, NonExecutingImage& mapped)
@@ -772,7 +897,7 @@ int wmain(int argc, wchar_t** argv)
         return 6;
     }
     std::puts("Verified both native membership tables, body getter and shared guard against disk and mapped bytes.");
-    std::puts("Verified fresh default-world guarded presence and refusal of failed, inherited and alternate guards.");
+    std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
