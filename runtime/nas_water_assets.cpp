@@ -1,6 +1,9 @@
 #include "nas_water_assets.hpp"
 
+#include "native_bytes.hpp"
+
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -40,9 +43,9 @@ static_assert(water_physics.size() == solid_physics.size());
 // 3739 to the present StaticMesh collision group on this exact input.
 constexpr std::size_t group_offset = 3739;
 
-std::uint64_t fingerprint(std::span<const std::uint8_t> bytes)
+std::uint64_t fingerprint(std::span<const std::uint8_t> bytes,
+                          std::uint64_t hash = 0xcbf29ce484222325)
 {
-    std::uint64_t hash = 0xcbf29ce484222325;
     for (const auto byte : bytes) {
         hash = (hash ^ byte) * 0x100000001b3;
     }
@@ -52,6 +55,54 @@ std::uint64_t fingerprint(std::span<const std::uint8_t> bytes)
 std::string_view view(std::span<const std::uint8_t> bytes)
 {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+// The retained WaterResources and WaterPrefab builders isolate each family
+// under a content-derived name and only substitute the two explicit paths.
+constexpr auto resource_root = "pywel/"sv;
+constexpr auto water_directory = "water/v1/"sv;
+constexpr auto prefab_pami = "object/00_common/water/watertile_03_ice.pami"sv;
+constexpr auto original_mesh = "leveldata/hda/hda_55a3878b7a6f005440.pam"sv;
+constexpr std::array geometry_sources{
+    original_mesh,
+    "leveldata/hda/hda_55a3878b7a6f005440.pamlod"sv,
+    "leveldata/hda/hda_55a3878b7a6f005440.hkx"sv,
+};
+constexpr auto pami_file = "surface.pami"sv;
+static_assert(resource_root.size() + water_directory.size() + 16 + 1 + pami_file.size()
+              == prefab_pami.size());
+
+NasWaterResourceFamily build_family(
+    std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
+    std::span<const std::uint8_t> prefab, std::size_t mesh_at, std::size_t prefab_at)
+{
+    char hash[17];
+    const auto key = fingerprint(meshinfo, fingerprint(pami, fingerprint(prefab)));
+    std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(key));
+
+    std::string relative(water_directory);
+    relative.append(hash).push_back('/');
+    const auto folder = std::string(resource_root) + relative;
+    const auto binary_folder = std::string(resource_root) + "bin__/" + relative;
+
+    NasWaterResourceFamily family;
+    family.prefab_path = folder + "surface.prefab";
+    family.prefab_binary = {binary_folder + "surface.prefab", {prefab.begin(), prefab.end()}};
+    family.pami.path = folder + std::string(pami_file);
+    family.meshinfo = {
+        binary_folder + "hda_55a3878b7a6f005440.meshinfo", {meshinfo.begin(), meshinfo.end()},
+    };
+    for (std::size_t i = 0; i < geometry_sources.size(); ++i) {
+        const auto source = geometry_sources[i];
+        family.geometry[i] = {folder + std::string(source.substr(source.rfind('/') + 1)), source};
+    }
+
+    std::string instance(view(pami));
+    instance.replace(mesh_at, original_mesh.size(), family.geometry.front().path);
+    family.pami.bytes.assign(instance.begin(), instance.end());
+    std::copy(family.pami.path.begin(), family.pami.path.end(),
+              family.prefab_binary.bytes.begin() + prefab_at);
+    return family;
 }
 
 }  // namespace
@@ -87,6 +138,44 @@ std::optional<NasSolidWaterAssets> prepare_nas_solid_water_assets(
     std::copy(frozen_trigger.begin(), frozen_trigger.end(), result.meshinfo.begin() + trigger);
     result.meshinfo[group_offset] = 0;
     return result;
+}
+
+std::optional<NasWaterResourcePair> prepare_nas_water_resource_pair(
+    std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
+    std::span<const std::uint8_t> prefab)
+{
+    if (prefab.size() != 1877 || fingerprint(prefab) != 0x7ab384714fba539f) {
+        return std::nullopt;
+    }
+
+    const auto prefab_view = view(prefab);
+    const auto prefab_at = prefab_view.find(prefab_pami);
+    if (prefab_at == std::string_view::npos || prefab_at < sizeof(std::uint32_t)
+        || native_bytes::value_at<std::uint32_t>(prefab, prefab_at - sizeof(std::uint32_t))
+            != prefab_pami.size()
+        || prefab_view.find(prefab_pami, prefab_at + 1) != std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    const auto solid = prepare_nas_solid_water_assets(pami, meshinfo);
+    if (!solid) {
+        return std::nullopt;
+    }
+
+    const auto liquid_mesh = view(pami).find(original_mesh);
+    const auto solid_mesh = view(solid->pami).find(original_mesh);
+    if (liquid_mesh == std::string_view::npos || solid_mesh == std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    auto pair = NasWaterResourcePair{
+        build_family(pami, meshinfo, prefab, liquid_mesh, prefab_at),
+        build_family(solid->pami, solid->meshinfo, prefab, solid_mesh, prefab_at),
+    };
+    if (pair.liquid.pami.path == pair.solid.pami.path) {
+        return std::nullopt;
+    }
+    return pair;
 }
 
 }  // namespace pywel
