@@ -115,6 +115,17 @@ void WindowsWaterDiagnosticBindings::deliver_selection(void* context, ObservedNa
     static_cast<WindowsWaterDiagnosticBindings*>(context)->diagnostic_.selected(actor);
 }
 
+WaterSelectedActorObserver WindowsWaterDiagnosticBindings::selection_observer() noexcept
+{
+    return {this, [](void* context) noexcept {
+        return admit_selection(context, GetCurrentThreadId(), nullptr);
+    }, [](void* context, ObservedNativeSelectedActor actor) noexcept {
+        if (admit_selection(context, GetCurrentThreadId(), nullptr)) {
+            deliver_selection(context, actor);
+        }
+    }};
+}
+
 std::optional<WaterDiagnosticCounts> WindowsWaterDiagnosticBindings::counts() const noexcept
 {
     if (GetCurrentThreadId() != thread_.load(std::memory_order_relaxed)) {

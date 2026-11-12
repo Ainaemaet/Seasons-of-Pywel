@@ -47,13 +47,19 @@ bool increment_if_open(std::atomic<std::uint32_t>& counter) noexcept
 }
 
 struct Capture {
-    Capture(std::uint64_t base, const NativeSelectedActorRetentionRoute& checked) noexcept
-        : image(base), route(checked), slots(base, actor_entries(checked)) {}
+    Capture(std::uint64_t base, const NativeSelectedActorRetentionRoute& checked,
+            WaterSelectedActorObserver target) noexcept
+        : image(base), route(checked), observer(target), slots(base, actor_entries(checked)) {}
+
+    void sample(NativeSelectedActorRetainedCall call, bool deliver) noexcept;
+    void observe(NativeSelectedActorRetainedCall call) noexcept;
 
     const std::uint64_t image;
     const NativeSelectedActorRetentionRoute route;
+    const WaterSelectedActorObserver observer;
     WindowsImageDispatchSlots slots;
     std::atomic_bool sampling = false;
+    std::atomic<std::uint32_t> observer_state{};
     std::atomic<std::uint32_t> checked{};
     std::atomic<std::uint32_t> selected{};
 };
@@ -72,6 +78,37 @@ bool selected_parent(const Capture& state, std::uint64_t return_slot) noexcept
         && native_bytes::value_at<std::uint64_t>(address, 0) == state.image + state.route.selection_return;
 }
 
+void Capture::sample(NativeSelectedActorRetainedCall call, bool deliver) noexcept
+{
+    if ((!deliver && checked.load(std::memory_order_relaxed) >= water_selected_actor_capture_limit)
+        || !selected_parent(*this, call.return_slot)) {
+        return;
+    }
+    const auto counted = increment_if_open(checked);
+    if (!counted && !deliver) {
+        return;
+    }
+    const auto actor = match_native_selected_actor_retained_call(image, route, call, copy_current_process_bytes, nullptr);
+    if (actor) {
+        if (counted) {
+            increment_if_open(selected);
+        }
+        if (deliver) {
+            observer.deliver(observer.context, *actor);
+        }
+    }
+}
+
+void Capture::observe(NativeSelectedActorRetainedCall call) noexcept
+{
+    if (!observer.deliver || !increment_if_open(observer_state)) {
+        sample(call, false);
+        return;
+    }
+    sample(call, observer.accept(observer.context));
+    observer_state.fetch_sub(1, std::memory_order_release);
+}
+
 std::uint8_t forward_retain(void* actor, std::uint32_t operation, std::uint32_t mask)
 {
     auto& state = *published.load(std::memory_order_acquire);
@@ -80,30 +117,24 @@ std::uint8_t forward_retain(void* actor, std::uint32_t operation, std::uint32_t 
         && reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == state.image + state.route.retain_return
         && operation == 4 && mask == 0x10;
     const auto answer = native(actor, operation, mask);
-    if (eligible && answer == 1 && state.checked.load(std::memory_order_relaxed) < water_selected_actor_capture_limit) {
-        const auto return_slot = reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
-        if (selected_parent(state, return_slot) && increment_if_open(state.checked)) {
-            const NativeSelectedActorRetainedCall call{
-                return_slot, reinterpret_cast<std::uintptr_t>(actor), operation, mask, answer
-            };
-            if (match_native_selected_actor_retained_call(state.image, state.route, call,
-                                                           copy_current_process_bytes, nullptr)) {
-                increment_if_open(state.selected);
-            }
-        }
+    if (eligible && answer == 1) {
+        state.observe({reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress()),
+                       reinterpret_cast<std::uintptr_t>(actor), operation, mask, answer});
     }
     return answer;
 }
 
 }  // namespace
 
-bool install_windows_water_selected_actor_capture(std::uint64_t image, const NativeSelectedActorRetentionRoute& route)
+bool install_windows_water_selected_actor_capture(
+    std::uint64_t image, const NativeSelectedActorRetentionRoute& route, WaterSelectedActorObserver observer)
 {
     const std::lock_guard lock(control);
-    if (capture || !image || !route.retain_return || !route.selection_return) {
+    if (capture || !image || !route.retain_return || !route.selection_return
+        || static_cast<bool>(observer.accept) != static_cast<bool>(observer.deliver)) {
         return false;
     }
-    auto& state = capture.emplace(image, route);
+    auto& state = capture.emplace(image, route, observer);
     published.store(&state, std::memory_order_release);
     if (!state.slots.install()) {
         return false;
@@ -121,7 +152,10 @@ bool stop_windows_water_selected_actor_capture()
     capture->sampling.store(false, std::memory_order_release);
     capture->checked.fetch_or(sealed, std::memory_order_relaxed);
     capture->selected.fetch_or(sealed, std::memory_order_relaxed);
-    return capture->slots.restore();
+    // Cached forwarders can still call the native method. Once sealed, they
+    // cannot acquire the observer context, even if they sampled earlier.
+    const auto in_flight = capture->observer_state.fetch_or(sealed, std::memory_order_acq_rel);
+    return capture->slots.restore() && (in_flight & ~sealed) == 0;
 }
 
 std::optional<WaterSelectedActorCaptureCounts> windows_water_selected_actor_counts() noexcept

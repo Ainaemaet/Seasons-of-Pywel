@@ -1,6 +1,7 @@
 #pragma once
 
 #include "field_relay_windows.hpp"
+#include "water_selected_actor_capture_windows.hpp"
 
 #include <atomic>
 
@@ -20,6 +21,9 @@ public:
 
     FieldGatewayTarget update_target() noexcept { return update_.target(); }
     FieldGatewayTarget selection_target() noexcept { return selection_.target(); }
+    // Use this observer when selection comes from the native data table.
+    // Stop the table capture before releasing this binding.
+    WaterSelectedActorObserver selection_observer() noexcept;
     std::optional<WaterDiagnosticCounts> counts() const noexcept;
     // A management thread can request and take a single copied result.
     // Requests coalesce, and the observing thread never waits for a reader.
