@@ -622,6 +622,13 @@ std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_win
     return generate_relay_plan(plan_water_factory_relays, image, placements, target, read, context);
 }
 
+std::optional<std::array<WindowsFieldRelay, water_factory_slot_relay_count>> plan_windows_water_factory_slot_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept
+{
+    return generate_relay_plan(plan_water_factory_slot_relays, image, placements, target, read, context);
+}
+
 FieldGatewayTarget WindowsWaterLifetimeGatewayBinding::target() noexcept
 {
     return image_ == 0x140000000 && read_ && deliver_ ? FieldGatewayTarget{observe, this} : FieldGatewayTarget{};

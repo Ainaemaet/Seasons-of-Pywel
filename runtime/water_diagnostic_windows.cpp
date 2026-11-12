@@ -200,41 +200,73 @@ std::optional<std::array<WindowsFieldRelay, water_transport_relay_count>> Window
     std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
     NativeRangeReader read_code, void* code_context) noexcept
 {
-    if (placements.size() != water_transport_relay_count || !lifetime_
-        || factory.image_ != image_ || factory.source_ != lifetime_->factory_source() || !valid_gateway_placements(placements)) {
+    std::array<WindowsFieldRelay, water_transport_relay_count> result{};
+    return build_transport(placements, factory, read_code, code_context, result) ? std::optional{result} : std::nullopt;
+}
+
+std::optional<WindowsWaterFactorySlotPlan> WindowsWaterDiagnosticBindings::plan_transport_with_factory_slot(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
+    NativeRangeReader read_code, void* code_context) noexcept
+{
+    const auto route = inspect_native_water_world_factory_route(image_, read_code, code_context);
+    if (!route) {
         return std::nullopt;
+    }
+    WindowsWaterFactorySlotPlan result{{}, *route};
+    return build_transport(placements, factory, read_code, code_context, result.relays)
+        ? std::optional{result} : std::nullopt;
+}
+
+bool WindowsWaterDiagnosticBindings::build_transport(
+    std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
+    NativeRangeReader read_code, void* code_context, std::span<WindowsFieldRelay> result) noexcept
+{
+    if (placements.size() != result.size() || !lifetime_
+        || factory.image_ != image_ || factory.source_ != lifetime_->factory_source() || !valid_gateway_placements(placements)) {
+        return false;
     }
     constexpr auto factory_begin = water_diagnostic_relay_count + water_lifetime_relay_count;
     const auto diagnostic = plan(placements.first<water_diagnostic_relay_count>(), read_code, code_context);
     const auto lifetime = plan_windows_water_lifetime_relays(image_,
         placements.subspan<water_diagnostic_relay_count, water_lifetime_relay_count>(), lifetime_->target(),
         read_code, code_context);
-    const auto tokens = plan_windows_water_factory_relays(image_,
-        placements.subspan<factory_begin, water_factory_relay_count>(), factory.target(), read_code, code_context);
-    if (!diagnostic || !lifetime || !tokens) {
-        return std::nullopt;
+    if (!diagnostic || !lifetime) {
+        return false;
     }
 
-    std::array<WindowsFieldRelay, water_transport_relay_count> result{};
+    const auto copy_tokens = [&](const auto& tokens) {
+        if (!tokens) {
+            return false;
+        }
+        std::ranges::copy(*tokens, result.begin() + factory_begin);
+        return true;
+    };
+    const auto factory_places = placements.subspan<factory_begin>();
+    const auto target = factory.target();
+    const bool token_plan = result.size() == water_transport_slot_relay_count
+        ? copy_tokens(plan_windows_water_factory_slot_relays(image_, factory_places, target, read_code, code_context))
+        : copy_tokens(plan_windows_water_factory_relays(image_, factory_places, target, read_code, code_context));
+    if (!token_plan) {
+        return false;
+    }
     std::ranges::copy(*diagnostic, result.begin());
     std::ranges::copy(*lifetime, result.begin() + water_diagnostic_relay_count);
-    std::ranges::copy(*tokens, result.begin() + factory_begin);
     for (std::size_t i = 0; i < result.size(); ++i) {
         const auto& site = result[i].code;
         const auto end = site.site + site.site_size;
-        for (const auto& previous : std::span(result).first(i)) {
+        for (const auto& previous : result.first(i)) {
             const auto& other = previous.code;
             if (site.site < other.site + other.site_size && other.site < end) {
-                return std::nullopt;
+                return false;
             }
         }
         for (const auto& place : placements) {
             if (site.site < place.gateway + place.capacity && place.gateway < end) {
-                return std::nullopt;
+                return false;
             }
         }
     }
-    return result;
+    return true;
 }
 
 }  // namespace pywel

@@ -16,12 +16,15 @@ namespace {
 
 using Initialize = WindowsWaterLifetimeSource::WorldInitializer;
 using Destroy = void* (*)(void*, std::uint32_t);
+using WorldFactory = WindowsWaterFactoryGatewayBinding::WorldFactory;
 constexpr std::uint32_t sealed = std::uint32_t{1} << 31;
 
 std::uint8_t forward_initialize(void* owner, std::uint8_t mode, void** transfer,
                                 std::uint64_t argument, void* configuration,
                                 std::uint64_t sixth, std::uint64_t seventh);
 void* forward_destroy(void* owner, std::uint32_t flags);
+__declspec(noinline) std::uint64_t* forward_factory(
+    void* receiver, std::uint64_t* output, void* descriptor, std::uint64_t requested_token);
 
 std::array<WindowsImageDispatchEntry, 2> owner_entries(NativeWaterWorldOwnerRoute route) noexcept
 {
@@ -49,15 +52,32 @@ struct Capture {
 
 std::optional<Capture> capture;
 constinit std::atomic<Capture*> published = nullptr;
+struct FactoryCapture {
+    FactoryCapture(std::uint64_t image, NativeWaterWorldFactoryRoute route,
+                   WindowsWaterFactoryGatewayBinding& binding) noexcept
+        : original(reinterpret_cast<WorldFactory>(route.original)), caller_return(route.caller_return), observer(binding),
+          slots(image, std::array{WindowsImageDispatchEntry{
+              route.slot, reinterpret_cast<void*>(route.original), reinterpret_cast<void*>(forward_factory)}})
+    {}
+
+    const WorldFactory original;
+    const std::uint64_t caller_return;
+    WindowsWaterFactoryGatewayBinding& observer;
+    WindowsImageDispatchSlots slots;
+    std::atomic<std::uint32_t> in_flight{sealed};
+};
+
+std::optional<FactoryCapture> factory_capture;
+constinit std::atomic<FactoryCapture*> published_factory = nullptr;
 std::mutex control;
 
 class Borrow {
 public:
-    explicit Borrow(Capture& state) noexcept : state_(state)
+    explicit Borrow(std::atomic<std::uint32_t>& in_flight) noexcept : in_flight_(in_flight)
     {
-        auto count = state_.in_flight.load(std::memory_order_relaxed);
+        auto count = in_flight_.load(std::memory_order_relaxed);
         while (count < sealed - 1) {
-            if (state_.in_flight.compare_exchange_weak(count, count + 1, std::memory_order_acquire)) {
+            if (in_flight_.compare_exchange_weak(count, count + 1, std::memory_order_acquire)) {
                 held_ = true;
                 break;
             }
@@ -67,7 +87,7 @@ public:
     ~Borrow()
     {
         if (held_) {
-            state_.in_flight.fetch_sub(1, std::memory_order_release);
+            in_flight_.fetch_sub(1, std::memory_order_release);
         }
     }
 
@@ -76,7 +96,7 @@ public:
     explicit operator bool() const noexcept { return held_; }
 
 private:
-    Capture& state_;
+    std::atomic<std::uint32_t>& in_flight_;
     bool held_ = false;
 };
 
@@ -85,7 +105,7 @@ std::uint8_t forward_initialize(void* owner, std::uint8_t mode, void** transfer,
                                 std::uint64_t sixth, std::uint64_t seventh)
 {
     auto& state = *published.load(std::memory_order_acquire);
-    const Borrow borrow(state);
+    const Borrow borrow(state.in_flight);
     if (borrow) {
         if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == state.initialize_return) {
             return state.source.forward_world_initializer(
@@ -99,11 +119,25 @@ std::uint8_t forward_initialize(void* owner, std::uint8_t mode, void** transfer,
 void* forward_destroy(void* owner, std::uint32_t flags)
 {
     auto& state = *published.load(std::memory_order_acquire);
-    const Borrow borrow(state);
+    const Borrow borrow(state.in_flight);
     if (borrow) {
         state.source.retire_world_owner(owner);
     }
     return state.destroy(owner, flags);
+}
+
+std::uint64_t* forward_factory(void* receiver, std::uint64_t* output, void* descriptor, std::uint64_t requested_token)
+{
+    auto& state = *published_factory.load(std::memory_order_acquire);
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    if (caller == state.caller_return) {
+        const Borrow borrow(state.in_flight);
+        if (borrow) {
+            return state.observer.forward_world_factory(state.original, caller,
+                reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress()), receiver, output, descriptor, requested_token);
+        }
+    }
+    return state.original(receiver, output, descriptor, requested_token);
 }
 
 std::size_t read_current_image(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -114,6 +148,59 @@ std::size_t read_current_image(void*, std::uint64_t address, std::span<std::uint
 }
 
 }  // namespace
+
+WindowsWaterFactorySlotBackend WindowsWaterFactorySlot::backend() noexcept
+{
+    return {this,
+        [](void* context, std::uint64_t image, NativeWaterWorldFactoryRoute route,
+           WindowsWaterFactoryGatewayBinding& observer) noexcept {
+            return static_cast<WindowsWaterFactorySlot*>(context)->stage(image, route, observer);
+        },
+        [](void* context) noexcept { return static_cast<WindowsWaterFactorySlot*>(context)->open(); },
+        [](void* context) noexcept { return static_cast<WindowsWaterFactorySlot*>(context)->retire(); },
+    };
+}
+
+bool WindowsWaterFactorySlot::stage(
+    std::uint64_t image, NativeWaterWorldFactoryRoute route, WindowsWaterFactoryGatewayBinding& observer) noexcept
+{
+    const std::lock_guard lock{control};
+    if (factory_capture || !route.slot || !route.original || !route.caller_return || !observer.target().observe) {
+        return false;
+    }
+    auto& state = factory_capture.emplace(image, route, observer);
+    owns_ = true;
+    published_factory.store(&state, std::memory_order_release);
+    staged_ = state.slots.install();
+    return staged_;
+}
+
+bool WindowsWaterFactorySlot::open() noexcept
+{
+    const std::lock_guard lock{control};
+    if (!staged_) {
+        return false;
+    }
+    staged_ = false;
+    factory_capture->in_flight.store(0, std::memory_order_release);
+    return true;
+}
+
+bool WindowsWaterFactorySlot::retire() noexcept
+{
+    const std::lock_guard lock{control};
+    if (!owns_) {
+        return true;
+    }
+    staged_ = false;
+    auto& state = *factory_capture;
+    const auto count = state.in_flight.fetch_or(sealed, std::memory_order_acq_rel);
+    if (!state.slots.restore() || (count & ~sealed) != 0) {
+        return false;
+    }
+    owns_ = false;
+    return true;
+}
 
 std::optional<NativeWaterWorldOwnerRoute> inspect_current_windows_water_world_owner_route() noexcept
 {

@@ -9,6 +9,11 @@ namespace pywel {
 
 using WaterDiagnosticCopySource = WaterDiagnosticCopies (*)(void*, const WaterUpdateEvent&) noexcept;
 
+struct WindowsWaterFactorySlotPlan {
+    std::array<WindowsFieldRelay, water_transport_slot_relay_count> relays;
+    NativeWaterWorldFactoryRoute route;
+};
+
 // A single owner supplies the borrowed copies and consumes counters on its
 // observing thread. A zero thread leaves admission closed until a session
 // publishes the plan and a scheduler entry claims the observer.
@@ -42,8 +47,16 @@ public:
         std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
         NativeRangeReader read_code, void* code_context) noexcept;
 
+    std::optional<WindowsWaterFactorySlotPlan> plan_transport_with_factory_slot(
+        std::span<const WindowsFieldRelayPlacement> placements, WindowsWaterFactoryGatewayBinding& factory,
+        NativeRangeReader read_code, void* code_context) noexcept;
+
 private:
     friend class WindowsWaterDiagnosticSession;
+
+    bool build_transport(std::span<const WindowsFieldRelayPlacement> placements,
+                         WindowsWaterFactoryGatewayBinding& factory, NativeRangeReader read_code,
+                         void* code_context, std::span<WindowsFieldRelay> result) noexcept;
 
     enum class Admission { dormant, staged, open, closed };
     bool claim_session() noexcept;

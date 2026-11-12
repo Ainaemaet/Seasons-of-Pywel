@@ -16,6 +16,7 @@ namespace {
 using namespace pywel;
 using Initialize = WindowsWaterLifetimeSource::WorldInitializer;
 using Destroy = void* (*)(void*, std::uint32_t);
+using WorldFactory = WindowsWaterFactoryGatewayBinding::WorldFactory;
 
 constexpr std::uint64_t image = 0x140000000, owner = 0x410000, context = 0x420000, world = 0x430000;
 constexpr std::uint64_t extra = 0x876543219abcdef0;
@@ -23,6 +24,8 @@ constexpr std::uint64_t extra_sixth = 0x0123456789abcdef, extra_seventh = 0xfedc
 extern "C" std::uint8_t fixture_world_call(void*, std::uint8_t, void**, std::uint64_t, void*,
                                            std::uint64_t, std::uint64_t, Initialize);
 extern "C" const std::uint8_t fixture_world_return;
+extern "C" std::uint64_t* fixture_factory_call(void*, std::uint64_t*, void*, std::uint64_t, WorldFactory);
+extern "C" const std::uint8_t fixture_factory_return;
 constexpr std::uint32_t destroy_flags = 0xf1234567;
 
 void put(std::span<std::uint8_t> bytes, std::size_t at, std::uint64_t value) noexcept
@@ -113,9 +116,46 @@ void* native_destroy(void* receiver, std::uint32_t flags)
     return receiver;
 }
 
+struct FactoryFixture {
+    static std::size_t read(void* opaque, std::uint64_t, std::span<std::uint8_t>) noexcept
+    {
+        ++static_cast<FactoryFixture*>(opaque)->reads;
+        return 0;
+    }
+
+    std::uint64_t output = 0;
+    std::uint64_t descriptor = 0;
+    unsigned calls = 0;
+    unsigned reads = 0;
+    bool valid = true;
+    bool fail = false;
+    bool hold = false;
+    std::latch entered{1}, resume{1};
+};
+
+FactoryFixture* active_factory = nullptr;
+
+std::uint64_t* native_factory(void* receiver, std::uint64_t* output, void* descriptor, std::uint64_t requested)
+{
+    auto& f = *active_factory;
+    ++f.calls;
+    f.valid &= reinterpret_cast<std::uintptr_t>(receiver) == world + 0x18 && output == &f.output
+        && descriptor == &f.descriptor && requested == UINT64_MAX;
+    if (f.hold) {
+        f.entered.count_down();
+        f.resume.wait();
+    }
+    if (f.fail) {
+        throw 29;
+    }
+    f.output = extra;
+    return output;
+}
+
 #pragma section(".pyworld", read)
 __declspec(allocate(".pyworld")) constinit Initialize initialize_slot = native_initialize;
 __declspec(allocate(".pyworld")) constinit Destroy destroy_slot = native_destroy;
+__declspec(allocate(".pyworld")) constinit WorldFactory factory_slot = native_factory;
 
 template<class Method>
 Method load(const Method& slot) noexcept
@@ -130,6 +170,74 @@ bool read_only(const void* slot) noexcept
         && info.Type == MEM_IMAGE && info.Protect == PAGE_READONLY;
 }
 
+bool verify_factory_slot(bool reject)
+{
+    FactoryFixture fixture;
+    active_factory = &fixture;
+    const WaterFactoryGatewaySource callbacks{
+        &fixture, FactoryFixture::read,
+        [](void*, NativeWaterFactoryAttachmentScope) noexcept -> std::optional<ObservedWaterAttachment> {
+            return std::nullopt;
+        },
+        [](void*, std::uint64_t) noexcept -> std::optional<NativeWaterWorldIdentity> { return std::nullopt; },
+        [](void*, const BoundNativeWaterToken&) noexcept {},
+    };
+    WindowsWaterFactoryGatewayBinding binding(image, GetCurrentThreadId(), callbacks);
+    WindowsWaterFactorySlot slot;
+    const auto backend = slot.backend();
+    const NativeWaterWorldFactoryRoute route{
+        reinterpret_cast<std::uintptr_t>(&factory_slot),
+        reject ? reinterpret_cast<std::uintptr_t>(native_destroy) : reinterpret_cast<std::uintptr_t>(native_factory),
+        reinterpret_cast<std::uintptr_t>(&fixture_factory_return),
+    };
+    if (!read_only(&factory_slot)) {
+        return false;
+    }
+    const bool staged = backend.stage(backend.context, image, route, binding);
+    if (reject) {
+        return !staged && !backend.open(backend.context) && backend.retire(backend.context)
+            && load(factory_slot) == native_factory && read_only(&factory_slot) && !fixture.calls && !fixture.reads;
+    }
+    const auto forward = load(factory_slot);
+    const auto invoke = [&] {
+        return fixture_factory_call(reinterpret_cast<void*>(world + 0x18), &fixture.output, &fixture.descriptor,
+                                    UINT64_MAX, forward);
+    };
+    if (!staged || forward == native_factory || !read_only(&factory_slot) || invoke() != &fixture.output
+        || fixture.output != extra || fixture.reads || !backend.open(backend.context)
+        || backend.open(backend.context) || invoke() != &fixture.output) {
+        return false;
+    }
+    WindowsWaterFactorySlot duplicate;
+    const auto other = duplicate.backend();
+    if (other.stage(other.context, image, route, binding) || !other.retire(other.context)
+        || load(factory_slot) != forward) {
+        return false;
+    }
+    fixture.fail = true;
+    try {
+        invoke();
+        return false;
+    } catch (int error) {
+        if (error != 29) {
+            return false;
+        }
+    }
+    fixture.fail = false;
+    fixture.hold = true;
+    std::uint64_t* result = nullptr;
+    std::jthread worker([&] { result = invoke(); });
+    fixture.entered.wait();
+    const bool blocked = !backend.retire(backend.context) && load(factory_slot) == native_factory
+        && read_only(&factory_slot);
+    fixture.resume.count_down();
+    worker.join();
+    fixture.hold = false;
+    return blocked && result == &fixture.output && backend.retire(backend.context)
+        && invoke() == &fixture.output && fixture.valid && fixture.calls == 5 && !fixture.reads
+        && load(factory_slot) == native_factory && backend.retire(backend.context);
+}
+
 }  // namespace
 
 int main(int argc, char**)
@@ -138,6 +246,11 @@ int main(int argc, char**)
         || !read_only(&initialize_slot) || !read_only(&destroy_slot)) {
         return 1;
     }
+    if (!verify_factory_slot(argc > 1)) {
+        std::puts("The typed World factory slot did not preserve forwarding and retirement.");
+        return 12;
+    }
+    std::puts("Verified the read-only World factory slot, native forwarding, and cached calls after retirement.");
     Fixture f;
     active = &f;
     WindowsWaterLifetimeSource source(image, {WaterArchiveRoot::base, {}, {}}, {}, {}, Fixture::read, &f,

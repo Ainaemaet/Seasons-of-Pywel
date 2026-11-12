@@ -28,7 +28,10 @@ public:
     FieldRedirectTransaction(const FieldRedirectTransaction&) = delete;
     FieldRedirectTransaction& operator=(const FieldRedirectTransaction&) = delete;
 
-    bool install() noexcept;
+    // Optional preparation runs under site exclusion after the original
+    // bytes match and before the first redirect write. The caller owns any
+    // resources the preparation acquires, including on failure.
+    bool install(bool (*prepare)(void*) noexcept = nullptr, void* context = nullptr) noexcept;
     bool restore() noexcept;
     FieldRedirectState state() const noexcept;
 

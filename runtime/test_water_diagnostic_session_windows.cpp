@@ -217,6 +217,8 @@ public:
     bool mixed_release = false;
     FieldGatewayTarget staged_probe{};
     FieldGatewayRegistry windows_registry{};
+    ImageFile* alter_image = nullptr;
+    std::uint32_t alter_rva = 0;
 
 private:
     std::size_t slot(std::uint64_t address, std::size_t length) const noexcept
@@ -264,6 +266,9 @@ private:
             return false;
         }
         host.held = true;
+        if (host.alter_image) {
+            host.alter_image->alter(host.alter_rva);
+        }
         return true;
     }
 
@@ -2138,6 +2143,59 @@ bool verify_failed_install(ImageFile& image, const Placements& placements, const
     return session.retire() && host.exact(false) && !host.registered && !host.published;
 }
 
+struct DetachedFactorySlot {
+    WindowsWaterFactorySlotBackend backend() noexcept { return {this, stage, open, retire}; }
+
+    DetachedHost& host;
+    WindowsWaterDiagnosticBindings& binding;
+    WindowsWaterFactoryGatewayBinding& factory;
+    unsigned stage_calls = 0;
+    unsigned open_calls = 0;
+    unsigned retire_calls = 0;
+    bool allow_stage = true;
+    bool allow_open = true;
+    bool allow_retire = true;
+    bool held = false;
+    bool valid = true;
+
+private:
+    static bool stage(void* context, std::uint64_t base, NativeWaterWorldFactoryRoute route,
+                      WindowsWaterFactoryGatewayBinding& observer) noexcept
+    {
+        auto& slot = *static_cast<DetachedFactorySlot*>(context);
+        ++slot.stage_calls;
+        slot.valid &= slot.host.held && !slot.host.writes && !slot.held
+            && slot.host.registered == water_transport_slot_relay_count
+            && base == image_base && &observer == &slot.factory
+            && route == NativeWaterWorldFactoryRoute{
+                image_base + 0x60df1f8, image_base + water_factory_world_entry, image_base + water_factory_world_return}
+            && !slot.binding.request_count_snapshot();
+        slot.held = true;
+        return slot.allow_stage && slot.valid;
+    }
+
+    static bool open(void* context) noexcept
+    {
+        auto& slot = *static_cast<DetachedFactorySlot*>(context);
+        ++slot.open_calls;
+        slot.valid &= slot.held && !slot.host.held && slot.host.exact(true)
+            && !slot.binding.request_count_snapshot();
+        return slot.allow_open && slot.valid;
+    }
+
+    static bool retire(void* context) noexcept
+    {
+        auto& slot = *static_cast<DetachedFactorySlot*>(context);
+        ++slot.retire_calls;
+        slot.valid &= slot.held && !slot.binding.request_count_snapshot();
+        if (!slot.allow_retire) {
+            return false;
+        }
+        slot.held = false;
+        return slot.valid;
+    }
+};
+
 bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
                               std::span<const std::uint32_t, water_diagnostic_relay_count> diagnostic_sites)
 {
@@ -2232,6 +2290,126 @@ bool verify_transport_session(ImageFile& image, NonExecutingImage& mapped,
             host.fail_restore = false;
         }
         if (!session.retire() || !host.exact(false) || host.registered || host.published || host.mixed_release) {
+            return false;
+        }
+    }
+
+    const auto typed_places = [&] {
+        std::array<WindowsFieldRelayPlacement, water_transport_slot_relay_count> result{};
+        std::ranges::copy_if(placements, result.begin(), [](const auto& placement) {
+            return placement.site_rva != water_factory_world_capture && placement.site_rva != water_factory_world_return;
+        });
+        return result;
+    }();
+    const auto typed = binding.plan_transport_with_factory_slot(typed_places, factory, ImageFile::read_image, &image);
+    const auto typed_mapped = binding.plan_transport_with_factory_slot(
+        typed_places, factory, NonExecutingImage::read_image, &mapped);
+    if (!typed || !typed_mapped || typed->route != typed_mapped->route
+        || binding.plan_transport_with_factory_slot(placements, factory, ImageFile::read_image, &image)
+        || binding.plan_transport(typed_places, factory, ImageFile::read_image, &image)) {
+        return false;
+    }
+    std::size_t typed_index = 0;
+    for (const auto& relay : *plan) {
+        if (relay.code.site == image_base + water_factory_world_capture
+            || relay.code.site == image_base + water_factory_world_return) {
+            continue;
+        }
+        const auto& actual = typed->relays[typed_index];
+        const auto& memory = typed_mapped->relays[typed_index++];
+        if (actual.code.site != relay.code.site || actual.gateway != relay.gateway
+            || actual.code.site != memory.code.site || actual.code.original != relay.code.original
+            || actual.code.original != memory.code.original || actual.code.redirect != memory.code.redirect
+            || actual.code.resume != relay.code.resume || actual.code.resume != memory.code.resume) {
+            return false;
+        }
+    }
+
+    {
+        WindowsWaterDiagnosticBindings checking(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(typed->relays);
+        host.alter_image = &image;
+        host.alter_rva = water_factory_world_return;
+        DetachedFactorySlot slot{host, checking, factory};
+        WindowsWaterDiagnosticSession session(checking, typed_places, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory, slot.backend());
+        const bool refused = !session.install();
+        image.alter(0);
+        if (!refused || !session.retire() || host.writes || host.registered || slot.stage_calls) {
+            return false;
+        }
+    }
+
+    {
+        WindowsWaterDiagnosticBindings failing(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(typed->relays);
+        DetachedFactorySlot slot{host, failing, factory};
+        slot.allow_stage = false;
+        slot.allow_retire = false;
+        WindowsWaterDiagnosticSession session(failing, typed_places, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory, slot.backend());
+        if (session.install() || !slot.valid || slot.stage_calls != 1 || slot.open_calls
+            || slot.retire_calls != 1 || !slot.held || host.writes || host.registered != typed_places.size()) {
+            return false;
+        }
+        slot.allow_retire = true;
+        if (!session.retire() || slot.held || host.registered || !host.exact(false)) {
+            return false;
+        }
+    }
+
+    {
+        WindowsWaterDiagnosticBindings failing(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(typed->relays);
+        host.fail_redirect = typed_places.size() - 1;
+        DetachedFactorySlot slot{host, failing, factory};
+        WindowsWaterDiagnosticSession session(failing, typed_places, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory, slot.backend());
+        if (session.install() || !session.retire() || !slot.valid || slot.stage_calls != 1 || slot.open_calls
+            || slot.retire_calls != 1 || slot.held || host.published || host.mixed_release || !host.exact(false)
+            || host.registered || host.drain_checks) {
+            return false;
+        }
+    }
+
+    {
+        WindowsWaterDiagnosticBindings failing(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(typed->relays);
+        DetachedFactorySlot slot{host, failing, factory};
+        slot.allow_open = false;
+        WindowsWaterDiagnosticSession session(failing, typed_places, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory, slot.backend());
+        if (session.install() || !slot.valid || slot.stage_calls != 1 || slot.open_calls != 1
+            || slot.retire_calls != 1 || slot.held || !host.exact(false) || host.drain_checks != 1
+            || host.registered != typed_places.size() || failing.request_count_snapshot()) {
+            return false;
+        }
+        host.allow_drain = true;
+        if (!session.retire() || host.registered || host.mixed_release) {
+            return false;
+        }
+    }
+
+    {
+        WindowsWaterDiagnosticBindings mixed(image_base, 0, Observations::read, nullptr, &observed, &lifetime);
+        DetachedHost host(typed->relays);
+        DetachedFactorySlot slot{host, mixed, factory};
+        WindowsWaterDiagnosticSession session(mixed, typed_places, ImageFile::read_image, &image,
+            host.registry(), host.sites(), host.paths(), &factory, slot.backend());
+        if (!session.install() || !slot.valid || slot.stage_calls != 1 || slot.open_calls != 1
+            || !mixed.request_count_snapshot()) {
+            return false;
+        }
+        slot.allow_retire = false;
+        if (session.retire() || !slot.valid || !slot.held || !host.exact(true) || host.drain_checks) {
+            return false;
+        }
+        slot.allow_retire = true;
+        if (session.retire() || slot.held || !host.exact(false) || host.drain_checks != 1) {
+            return false;
+        }
+        host.allow_drain = true;
+        if (!session.retire() || slot.retire_calls != 2 || host.registered || host.mixed_release) {
             return false;
         }
     }
@@ -2389,7 +2567,8 @@ int wmain(int argc, wchar_t** argv)
     std::puts("Verified the fresh shared guard and detached row replay, including stale lifetimes and contradictory results.");
     std::puts("Verified the native removal slot, opcode and scoped call chain against disk and mapped bytes.");
     std::puts("Verified three actor retain slots, both native returns, and lookup-guard refusal before the actor copy.");
-    std::printf("Verified the %zu-relay transport transaction across all three site groups.\n", water_transport_relay_count);
+    std::printf("Verified the %zu-relay transport transaction and the %zu-relay plan with a typed World slot.\n",
+                water_transport_relay_count, water_transport_slot_relay_count);
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
     std::printf("Verified all %zu gateways against disk bytes and a non-executing Windows image mapping. Changed code refused the complete plan.\n", sites.size());

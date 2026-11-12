@@ -73,7 +73,7 @@ bool FieldRedirectTransaction::matches(const FieldRelayCode& relay,
         && std::ranges::equal(dest, source_span(relay, bytes));
 }
 
-bool FieldRedirectTransaction::install() noexcept
+bool FieldRedirectTransaction::install(bool (*prepare)(void*) noexcept, void* context) noexcept
 {
     if (state() != FieldRedirectState::idle || !backend_.acquire || !backend_.finish
         || !backend_.read || !backend_.write || !valid_plan() || !acquire()) {
@@ -84,6 +84,10 @@ bool FieldRedirectTransaction::install() noexcept
             finish();
             return false;
         }
+    }
+    if (prepare && !prepare(context)) {
+        finish();
+        return false;
     }
     owns_held_spans_ = true;
     for (const auto& relay : plan_) {

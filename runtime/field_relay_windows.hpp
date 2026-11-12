@@ -218,6 +218,10 @@ std::optional<std::array<WindowsFieldRelay, water_factory_relay_count>> plan_win
     std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
     NativeRangeReader read, void* context) noexcept;
 
+std::optional<std::array<WindowsFieldRelay, water_factory_slot_relay_count>> plan_windows_water_factory_slot_relays(
+    std::uint64_t image, std::span<const WindowsFieldRelayPlacement> placements, FieldGatewayTarget target,
+    NativeRangeReader read, void* context) noexcept;
+
 struct WaterLifetimeGatewayEvent {
     std::uint32_t rva;
     std::uint32_t thread;

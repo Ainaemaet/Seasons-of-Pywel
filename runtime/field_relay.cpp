@@ -89,6 +89,21 @@ constexpr std::array<Site, water_factory_relay_count> water_factory_sites{{
     {water_summer_token_store, 7, {0x48, 0x89, 0x3c, 0xd0, 0xff, 0x46, 0x08}, ReplayKind::before_observation},
 }};
 
+constexpr bool world_factory_inline_site(const Site& site) noexcept
+{
+    return site.rva == water_factory_world_capture || site.rva == water_factory_world_return;
+}
+
+static_assert(std::ranges::count_if(water_factory_sites, world_factory_inline_site)
+              == water_factory_relay_count - water_factory_slot_relay_count);
+constexpr auto water_factory_slot_sites = [] {
+    std::array<Site, water_factory_slot_relay_count> result{};
+    std::ranges::copy_if(water_factory_sites, result.begin(), [](const Site& site) {
+        return !world_factory_inline_site(site);
+    });
+    return result;
+}();
+
 constexpr std::array<Site, water_lifetime_relay_count> water_lifetime_sites{{
     {water_world_init_capture, 6, {0x4c, 0x8b, 0xf1, 0x45, 0x33, 0xff}},
     {water_world_ready_capture, 7, {0x49, 0x8b, 0x4d, 0x00, 0x48, 0x85, 0xc9}, ReplayKind::before_observation},
@@ -480,6 +495,16 @@ std::optional<std::array<FieldRelayCode, water_factory_relay_count>> plan_water_
         return std::nullopt;
     }
     return plan_relays(water_factory_sites, image_base, placements, read, context);
+}
+
+std::optional<std::array<FieldRelayCode, water_factory_slot_relay_count>> plan_water_factory_slot_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements, NativeRangeReader read,
+    void* context) noexcept
+{
+    if (!matches_native_water_factory_route(image_base, read, context)) {
+        return std::nullopt;
+    }
+    return plan_relays(water_factory_slot_sites, image_base, placements, read, context);
 }
 
 std::optional<std::array<FieldRelayCode, water_lifetime_relay_count>> plan_water_lifetime_relays(

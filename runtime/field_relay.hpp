@@ -15,6 +15,7 @@ inline constexpr std::size_t water_update_relay_count = 14;
 inline constexpr std::size_t water_presence_relay_count = 3;
 inline constexpr std::size_t water_active_relay_count = 4;
 inline constexpr std::size_t water_factory_relay_count = 10;
+inline constexpr std::size_t water_factory_slot_relay_count = water_factory_relay_count - 2;
 inline constexpr std::size_t water_lifetime_relay_count = 20;
 
 inline constexpr std::uint32_t water_world_init_capture = 0x3ce9af0;
@@ -34,6 +35,8 @@ inline constexpr auto water_diagnostic_relay_count =
     selected_actor_relay_count + water_update_relay_count + water_presence_relay_count + water_active_relay_count + 1;
 inline constexpr auto water_transport_relay_count =
     water_diagnostic_relay_count + water_lifetime_relay_count + water_factory_relay_count;
+inline constexpr auto water_transport_slot_relay_count =
+    water_diagnostic_relay_count + water_lifetime_relay_count + water_factory_slot_relay_count;
 
 struct FieldRelayPlacement {
     std::uint32_t site_rva;
@@ -85,6 +88,11 @@ std::optional<std::array<FieldRelayCode, water_active_relay_count>> plan_water_a
 // Plans the three factory roots, shared and world dispatches and returns,
 // and the three observations after the original token stores execute.
 std::optional<std::array<FieldRelayCode, water_factory_relay_count>> plan_water_factory_relays(
+    std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
+    NativeRangeReader read, void* context) noexcept;
+
+// Leave the World call and result instructions in place for the typed slot.
+std::optional<std::array<FieldRelayCode, water_factory_slot_relay_count>> plan_water_factory_slot_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
     NativeRangeReader read, void* context) noexcept;
 

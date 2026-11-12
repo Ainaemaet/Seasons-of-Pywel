@@ -22,4 +22,17 @@ fixture_world_return LABEL BYTE
     ret
 fixture_world_call ENDP
 
+PUBLIC fixture_factory_call
+PUBLIC fixture_factory_return
+
+fixture_factory_call PROC FRAME
+    sub rsp, 28h
+    .allocstack 28h
+    .endprolog
+    call qword ptr [rsp+50h]
+fixture_factory_return LABEL BYTE
+    add rsp, 28h
+    ret
+fixture_factory_call ENDP
+
 END
