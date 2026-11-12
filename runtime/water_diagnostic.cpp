@@ -64,7 +64,7 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         }
         const auto actor = native_bytes::value_at<std::uint64_t>(actor_slot, 0);
         if (actor) {
-            call_ = SchedulerCall{event, actor, {}, {}, {}};
+            call_ = SchedulerCall{event, actor, {}, {}, {}, {}};
             ++counts_.scheduled;
         }
         return;
@@ -94,6 +94,8 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         counts_.same_call_native_overlap += same_actor && same_native_row;
         counts_.same_call_completed_record_overlap += same_actor && same_native_row
             && presence->completed_record_verified;
+        counts_.same_call_bound_record_overlap += same_actor && presence->completed_record_verified
+            && copies.current && call_->guarded_body_token == copies.current;
 
         if (presence->support && copies.current) {
             const auto& sample = *presence->support;
@@ -123,6 +125,7 @@ void WaterDiagnostic::on(NativeWaterMovementCall event, const WaterDiagnosticCop
         return;
     }
     call_->presence.reset();
+    call_->guarded_body_token.reset();
     constexpr std::uint64_t movement_stack_frame = 0x40;
     if (event.movement_owner != call_->begin.movement_owner || call_->begin.stack <= movement_stack_frame
         || event.stack != call_->begin.stack - movement_stack_frame || !support_.movement_call(event)) {
@@ -236,6 +239,7 @@ void WaterDiagnostic::on(NativeWaterPrimaryKeyRead event, const WaterDiagnosticC
     const bool dispatch = event.rva == support_primary_key_dispatch;
     if (dispatch) {
         call_->presence.reset();
+        call_->guarded_body_token.reset();
     }
     if (support_.confirm_primary_key(event) && dispatch) {
         ++counts_.primary_key_dispatches;
@@ -274,24 +278,30 @@ void WaterDiagnostic::on(NativeWaterGuardedBodyReturn event, const WaterDiagnost
     // Scheduler to movement (0x40), movement to consumer (0x80), and
     // consumer to the guarded lookup (0x220).
     constexpr std::uint64_t guarded_body_frame_distance = 0x40 + 0x80 + 0x220;
-    if (!call_ || !copies.current || !copies.guarded_body_world
-        || call_->begin.stack <= guarded_body_frame_distance
+    if (!call_ || call_->begin.stack <= guarded_body_frame_distance
         || event.stack != call_->begin.stack - guarded_body_frame_distance
-        || !call_->presence || !call_->presence->row || !call_->presence->support
-        || call_->presence->key != event.token_argument || call_->presence->row->body != event.body
-        || call_->presence->receiver <= 0x20 || call_->presence->receiver - 0x20 != copies.current->world) {
+        || !call_->presence || !call_->presence->row
+        || call_->presence->key != event.token_argument || call_->presence->row->body != event.body) {
         return;
     }
 
+    call_->guarded_body_token.reset();
     const auto& presence = *call_->presence;
+    if (!copies.current || !copies.guarded_body_world || (!presence.support && !presence.completed_record_verified)
+        || presence.receiver <= 0x20 || presence.receiver - 0x20 != copies.current->world) {
+        return;
+    }
+
+    const auto& token = presence.support ? presence.support->support.hit.token : *copies.current;
     const auto membership = capture_guarded_native_water_body(
-        presence.support->support.hit.token, copies.current, *copies.guarded_body_world, event,
-        presence.row->handle, read_, context_);
+        token, copies.current, *copies.guarded_body_world, event, presence.row->handle, read_, context_);
     if (membership) {
         ++counts_.guarded_body_checks;
-        record_active_check({presence.receiver, presence.key,
-                             *membership == NativeWaterMembership::active ? presence.row : std::nullopt,
-                             copies.current});
+        const bool active = *membership == NativeWaterMembership::active;
+        if (active && presence.completed_record_verified) {
+            call_->guarded_body_token = token;
+        }
+        record_active_check({presence.receiver, presence.key, active ? presence.row : std::nullopt, token});
     }
 }
 

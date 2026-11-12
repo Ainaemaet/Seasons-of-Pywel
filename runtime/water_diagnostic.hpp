@@ -72,6 +72,7 @@ struct WaterDiagnosticCounts {
     std::uint64_t same_call_native_row = 0;
     std::uint64_t same_call_native_overlap = 0;
     std::uint64_t same_call_completed_record_overlap = 0;
+    std::uint64_t same_call_bound_record_overlap = 0;
     std::uint64_t same_call_selection = 0;
     std::uint64_t same_call_active_row = 0;
     std::uint64_t same_call_overlap = 0;
@@ -100,6 +101,7 @@ private:
         // The shape caller can check several keys inside one scheduler call.
         std::array<std::optional<ObservedNativeWaterActiveCheck>, 8> active;
         std::optional<ObservedNativeWaterSupportPresence> presence;
+        std::optional<BoundNativeWaterToken> guarded_body_token;
         bool selection_changed = false;
     };
     void reset_call() noexcept;

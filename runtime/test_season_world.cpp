@@ -1250,6 +1250,47 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                 && diagnostic.counts().same_call_overlap == guarded_baseline.same_call_overlap + 1,
             "a newer inactive guarded body did not clear the earlier active observation");
 
+    guarded_body_bytes[0x8c] = 1;
+    const auto native_body_baseline = diagnostic.counts().same_call_bound_record_overlap;
+    const auto native_body_update = [&](const WaterDiagnosticCopies& completion) {
+        raw_update();
+        diagnostic.observe(after, completion);
+        emit_primary_presence();
+    };
+    const auto emit_native_body_return = [&](const WaterDiagnosticCopies& copies) {
+        diagnostic.observe(scheduled_return, copies);
+    };
+    native_body_update(owned_record);
+    emit_body(body_return, body_copies);
+    diagnostic.selected(diagnostic_actor);
+    emit_native_body_return(body_copies);
+    const auto matched_native_body = diagnostic.counts().same_call_bound_record_overlap;
+    require(matched_native_body == native_body_baseline + 1,
+            "the native completed record did not join its guarded body and fresh player selection");
+
+    native_body_update({});
+    emit_body(body_return, body_copies);
+    diagnostic.selected(diagnostic_actor);
+    emit_native_body_return(body_copies);
+    native_body_update(owned_record);
+    emit_body(body_return, body_copies);
+    emit_native_body_return(body_copies);
+    native_body_update(owned_record);
+    emit_body(body_return, body_copies);
+    diagnostic.selected(diagnostic_actor);
+    emit_native_body_return(stale_body_copies);
+    native_body_update(owned_record);
+    emit_raw_active(diagnostic_active_entry, diagnostic_active_row);
+    diagnostic.selected(diagnostic_actor);
+    emit_native_body_return(body_copies);
+    native_body_update(owned_record);
+    emit_body(body_return, body_copies);
+    emit_body(body_return, {});
+    diagnostic.selected(diagnostic_actor);
+    emit_native_body_return(body_copies);
+    require(diagnostic.counts().same_call_bound_record_overlap == matched_native_body,
+            "an unverified record, missing selection, replaced lifetime or unguarded row counted as a protected match");
+
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();
         require(finish(after).has_value(), "the update did not produce a primary-key expectation");
