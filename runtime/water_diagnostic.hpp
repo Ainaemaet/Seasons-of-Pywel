@@ -55,6 +55,17 @@ struct WaterDiagnosticBodySource {
         NativeWaterGuardedBodyWorldStorage&) noexcept = nullptr;
 };
 
+// Identifiers and observed values for one finished scheduler call. The
+// record and row addresses identify the evidence and confer no borrow.
+struct ObservedNativePlayerWaterBody {
+    ObservedNativeSelectedActor selected;
+    BoundNativeWaterToken token;
+    ObservedNativeWaterRow row;
+    ObservedNativeWaterSupportPublication publication;
+};
+
+using WaterDiagnosticBodySink = void (*)(void*, const ObservedNativePlayerWaterBody&) noexcept;
+
 struct WaterDiagnosticCounts {
     std::uint64_t scheduled = 0;
     std::uint64_t completed_calls = 0;
@@ -104,6 +115,9 @@ public:
     void selected(ObservedNativeSelectedActor actor) noexcept;
     void report_loss() noexcept;
     WaterDiagnosticCounts counts() const noexcept { return counts_; }
+    // One-shot result from the last event. A subsequent observation or loss
+    // expires it. A mutation adapter still needs its own native ownership.
+    std::optional<ObservedNativePlayerWaterBody> take_bound_water_body() noexcept;
 
 private:
     struct SchedulerCall {
@@ -147,6 +161,7 @@ private:
     std::optional<SchedulerCall> call_;
     std::optional<WaterSupportPublicationStamp> publication_;
     WaterDiagnosticCounts counts_{};
+    std::optional<ObservedNativePlayerWaterBody> bound_water_body_;
 };
 
 }  // namespace pywel

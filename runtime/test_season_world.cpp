@@ -1304,6 +1304,14 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(bound.same_call_bound_body_overlap == 1 && bound.same_call_bound_record_overlap == 0
                 && bound.native_completed_records == 0 && diagnostic_memory.record_reads == reads_before_bound,
             "the consumed native key, guarded body and fresh selection did not join without a raw completion read");
+    const auto body = body_diagnostic.take_bound_water_body();
+    require(body && body->selected.actor == diagnostic_actor.actor
+                && body->selected.selected_user == diagnostic_actor.selected_user && body->token == token
+                && body->row.body == body_return.body && body->row.handle == presence_row.handle
+                && body->publication.stamp.update == 1 && body->publication.stamp.sequence == 1
+                && body->publication.record == support_address && body->publication.key == surface.body_key
+                && body->publication.subkey == subkey && !body_diagnostic.take_bound_water_body(),
+            "the one-shot guarded body lost the selected actor, publication values or exact current lifetime");
 
     raw_update();
     emit_raw_lookup();
@@ -1316,8 +1324,36 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     emit_body(body_return, {});
     body_diagnostic.selected(diagnostic_actor);
     emit_raw(scheduled_return);
-    require(body_diagnostic.counts().same_call_bound_body_overlap == 1 && body_provider.copies == 2,
+    require(body_diagnostic.counts().same_call_bound_body_overlap == 1 && body_provider.copies == 2
+                && !body_diagnostic.take_bound_water_body(),
             "a retired candidate survived scheduler return or caused another protected copy");
+
+    body_provider.token = token;
+    const auto joined_body = [&] {
+        raw_update();
+        emit_raw_lookup();
+        emit_body(body_return, {});
+        body_diagnostic.selected(diagnostic_actor);
+    };
+    joined_body();
+    emit_raw(diagnostic_publisher);
+    emit_raw(scheduled_return);
+    require(!body_diagnostic.take_bound_water_body(),
+            "a later native publication left an earlier guarded body eligible");
+
+    joined_body();
+    emit_raw(diagnostic_active_entry);
+    emit_raw(NativeWaterActiveShapeReturn{
+        active_shape_return_negative, diagnostic_active_entry.stack + 0x30, diagnostic_active_entry.receiver, 0});
+    emit_raw(scheduled_return);
+    require(!body_diagnostic.take_bound_water_body(),
+            "a later inactive shape left a guarded body eligible");
+
+    joined_body();
+    emit_raw(scheduled_return);
+    body_diagnostic.selected(diagnostic_actor);
+    require(!body_diagnostic.take_bound_water_body(),
+            "the one-shot result outlived a subsequent selection observation");
     observer = &diagnostic;
 
     const auto reject_key = [&](auto alter, const char* failure) {

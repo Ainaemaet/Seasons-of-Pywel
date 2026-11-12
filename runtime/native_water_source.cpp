@@ -3705,7 +3705,7 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
     const auto value = static_cast<std::uint32_t>(subkey.value);
     const bool selected_hit_matched = hit && hit->key == key->value && hit->subkey == value;
     if (selected_hit_matched) {
-        stored_contact_ = StoredContact{subkey.record_register, key->value, value};
+        stored_contact_ = ObservedNativeWaterSupportPublication{stamp_, subkey.record_register, key->value, value};
     }
     return NativeWaterSupportStores{*key, subkey, selected_hit_matched};
 }
@@ -3748,12 +3748,13 @@ bool NativeWaterSupportTrace::observe(WaterSupportPublicationStamp stamp, const 
 
 void NativeWaterSupportTrace::expect_primary_key(
     const NativeWaterMovementCall& movement, std::uint64_t physics, std::uint64_t record,
-    std::uint64_t key, std::uint64_t guarded_actor, std::optional<ObservedPlayerWaterSupport> support) noexcept
+    std::uint64_t key, std::uint64_t guarded_actor, std::optional<ObservedPlayerWaterSupport> support,
+    std::optional<ObservedNativeWaterSupportPublication> publication) noexcept
 {
     expected_key_read_ = PendingPrimaryKey{{
         support_primary_key_read, support_consumer_return, movement.stack - support_consumer_frame_bytes,
         movement.movement_owner, physics, record, key
-    }, support, guarded_actor};
+    }, support, guarded_actor, false, false, publication};
 }
 
 std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace::finish_physics_update(
@@ -3779,10 +3780,11 @@ std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace:
     if (lost_) {
         return std::nullopt;
     }
-    if (returned.movement && movement_actor && stored && movement_actor->physics == boundary.physics) {
+    if (returned.movement && movement_actor && stored && stored->stamp == stamp_
+        && movement_actor->physics == boundary.physics) {
         returned.contact = stored;
         expect_primary_key(*returned.movement, boundary.physics, stored->record, stored->key,
-                           movement_actor->actor, std::nullopt);
+                           movement_actor->actor, std::nullopt, stored);
     }
     return returned;
 }
@@ -3834,13 +3836,21 @@ std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     };
     if (!returned || !returned->sample
         || !matches_completed_native_player_water_support(*returned->sample, completion, current, active, world)) {
+        if (expected_key_read_) {
+            expected_key_read_->publication.reset();
+        }
         return std::nullopt;
     }
     const auto& sample = *returned->sample;
     if (returned->movement && returned->movement->movement_owner == sample.movement_owner) {
         const auto& published = sample.support;
+        auto native_publication = returned->contact;
+        if (native_publication && (native_publication->record != published.record
+            || native_publication->key != published.key || native_publication->subkey != published.subkey)) {
+            native_publication.reset();
+        }
         expect_primary_key(*returned->movement, published.physics, published.record, published.key,
-                           sample.movement_actor_verified ? sample.actor : 0, sample);
+                           sample.movement_actor_verified ? sample.actor : 0, sample, native_publication);
     }
     return sample;
 }
@@ -3878,7 +3888,7 @@ bool NativeWaterSupportTrace::confirm_primary_key(NativeWaterPrimaryKeyRead read
     if (dispatch && read.stack > presence_concrete_frame) {
         pending_presence_ = PendingSupportPresence{
             pending->support, read.stack, read.key, pending->guarded_actor, 0, 0, std::nullopt,
-            pending->completed_record_verified
+            pending->completed_record_verified, pending->publication
         };
     }
     return true;
@@ -3963,7 +3973,7 @@ std::optional<ObservedNativeWaterSupportPresence> NativeWaterSupportTrace::captu
     }
     return ObservedNativeWaterSupportPresence{
         pending.support, pending.guarded_actor, pending.receiver, pending.key, present ? pending.row : std::nullopt,
-        present, pending.completed_record_verified
+        present, pending.completed_record_verified, present ? pending.publication : std::nullopt
     };
 }
 

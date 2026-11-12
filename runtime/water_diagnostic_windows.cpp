@@ -33,9 +33,10 @@ bool valid_gateway_placements(std::span<const WindowsFieldRelayPlacement> placem
 
 WindowsWaterDiagnosticBindings::WindowsWaterDiagnosticBindings(
     std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
-    WaterDiagnosticCopySource copies, void* context, WindowsWaterLifetimeSource* lifetime) noexcept
+    WaterDiagnosticCopySource copies, void* context, WindowsWaterLifetimeSource* lifetime,
+    WaterDiagnosticBodySink on_bound_body) noexcept
     : image_(image), thread_(thread), admission_(thread ? Admission::open : Admission::dormant),
-      read_(read), copies_(copies), context_(context), lifetime_(lifetime),
+      read_(read), copies_(copies), context_(context), lifetime_(lifetime), on_bound_body_(on_bound_body),
       diagnostic_(image, read, context, lifetime ? WaterDiagnosticBodySource{
           lifetime,
           [](void* source, std::uint64_t key) noexcept {
@@ -138,6 +139,10 @@ void WindowsWaterDiagnosticBindings::deliver_update(void* context, const WaterUp
     const auto copies = bindings.copies_ ? bindings.copies_(bindings.context_, event) : WaterDiagnosticCopies{};
     if (bindings.diagnostic_.observe(event, copies)) {
         bindings.publish_count_snapshot();
+        if (const auto body = bindings.diagnostic_.take_bound_water_body(); body && bindings.on_bound_body_
+            && bindings.admission_.load(std::memory_order_acquire) == Admission::open) {
+            bindings.on_bound_body_(bindings.context_, *body);
+        }
     }
 }
 

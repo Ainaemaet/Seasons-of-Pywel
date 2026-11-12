@@ -21,7 +21,8 @@ class WindowsWaterDiagnosticBindings {
 public:
     WindowsWaterDiagnosticBindings(std::uint64_t image, std::uint32_t thread, NativeRangeReader read,
                                    WaterDiagnosticCopySource copies, void* context,
-                                   WindowsWaterLifetimeSource* lifetime = nullptr) noexcept;
+                                   WindowsWaterLifetimeSource* lifetime = nullptr,
+                                   WaterDiagnosticBodySink on_bound_body = nullptr) noexcept;
     WindowsWaterDiagnosticBindings(const WindowsWaterDiagnosticBindings&) = delete;
     WindowsWaterDiagnosticBindings& operator=(const WindowsWaterDiagnosticBindings&) = delete;
 
@@ -76,6 +77,7 @@ private:
     const WaterDiagnosticCopySource copies_;
     void* const context_;
     WindowsWaterLifetimeSource* const lifetime_;
+    const WaterDiagnosticBodySink on_bound_body_;
     WaterDiagnostic diagnostic_;
     WindowsWaterUpdateGatewayBinding update_;
     WindowsSelectedActorGatewayBinding selection_;

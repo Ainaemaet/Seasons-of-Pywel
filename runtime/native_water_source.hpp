@@ -1439,6 +1439,22 @@ struct NativeWaterSupportPresenceReturn {
     std::uint8_t al;
 };
 
+struct WaterSupportPublicationStamp {
+    std::uint64_t update;
+    std::uint64_t sequence;
+
+    bool operator==(const WaterSupportPublicationStamp&) const = default;
+};
+
+// Scalars from the game's matched key and subkey stores. The later native
+// consumer can confirm the record identity and key without rereading the subkey.
+struct ObservedNativeWaterSupportPublication {
+    WaterSupportPublicationStamp stamp;
+    std::uint64_t record;
+    std::uint64_t key;
+    std::uint32_t subkey;
+};
+
 struct ObservedNativeWaterSupportPresence {
     std::optional<ObservedPlayerWaterSupport> support;
     std::uint64_t guarded_actor;
@@ -1447,13 +1463,7 @@ struct ObservedNativeWaterSupportPresence {
     std::optional<ObservedNativeWaterRow> row;
     bool present;
     bool completed_record_verified;
-};
-
-struct WaterSupportPublicationStamp {
-    std::uint64_t update;
-    std::uint64_t sequence;
-
-    bool operator==(const WaterSupportPublicationStamp&) const = default;
+    std::optional<ObservedNativeWaterSupportPublication> publication;
 };
 
 // One instance per observing thread. Native boundaries and snapshots are
@@ -1530,6 +1540,7 @@ private:
         std::uint64_t guarded_actor;
         bool loaded_primary = false;
         bool completed_record_verified = false;
+        std::optional<ObservedNativeWaterSupportPublication> publication{};
     };
     struct PendingSupportPresence {
         std::optional<ObservedPlayerWaterSupport> support;
@@ -1540,21 +1551,18 @@ private:
         std::uint64_t receiver = 0;
         std::optional<ObservedNativeWaterRow> row;
         bool completed_record_verified;
-    };
-    struct StoredContact {
-        std::uint64_t record;
-        std::uint64_t key;
-        std::uint32_t subkey;
+        std::optional<ObservedNativeWaterSupportPublication> publication;
     };
     struct ReturnedSupport {
         std::optional<NativeWaterMovementCall> movement;
         std::optional<ObservedPlayerWaterSupport> sample;
-        std::optional<StoredContact> contact;
+        std::optional<ObservedNativeWaterSupportPublication> contact;
     };
     std::optional<ReturnedSupport> finish_physics_update(NativeWaterPhysicsBoundary boundary) noexcept;
     void expect_primary_key(const NativeWaterMovementCall& movement, std::uint64_t physics,
                             std::uint64_t record, std::uint64_t key, std::uint64_t guarded_actor,
-                            std::optional<ObservedPlayerWaterSupport> support) noexcept;
+                            std::optional<ObservedPlayerWaterSupport> support,
+                            std::optional<ObservedNativeWaterSupportPublication> publication) noexcept;
     std::optional<PendingPrimaryKey> expected_key_read_;
     std::optional<PendingSupportPresence> pending_presence_;
     WaterSupportPublicationStamp stamp_{};
@@ -1570,7 +1578,7 @@ private:
     };
     std::optional<PendingContact> contact_;
     std::optional<ContactKey> published_contact_;
-    std::optional<StoredContact> stored_contact_;
+    std::optional<ObservedNativeWaterSupportPublication> stored_contact_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;
 };

@@ -8,6 +8,7 @@ namespace pywel {
 
 bool WaterDiagnostic::observe(const WaterUpdateEvent& event, const WaterDiagnosticCopies& copies) noexcept
 {
+    bound_water_body_.reset();
     const auto completed = counts_.completed_calls;
     std::visit([&](const auto& capture) { on(capture, copies); }, event);
     return completed != counts_.completed_calls;
@@ -15,6 +16,7 @@ bool WaterDiagnostic::observe(const WaterUpdateEvent& event, const WaterDiagnost
 
 void WaterDiagnostic::selected(ObservedNativeSelectedActor actor) noexcept
 {
+    bound_water_body_.reset();
     ++counts_.selected_actors;
     if (!call_) {
         return;
@@ -42,10 +44,16 @@ void WaterDiagnostic::reset_call() noexcept
 
 void WaterDiagnostic::report_loss() noexcept
 {
+    bound_water_body_.reset();
     if (call_) {
         ++counts_.lost;
     }
     reset_call();
+}
+
+std::optional<ObservedNativePlayerWaterBody> WaterDiagnostic::take_bound_water_body() noexcept
+{
+    return std::exchange(bound_water_body_, std::nullopt);
 }
 
 void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnosticCopies& copies) noexcept
@@ -101,6 +109,14 @@ void WaterDiagnostic::on(NativeWaterSchedulerBoundary event, const WaterDiagnost
         counts_.same_call_bound_body_overlap += bound_body;
         counts_.same_call_bound_record_overlap += bound_body && presence->completed_record_verified;
 
+        if (bound_body && presence->publication && std::ranges::any_of(call_->active, [&](const auto& active) {
+                return same_row(active) && active->token == guarded_token;
+            })) {
+            bound_water_body_ = ObservedNativePlayerWaterBody{
+                *selected, *guarded_token, *presence->row, *presence->publication,
+            };
+        }
+
         if (presence->support && copies.current) {
             const auto& sample = *presence->support;
             const auto& hit = sample.support.hit;
@@ -150,6 +166,8 @@ void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnostic
         return;
     }
     if (event.rva == support_physics_update_call) {
+        call_->presence.reset();
+        call_->guarded_body_token.reset();
         support_.begin(event);
         return;
     }
@@ -192,6 +210,8 @@ void WaterDiagnostic::on(NativeWaterSelectedHit event, const WaterDiagnosticCopi
 void WaterDiagnostic::on(NativeWaterPublisherEntry event, const WaterDiagnosticCopies&) noexcept
 {
     if (call_) {
+        call_->presence.reset();
+        call_->guarded_body_token.reset();
         publication_ = support_.publisher(event);
     }
 }
