@@ -77,11 +77,10 @@ constexpr std::uint64_t pinned_water_image = 0x140000000;
 constexpr std::uint64_t actor_retain_slot = 0xc0;
 constexpr std::uint32_t actor_retain_entry = 0x5adcf0;
 constexpr std::uint32_t selected_actor_retain_return = 0x192d8c1;
-constexpr std::uint64_t retain_parent_return_offset = 0x40;
 constexpr std::uint64_t retain_saved_guard_offset = 0x50;
 // The first offset includes the two return words and the guard constructor's
 // push rdi and sub rsp,0x30. The second is the existing parent guard offset.
-constexpr std::uint64_t retain_output_guard_offset = retain_parent_return_offset
+constexpr std::uint64_t retain_output_guard_offset = selected_actor_retention_parent_offset
     + sizeof(std::uint64_t) + selected_player_guard_offset;
 constexpr std::uint64_t retain_lookup_guard_offset = retain_output_guard_offset + lookup_guard_offset;
 
@@ -1119,9 +1118,11 @@ std::optional<NativeSelectedActorRetentionRoute> inspect_native_selected_actor_r
 }
 
 std::optional<ObservedNativeSelectedActor> match_native_selected_actor_retained_call(
-    std::uint64_t image, NativeSelectedActorRetainedCall call, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image, const NativeSelectedActorRetentionRoute& route,
+    NativeSelectedActorRetainedCall call, NativeRangeReader read, void* context) noexcept
 {
-    if (image != pinned_water_image || !read || call.answer != 1 || call.operation != 4 || call.mask != 0x10
+    if (!image || image > max_address - std::numeric_limits<std::uint32_t>::max() || !read
+        || !route.retain_return || !route.selection_return || call.answer != 1 || call.operation != 4 || call.mask != 0x10
         || !call.return_slot || call.return_slot % alignof(std::uint64_t) != 0
         || call.return_slot > max_address - (retain_lookup_guard_offset + actor_guard_size - 1)
         || !call.actor || call.actor > max_address - 0xa7) {
@@ -1130,8 +1131,8 @@ std::optional<ObservedNativeSelectedActor> match_native_selected_actor_retained_
 
     std::array<std::uint8_t, retain_saved_guard_offset + sizeof(std::uint64_t)> frame{};
     if (read(context, call.return_slot, frame) != frame.size()
-        || value_at<std::uint64_t>(frame, 0) != image + selected_actor_retain_return
-        || value_at<std::uint64_t>(frame, retain_parent_return_offset) != image + selected_player_guard_return
+        || value_at<std::uint64_t>(frame, 0) != image + route.retain_return
+        || value_at<std::uint64_t>(frame, selected_actor_retention_parent_offset) != image + route.selection_return
         || value_at<std::uint64_t>(frame, retain_saved_guard_offset) != call.return_slot + retain_output_guard_offset) {
         return std::nullopt;
     }

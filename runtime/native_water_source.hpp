@@ -462,6 +462,8 @@ struct NativeSelectedActorRetentionRoute {
 std::optional<NativeSelectedActorRetentionRoute> inspect_native_selected_actor_retention_route(
     std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
+inline constexpr std::uint64_t selected_actor_retention_parent_offset = 0x40;
+
 struct NativeSelectedActorRetainedCall {
     // Address of the return word at entry to the virtual retain callback.
     std::uint64_t return_slot;
@@ -474,7 +476,8 @@ struct NativeSelectedActorRetainedCall {
 // Observe the accepted retain while the original lookup guard is still live.
 // The result describes that selected invocation and carries no later lifetime.
 std::optional<ObservedNativeSelectedActor> match_native_selected_actor_retained_call(
-    std::uint64_t image, NativeSelectedActorRetainedCall call, NativeRangeReader read, void* context) noexcept;
+    std::uint64_t image, const NativeSelectedActorRetentionRoute& route,
+    NativeSelectedActorRetainedCall call, NativeRangeReader read, void* context) noexcept;
 
 // One instance per observing thread. Match the call after the game's
 // selection check and finish synchronously while both actor guards are live.

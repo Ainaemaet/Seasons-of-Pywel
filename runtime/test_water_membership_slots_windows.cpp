@@ -1,5 +1,5 @@
 #include "water_membership_capture_windows.hpp"
-#include "water_membership_slots_windows.hpp"
+#include "image_dispatch_slots_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -16,6 +16,7 @@ using namespace pywel;
 
 constexpr std::size_t page_bytes = 0x1000;
 constexpr std::size_t entries = 2;
+using WaterMembershipMethod = std::uint8_t (*)(void*, std::uint64_t);
 
 using FixtureCaller = std::uint8_t(void*, std::uint64_t, std::uint64_t);
 
@@ -57,6 +58,18 @@ std::uint8_t forward_presence(void* receiver, std::uint64_t key)
 std::uint8_t forward_active(void* receiver, std::uint64_t key)
 {
     return native_active(receiver, key);
+}
+
+std::array<WindowsImageDispatchEntry, 4> membership_entries(const NativeWaterMembershipRoute& route) noexcept
+{
+    auto* const presence = reinterpret_cast<void*>(route.presence_entry);
+    auto* const active = reinterpret_cast<void*>(route.active_entry);
+    auto* const presence_forward = reinterpret_cast<void*>(forward_presence);
+    auto* const active_forward = reinterpret_cast<void*>(forward_active);
+    return {{
+        {route.presence_slots[0], presence, presence_forward}, {route.active_slots[0], active, active_forward},
+        {route.presence_slots[1], presence, presence_forward}, {route.active_slots[1], active, active_forward}
+    }};
 }
 
 std::uint8_t foreign_method(void*, std::uint64_t)
@@ -144,7 +157,7 @@ bool verify_concurrent_calls(std::uint64_t image, const NativeWaterMembershipRou
         }
     });
     running.wait();
-    WindowsWaterMembershipSlots slots(image, route, forward_presence, forward_active);
+    WindowsImageDispatchSlots slots(image, membership_entries(route));
     for (int pass = 0; pass < 24; ++pass) {
         if (!slots.install() || !exactly(route, image, true) || !slots.restore()
             || slots.needs_restore() || !exactly(route, image, false)) {
@@ -242,7 +255,7 @@ int main()
         }
         return 1;
     }
-    WindowsWaterMembershipSlots slots(image, route, forward_presence, forward_active);
+    WindowsImageDispatchSlots slots(image, membership_entries(route));
     if (!slots.install() || !slots.needs_restore() || slots.install() || !exactly(route, image, true)) {
         return 2;
     }
@@ -272,8 +285,8 @@ int main()
     }
     auto duplicate = route;
     duplicate.active_slots.back() = route.active_slots.front();
-    WindowsWaterMembershipSlots duplicate_slots(image, duplicate, forward_presence, forward_active);
-    WindowsWaterMembershipSlots wrong_image(image + page_bytes, route, forward_presence, forward_active);
+    WindowsImageDispatchSlots duplicate_slots(image, membership_entries(duplicate));
+    WindowsImageDispatchSlots wrong_image(image + page_bytes, membership_entries(route));
     if (duplicate_slots.install() || wrong_image.install() || !exactly(route, image, false)) {
         return 7;
     }

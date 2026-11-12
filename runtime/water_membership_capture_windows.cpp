@@ -1,6 +1,6 @@
 #include "water_membership_capture_windows.hpp"
 
-#include "water_membership_slots_windows.hpp"
+#include "image_dispatch_slots_windows.hpp"
 
 #include <intrin.h>
 
@@ -45,9 +45,23 @@ struct InvocationCounts {
     std::array<std::atomic<std::uint32_t>, 2> answers{};
 };
 
+using WaterMembershipMethod = std::uint8_t (*)(void*, std::uint64_t);
+
+std::array<WindowsImageDispatchEntry, 4> membership_entries(const NativeWaterMembershipRoute& route) noexcept
+{
+    auto* const presence = reinterpret_cast<void*>(route.presence_entry);
+    auto* const active = reinterpret_cast<void*>(route.active_entry);
+    auto* const presence_forward = reinterpret_cast<void*>(forward_membership<false>);
+    auto* const active_forward = reinterpret_cast<void*>(forward_membership<true>);
+    return {{
+        {route.presence_slots[0], presence, presence_forward}, {route.active_slots[0], active, active_forward},
+        {route.presence_slots[1], presence, presence_forward}, {route.active_slots[1], active, active_forward}
+    }};
+}
+
 struct Capture {
     Capture(std::uint64_t base, const NativeWaterMembershipRoute& checked) noexcept
-        : image(base), route(checked), slots(base, checked, forward_membership<false>, forward_membership<true>)
+        : image(base), route(checked), slots(base, membership_entries(checked))
     {
     }
 
@@ -73,7 +87,7 @@ struct Capture {
 
     const std::uint64_t image;
     const NativeWaterMembershipRoute route;
-    WindowsWaterMembershipSlots slots;
+    WindowsImageDispatchSlots slots;
     std::atomic_bool sampling = false;
     std::array<InvocationCounts, 3> presence_counts;
     InvocationCounts active_counts;

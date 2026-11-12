@@ -1,4 +1,4 @@
-#include "water_membership_slots_windows.hpp"
+#include "image_dispatch_slots_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -33,31 +33,25 @@ void* exchange_pointer(std::uint64_t address, void* expected, void* replacement)
 
 }  // namespace
 
-WindowsWaterMembershipSlots::WindowsWaterMembershipSlots(
-    std::uint64_t image, const NativeWaterMembershipRoute& route,
-    WaterMembershipMethod presence, WaterMembershipMethod active) noexcept
-    : image_(image),
-      slots_{Slot{route.presence_slots[0], reinterpret_cast<void*>(route.presence_entry),
-                  reinterpret_cast<void*>(presence)},
-             Slot{route.active_slots[0], reinterpret_cast<void*>(route.active_entry),
-                  reinterpret_cast<void*>(active)},
-             Slot{route.presence_slots[1], reinterpret_cast<void*>(route.presence_entry),
-                  reinterpret_cast<void*>(presence)},
-             Slot{route.active_slots[1], reinterpret_cast<void*>(route.active_entry),
-                  reinterpret_cast<void*>(active)}}
+WindowsImageDispatchSlots::WindowsImageDispatchSlots(
+    std::uint64_t image, std::span<const WindowsImageDispatchEntry> entries) noexcept
+    : image_(image), slot_count_(entries.size() <= slots_.size() ? entries.size() : 0)
 {
     static_assert(sizeof(void*) == sizeof(std::uint64_t));
+    for (std::size_t i = 0; i < slot_count_; ++i) {
+        static_cast<WindowsImageDispatchEntry&>(slots_[i]) = entries[i];
+    }
 }
 
-bool WindowsWaterMembershipSlots::needs_restore() const noexcept
+bool WindowsImageDispatchSlots::needs_restore() const noexcept
 {
     return std::ranges::any_of(slots_, &Slot::owned) || std::ranges::any_of(pages_, &Page::writable);
 }
 
-bool WindowsWaterMembershipSlots::prepare() noexcept
+bool WindowsImageDispatchSlots::prepare() noexcept
 {
     const auto image = reinterpret_cast<HMODULE>(image_);
-    if (!image || image != GetModuleHandleW(nullptr)) {
+    if (!slot_count_ || !image || image != GetModuleHandleW(nullptr)) {
         return false;
     }
     SYSTEM_INFO system{};
@@ -70,17 +64,17 @@ bool WindowsWaterMembershipSlots::prepare() noexcept
     pages_ = {};
     std::size_t page_count = 0;
     const auto callback_module = mapped_image(slots_.front().replacement, PAGE_EXECUTE_READ);
-    if (!callback_module || slots_[0].original == slots_[1].original
-        || slots_[0].replacement == slots_[1].replacement) {
+    if (!callback_module) {
         return false;
     }
-    for (std::size_t index = 0; index < slots_.size(); ++index) {
-        auto& slot = slots_[index];
-        const auto previous = std::span(slots_).first(index);
+    const auto slots = std::span(slots_).first(slot_count_);
+    for (std::size_t index = 0; index < slots.size(); ++index) {
+        auto& slot = slots[index];
+        const auto previous = slots.first(index);
         void* found = nullptr;
         if (slot.address % alignof(void*) != 0
             || std::ranges::find(previous, slot.address, &Slot::address) != previous.end()
-            || slot.replacement == slots_[0].original || slot.replacement == slots_[1].original
+            || std::ranges::find(slots, slot.replacement, &WindowsImageDispatchEntry::original) != slots.end()
             || mapped_image(reinterpret_cast<const void*>(slot.address), PAGE_READONLY) != image
             || mapped_image(slot.original, PAGE_EXECUTE_READ) != image
             || mapped_image(slot.replacement, PAGE_EXECUTE_READ) != callback_module
@@ -103,7 +97,7 @@ bool WindowsWaterMembershipSlots::prepare() noexcept
         && pinned == callback_module;
 }
 
-bool WindowsWaterMembershipSlots::make_writable(Page& page) const noexcept
+bool WindowsImageDispatchSlots::make_writable(Page& page) const noexcept
 {
     const auto address = reinterpret_cast<void*>(page.address);
     const auto image = reinterpret_cast<HMODULE>(image_);
@@ -120,7 +114,7 @@ bool WindowsWaterMembershipSlots::make_writable(Page& page) const noexcept
     return previous == PAGE_READONLY;
 }
 
-bool WindowsWaterMembershipSlots::restore_protection(Page& page) const noexcept
+bool WindowsImageDispatchSlots::restore_protection(Page& page) const noexcept
 {
     if (!page.writable) {
         return true;
@@ -140,12 +134,12 @@ bool WindowsWaterMembershipSlots::restore_protection(Page& page) const noexcept
     return previous == PAGE_READWRITE;
 }
 
-bool WindowsWaterMembershipSlots::install() noexcept
+bool WindowsImageDispatchSlots::install() noexcept
 {
     if (needs_restore() || !prepare()) {
         return false;
     }
-    for (auto& slot : slots_) {
+    for (auto& slot : std::span(slots_).first(slot_count_)) {
         if (!make_writable(pages_[slot.page])
             || exchange_pointer(slot.address, slot.original, slot.replacement) != slot.original) {
             restore();
@@ -162,7 +156,7 @@ bool WindowsWaterMembershipSlots::install() noexcept
     return true;
 }
 
-bool WindowsWaterMembershipSlots::restore() noexcept
+bool WindowsImageDispatchSlots::restore() noexcept
 {
     bool exact = true;
     for (auto slot = slots_.rbegin(); slot != slots_.rend(); ++slot) {

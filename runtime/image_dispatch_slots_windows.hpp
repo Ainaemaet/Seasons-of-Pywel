@@ -1,30 +1,33 @@
 #pragma once
 
-#include "native_water_source.hpp"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 
 namespace pywel {
 
-using WaterMembershipMethod = std::uint8_t (*)(void*, std::uint64_t);
+struct WindowsImageDispatchEntry {
+    std::uint64_t address;
+    void* original;
+    void* replacement;
+};
 
 // The owner serializes install and restore and prepares the forwarders before
 // installation. A caller may retain a loaded method pointer after restoration,
 // so its module and forwarding state must live for the rest of the process.
-class WindowsWaterMembershipSlots {
+class WindowsImageDispatchSlots {
 public:
-    WindowsWaterMembershipSlots(std::uint64_t image, const NativeWaterMembershipRoute& route,
-                                WaterMembershipMethod presence, WaterMembershipMethod active) noexcept;
-    WindowsWaterMembershipSlots(const WindowsWaterMembershipSlots&) = delete;
-    WindowsWaterMembershipSlots& operator=(const WindowsWaterMembershipSlots&) = delete;
+    WindowsImageDispatchSlots(std::uint64_t image, std::span<const WindowsImageDispatchEntry> entries) noexcept;
+    WindowsImageDispatchSlots(const WindowsImageDispatchSlots&) = delete;
+    WindowsImageDispatchSlots& operator=(const WindowsImageDispatchSlots&) = delete;
 
     bool install() noexcept;
     bool restore() noexcept;
     bool needs_restore() const noexcept;
 
 private:
-    struct Slot {
-        std::uint64_t address;
-        void* original;
-        void* replacement;
+    struct Slot : WindowsImageDispatchEntry {
         std::size_t page = 0;
         bool owned = false;
     };
@@ -40,7 +43,8 @@ private:
     bool restore_protection(Page& page) const noexcept;
 
     const std::uint64_t image_;
-    std::array<Slot, 4> slots_;
+    std::array<Slot, 4> slots_{};
+    const std::size_t slot_count_;
     std::array<Page, 4> pages_{};
     std::uint32_t page_bytes_ = 0;
 };

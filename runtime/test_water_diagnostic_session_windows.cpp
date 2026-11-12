@@ -408,7 +408,8 @@ bool verify_actor_retention_observation()
     witness.actor_bytes[0x94] = 1;
     const NativeSelectedActorRetainedCall call{Fixture::stack, Fixture::retained_actor, 4, 0x10, 1};
     const auto observe = [&](NativeSelectedActorRetainedCall input) {
-        return match_native_selected_actor_retained_call(image_base, input, Fixture::read, &witness);
+        constexpr NativeSelectedActorRetentionRoute route{{}, 0, 0x192d8c1, selected_player_guard_return};
+        return match_native_selected_actor_retained_call(image_base, route, input, Fixture::read, &witness);
     };
 
     const auto selected = observe(call);
