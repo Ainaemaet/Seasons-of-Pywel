@@ -583,6 +583,78 @@ std::optional<BoundNativeWaterToken> bind_native_water_factory_world(
     return BoundNativeWaterToken{token, world.world.address, world.generation};
 }
 
+std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    // The pinned PE has no declared base-relocation directory. Its native
+    // dispatch tables contain absolute entries for this image base.
+    constexpr std::uint64_t pinned_image = 0x140000000;
+    if (image != pinned_image || !read) {
+        return std::nullopt;
+    }
+
+    constexpr std::uint64_t alternate_membership_vtable = 0x56b9c78;
+    constexpr std::uint64_t presence_offset = 0x70;
+    constexpr std::uint64_t active_offset = 0x78;
+    constexpr std::array<std::uint32_t, 3> presence_returns{
+        presence_default_return, presence_alternate_return, presence_guarded_return
+    };
+    constexpr std::uint8_t publish_alternate[]{
+        0x48, 0x8d, 0x05, 0x54, 0x9e, 0x18, 0x01, 0x48, 0x89, 0x41, 0x20
+    };
+    constexpr std::uint8_t publish_default[]{
+        0x48, 0x8d, 0x05, 0x29, 0xee, 0x3e, 0x02, 0x48, 0x89, 0x47, 0x20
+    };
+    constexpr std::uint8_t presence_dispatch[]{
+        0x48, 0x83, 0xc1, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd3, 0xff, 0x50, 0x70
+    };
+    constexpr std::uint8_t active_dispatch[]{
+        0x49, 0x8b, 0x14, 0x24, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x14, 0x13, 0x48, 0x8b, 0xce,
+        0xff, 0x50, 0x78, 0x84, 0xc0, 0x0f, 0x84, 0x14, 0x01, 0x00, 0x00
+    };
+    constexpr std::uint8_t predicate_entry[]{
+        0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0xca, 0x48, 0x8b, 0xd9
+    };
+    constexpr std::uint8_t presence_checks[]{
+        0xf6, 0x44, 0x0a, 0x54, 0x03, 0x74, 0x0f, 0x44, 0x39, 0x4c, 0x0a, 0x50, 0x75, 0x08, 0xb0, 0x01
+    };
+    constexpr std::uint8_t active_checks[]{
+        0xf6, 0x44, 0x08, 0x54, 0x03, 0x74, 0x19, 0x44, 0x39, 0x4c, 0x08, 0x50, 0x75, 0x12,
+        0xf6, 0x84, 0x08, 0x8c, 0x00, 0x00, 0x00, 0x01, 0x74, 0x08, 0xb0, 0x01
+    };
+    const auto matches = [&]<std::size_t Size>(std::uint32_t rva, const std::uint8_t (&expected)[Size]) {
+        std::array<std::uint8_t, Size> bytes{};
+        return read(context, image + rva, bytes) == Size && std::ranges::equal(bytes, expected);
+    };
+    if (!matches(0x452fe1d, publish_alternate) || !matches(0x3cf0160, publish_default)
+        || !matches(0x3cbcd60, active_dispatch)
+        || !matches(world_presence_entry, predicate_entry) || !matches(world_active_entry, predicate_entry)
+        || !matches(0x3ccff6b, presence_checks) || !matches(0x3cd0008, active_checks)) {
+        return std::nullopt;
+    }
+    for (const auto return_rva : presence_returns) {
+        if (!matches(return_rva - static_cast<std::uint32_t>(sizeof(presence_dispatch)), presence_dispatch)) {
+            return std::nullopt;
+        }
+    }
+
+    const NativeWaterMembershipRoute route{
+        {image + world_membership_vtable + presence_offset, image + alternate_membership_vtable + presence_offset},
+        {image + world_membership_vtable + active_offset, image + alternate_membership_vtable + active_offset},
+        image + world_presence_entry, image + world_active_entry, presence_returns, shape_active_return
+    };
+    static_assert(active_offset == presence_offset + sizeof(std::uint64_t));
+    for (const auto slot : route.presence_slots) {
+        std::array<std::uint8_t, 2 * sizeof(std::uint64_t)> methods{};
+        if (read(context, slot, methods) != methods.size()
+            || value_at<std::uint64_t>(methods, 0) != route.presence_entry
+            || value_at<std::uint64_t>(methods, sizeof(std::uint64_t)) != route.active_entry) {
+            return std::nullopt;
+        }
+    }
+    return route;
+}
+
 std::optional<NativeWaterMembership> match_native_water_membership(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& copy,
     const NativePhysicsWorldCopy& world) noexcept

@@ -158,6 +158,22 @@ struct NativeWaterMembershipCopy {
 
 enum class NativeWaterMembership { absent, present, active };
 
+struct NativeWaterMembershipRoute {
+    std::array<std::uint64_t, 2> presence_slots;
+    std::array<std::uint64_t, 2> active_slots;
+    std::uint64_t presence_entry;
+    std::uint64_t active_entry;
+    std::array<std::uint32_t, 3> presence_returns;
+    std::uint32_t active_return;
+
+    bool operator==(const NativeWaterMembershipRoute&) const = default;
+};
+
+// Qualify the native callback tables and consumers from bounded image copies.
+// This function neither installs callbacks nor acquires a world lifetime.
+std::optional<NativeWaterMembershipRoute> inspect_native_water_membership_route(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
 // Decode the verified concrete predicates from a single owned observation.
 // An absent result describes membership at this observation.
 std::optional<NativeWaterMembership> match_native_water_membership(

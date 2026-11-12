@@ -61,8 +61,8 @@ public:
             if (!image.stream_.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) {
                 return 0;
             }
-            if (rva == image.alter_) {
-                out.front() ^= 1;
+            if (rva <= image.alter_ && image.alter_ - rva < out.size()) {
+                out[image.alter_ - rva] ^= 1;
             }
             return out.size();
         }
@@ -314,6 +314,30 @@ private:
     const Plan& plan_;
 };
 
+bool verify_membership_route(ImageFile& image, NonExecutingImage& mapped)
+{
+    const auto disk = inspect_native_water_membership_route(image_base, ImageFile::read_image, &image);
+    const auto loaded = inspect_native_water_membership_route(image_base, NonExecutingImage::read_image, &mapped);
+    if (!disk || disk != loaded || disk->presence_slots != std::array{image_base + 0x60df000, image_base + 0x56b9ce8}
+        || disk->active_slots != std::array{image_base + 0x60df008, image_base + 0x56b9cf0}
+        || disk->presence_entry != image_base + 0x3ccfef0 || disk->active_entry != image_base + 0x3ccff90
+        || disk->presence_returns != std::array{0x3509875u, 0x350988bu, 0x3509a55u}
+        || disk->active_return != 0x3cbcd71
+        || inspect_native_water_membership_route(image_base + 0x1000, ImageFile::read_image, &image)
+        || inspect_native_water_membership_route(image_base, nullptr, nullptr)) {
+        return false;
+    }
+    for (const auto rva : {0x60df000u, 0x60df008u, 0x56b9ce8u, 0x56b9cf0u, 0x452fe24u, 0x3cf0167u,
+                           0x3509872u, 0x3509888u, 0x3509a52u, 0x3cbcd6eu, 0x3ccff6bu, 0x3cd0016u}) {
+        image.alter(rva);
+        if (inspect_native_water_membership_route(image_base, ImageFile::read_image, &image)) {
+            return false;
+        }
+    }
+    image.alter(0);
+    return true;
+}
+
 bool registered_ranges_match(const Plan& plan, bool registered)
 {
     for (const auto& relay : plan) {
@@ -531,6 +555,10 @@ int wmain(int argc, wchar_t** argv)
     if (!mapped.open(argv[1], image.image_bytes())) {
         return 9;
     }
+    if (!verify_membership_route(image, mapped)) {
+        std::puts("The native membership callback table did not match the pinned image.");
+        return 11;
+    }
     const auto mapped_plan = bindings.plan(placements, NonExecutingImage::read_image, &mapped);
     if (!mapped_plan || !std::ranges::equal(*mapped_plan, *plan, [](const auto& left, const auto& right) {
             return left.code.site == right.code.site && left.code.original == right.code.original
@@ -544,6 +572,7 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Detached water session ownership or rollback failed.");
         return 6;
     }
+    std::puts("Verified both native membership tables and four callers against disk and non-executing mapped bytes.");
     std::puts("Verified near executable pages, all Windows unwind ranges, and release only after drain.");
     std::puts("Verified owner-thread admission, bounded counter handoff, drain-gated retirement and partial rollback.");
     std::printf("Verified all %zu gateways against disk bytes and a non-executing Windows image mapping. Changed code refused the complete plan.\n", sites.size());
