@@ -29,6 +29,7 @@ struct WaterDiagnosticPublication {
 struct WaterDiagnosticCompletion {
     CopiedNativeBytes physics;
     CopiedNativeBytes record;
+    NativeWaterMovementPhysicsCopy movement;
     const NativeSelectedPlayerCopy& player;
     const NativeWaterMembershipCopy& active;
     const NativePhysicsWorldCopy& world;

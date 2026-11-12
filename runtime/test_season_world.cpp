@@ -286,6 +286,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(converted, 0x48, subkey);
     put(converted, 0x50, object);
     put(physics, 0, image + 0x608bd18);
+    put(physics, 0x10, std::uint32_t{1});
     put(physics, 0x1b0, controller_address);
     put(physics, 0x2c0, support_address);
     physics[0x458] = 1;
@@ -385,15 +386,36 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     auto completed_player = player_copy.player;
     completed_player.actor.bytes = completed_actor;
     completed_player.selected_user.bytes = completed_user;
+    auto completed_component = component;
+    auto completed_root = root;
+    auto completed_movement = movement;
+    auto completed_context = context;
+    const NativeWaterMovementPhysicsCopy completed_movement_chain{
+        {component_address, completed_component}, {root_address, completed_root},
+        {movement_address, completed_movement}, {context_address, completed_context}
+    };
     NativeWaterSupportCompletionCopy completion{
         update_invocation, publication_sequence, 0x9667c0, physics_address,
-        {physics_address, completed_physics}, {support_address, completed_support}, completed_player
+        {physics_address, completed_physics}, {support_address, completed_support}, completed_movement_chain,
+        completed_player
     };
     std::optional<BoundNativeWaterToken> current = token;
     const auto completed = [&] {
         return matches_completed_native_player_water_support(*observed, completion, current, active, world);
     };
     require(completed(), "the last physical publication survived the completed update but was refused");
+    put(completed_actor, 0x68, component_address + 0x1000);
+    require(!completed(), "the old actor component still admitted physics completion");
+    put(completed_actor, 0x68, component_address);
+    put(completed_root, 0xc8, movement_address + 0x1000);
+    require(!completed(), "a new actor movement still admitted the old physics completion");
+    put(completed_root, 0xc8, movement_address);
+    put(completed_context, 0x140, physics_address + 0x1000);
+    require(!completed(), "a retargeted movement context still admitted old physics");
+    put(completed_context, 0x140, physics_address);
+    put(completed_physics, 0x10, std::uint32_t{0});
+    require(!completed(), "an unreferenced physics object was accepted");
+    put(completed_physics, 0x10, std::uint32_t{1});
     completion.return_rva = support_physics_return_capture;
     require(completed(), "the post-LEA return capture was refused");
     completion.return_rva = support_physics_update_return;
@@ -479,6 +501,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     };
     const auto finish = [&](NativeWaterPhysicsBoundary boundary) {
         return trace.complete(boundary, {physics_address, completed_physics}, {support_address, completed_support},
+                              completed_movement_chain,
                               completion.player, current, active, world);
     };
     constexpr NativeWaterMovementCall movement_call{0xb08784, call.stack + 0x1a0, owner_address};
@@ -844,7 +867,8 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     diagnostic_player.support.contact.address = diagnostic_packet;
     const WaterDiagnosticPublication diagnostic_publication{diagnostic_player, active, world};
     const WaterDiagnosticCompletion diagnostic_completion{
-        {physics_address, completed_physics}, {support_address, completed_support}, completion.player, active, world
+        {physics_address, completed_physics}, {support_address, completed_support}, completed_movement_chain,
+        completion.player, active, world
     };
     const WaterDiagnosticCopies diagnostic_copies{token, &diagnostic_publication, &diagnostic_completion};
     const NativeWaterSchedulerBoundary scheduled{
@@ -1144,6 +1168,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
                     && diagnostic.counts().primary_key_dispatches == completion_primary_baseline
                     && diagnostic_memory.record_reads == before + reads, message);
     };
+    reject_completed_record([&] { put(completed_physics, 0x10, std::uint32_t{0}); }, 0,
+                            "an unreferenced physics object led to a support payload read");
+    put(completed_physics, 0x10, std::uint32_t{1});
     reject_completed_record([&] { put(completed_physics, 0x2c0, support_address + 0x400); }, 0,
                             "a replaced record was read after the owned physics return");
     put(completed_physics, 0x2c0, support_address);

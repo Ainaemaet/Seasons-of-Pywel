@@ -161,7 +161,8 @@ void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnostic
         return;
     }
     const auto& copy = *copies.completion;
-    if (support_.complete(event, copy.physics, copy.record, copy.player, copies.current, copy.active, copy.world)) {
+    if (support_.complete(event, copy.physics, copy.record, copy.movement, copy.player,
+                          copies.current, copy.active, copy.world)) {
         ++counts_.completed_support;
     }
     publication_.reset();

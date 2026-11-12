@@ -1755,6 +1755,23 @@ std::optional<ObservedWaterSupport> match_native_water_support(
     return ObservedWaterSupport{*body_hit, copy.physics.address, copy.support.address, key, subkey};
 }
 
+namespace {
+
+bool matches_movement_physics_link(NativeWaterMovementPhysicsCopy copy, CopiedNativeBytes actor,
+                                   std::uint64_t physics) noexcept
+{
+    return present(actor, 0x70) && present(copy.actor_component, 0x48) && present(copy.actor_root, 0xd0)
+        && present(copy.movement, 0x70) && present(copy.context, 0x148)
+        && value_at<std::uint64_t>(actor.bytes, 0x68) == copy.actor_component.address
+        && value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) == copy.actor_root.address
+        && value_at<std::uint64_t>(copy.actor_root.bytes, 0xc8) == copy.movement.address
+        && value_at<std::uint64_t>(copy.movement.bytes, 0x68) == actor.address
+        && value_at<std::uint64_t>(copy.movement.bytes, 0x60) == copy.context.address
+        && value_at<std::uint64_t>(copy.context.bytes, 0x140) == physics;
+}
+
+}  // namespace
+
 std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept
@@ -1767,8 +1784,7 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
         || !matches_selected_player(token.token.attachment.image_base, copy.player)
         || !present(copy.scheduler, 0x2a4) || copy.scheduler_receiver != copy.scheduler.address
         || !present(copy.scheduled_actor, 8) || !present(copy.actor_component, 0x1a8)
-        || !present(copy.movement_owner, 0x10) || !present(copy.actor_root, 0xd0)
-        || !present(copy.movement, 0x70) || !present(copy.movement_context, 0x148)) {
+        || !present(copy.movement_owner, 0x10)) {
         return std::nullopt;
     }
 
@@ -1780,16 +1796,12 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     if (actors == 0 || slot < actors || slot > max_address - (stride - 1)
         || (slot - actors) % stride != 0 || (slot - actors) / stride >= count
         || value_at<std::uint64_t>(copy.scheduled_actor.bytes, 0) != actor
-        || value_at<std::uint64_t>(copy.player.actor.bytes, 0x68) != copy.actor_component.address
         || value_at<std::uint64_t>(copy.actor_component.bytes, 0x1a0) != copy.movement_owner.address
         || copy.movement_owner_receiver != copy.movement_owner.address
         || value_at<std::uint64_t>(copy.movement_owner.bytes, 8) != actor
-        || value_at<std::uint64_t>(copy.actor_component.bytes, 0x40) != copy.actor_root.address
-        || value_at<std::uint64_t>(copy.actor_root.bytes, 0xc8) != copy.movement.address
         || copy.movement_receiver != copy.movement.address
-        || value_at<std::uint64_t>(copy.movement.bytes, 0x68) != actor
-        || value_at<std::uint64_t>(copy.movement.bytes, 0x60) != copy.movement_context.address
-        || value_at<std::uint64_t>(copy.movement_context.bytes, 0x140) != copy.physics_receiver
+        || !matches_movement_physics_link({copy.actor_component, copy.actor_root, copy.movement, copy.movement_context},
+                                          copy.player.actor, copy.physics_receiver)
         || copy.physics_receiver != copy.support.publication_receiver) {
         return std::nullopt;
     }
@@ -1800,7 +1812,8 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     }
     return ObservedPlayerWaterSupport{
         *support, actor, copy.player.session.address, copy.player.selected_user.address,
-        copy.movement_owner_receiver, copy.update_invocation, copy.publication_sequence
+        copy.movement_owner_receiver, copy.movement.address, copy.movement_context.address,
+        copy.update_invocation, copy.publication_sequence
     };
 }
 
@@ -1817,6 +1830,7 @@ bool completed_physics_points_to(std::uint64_t image, std::span<const std::uint8
                                  std::uint64_t record) noexcept
 {
     return value_at<std::uint64_t>(physics, 0) == image + actor_physics_vtable
+        && value_at<std::int32_t>(physics, 0x10) > 0
         && value_at<std::uint64_t>(physics, 0x2c0) == record && physics[0x458] == 1;
 }
 
@@ -1850,6 +1864,9 @@ bool matches_completed_native_player_water_support(
         || !present(completion.physics, completed_physics_bytes)
         || !present(completion.support, support_key_offset + completed_record_bytes)
         || completion.support.address != published.record
+        || completion.movement.movement.address != sample.movement
+        || completion.movement.context.address != sample.movement_context
+        || !matches_movement_physics_link(completion.movement, completion.player.actor, completion.physics_receiver)
         || !current || *current != hit.token
         || completion.player.actor.address != sample.actor
         || completion.player.session.address != sample.session
@@ -2240,12 +2257,13 @@ bool NativeWaterSupportTrace::complete_observed_record(NativeWaterPhysicsBoundar
 
 std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(
     NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-    const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
+    NativeWaterMovementPhysicsCopy movement, const NativeSelectedPlayerCopy& player,
+    const std::optional<BoundNativeWaterToken>& current,
     const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept
 {
     const auto returned = finish_physics_update(boundary);
     const NativeWaterSupportCompletionCopy completion{
-        stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support, player
+        stamp_.update, stamp_.sequence, boundary.rva, boundary.physics, physics, support, movement, player
     };
     if (!returned || !returned->sample
         || !matches_completed_native_player_water_support(*returned->sample, completion, current, active, world)) {

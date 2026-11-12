@@ -779,6 +779,8 @@ struct ObservedPlayerWaterSupport {
     std::uint64_t session;
     std::uint64_t selected_user;
     std::uint64_t movement_owner;
+    std::uint64_t movement;
+    std::uint64_t movement_context;
     std::uint64_t update_invocation;
     std::uint64_t publication_sequence;
     bool movement_actor_verified = false;
@@ -791,6 +793,13 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     const BoundNativeWaterToken& token, const NativeWaterMembershipCopy& active,
     const NativePlayerWaterSupportCopy& copy, const NativePhysicsWorldCopy& world) noexcept;
 
+struct NativeWaterMovementPhysicsCopy {
+    CopiedNativeBytes actor_component;
+    CopiedNativeBytes actor_root;
+    CopiedNativeBytes movement;
+    CopiedNativeBytes context;
+};
+
 struct NativeWaterSupportCompletionCopy {
     std::uint64_t update_invocation;
     // Counts all support publications in this update, including resets.
@@ -799,10 +808,11 @@ struct NativeWaterSupportCompletionCopy {
     std::uint64_t physics_receiver;
     CopiedNativeBytes physics;
     CopiedNativeBytes support;
+    NativeWaterMovementPhysicsCopy movement;
     NativeSelectedPlayerCopy player;
 };
 
-// The completion copies, player selection and membership come from one protected observation
+// The completion copies, movement chain, selection and membership come from one protected observation
 // at the physics return. Supply the current lifetime from the collector,
 // clearing it on matching Scene removal or attachment retirement. A collector
 // that missed any publication in this update must withhold the completion.
@@ -1002,7 +1012,8 @@ public:
                  const NativeWaterSupportStores& stores, const NativePhysicsWorldCopy& world) noexcept;
     std::optional<ObservedPlayerWaterSupport> complete(
         NativeWaterPhysicsBoundary boundary, CopiedNativeBytes physics, CopiedNativeBytes support,
-        const NativeSelectedPlayerCopy& player, const std::optional<BoundNativeWaterToken>& current,
+        NativeWaterMovementPhysicsCopy movement, const NativeSelectedPlayerCopy& player,
+        const std::optional<BoundNativeWaterToken>& current,
         const NativeWaterMembershipCopy& active, const NativePhysicsWorldCopy& world) noexcept;
     // The game may corroborate the last observed primary key after the
     // physics return, even when no protected completion copies are available.
