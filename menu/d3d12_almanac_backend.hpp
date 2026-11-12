@@ -27,13 +27,17 @@ struct AlmanacD3D12Context {
     std::uint32_t buffer_count;
 };
 
+// Streamline returns an owned native COM reference on success.
+using AlmanacNativeInterface = std::int32_t (*)(void*, void**);
+
 using AlmanacD3D12Draw = AlmanacRecordResult (*)(void*, const AlmanacD3D12Target&) noexcept;
 
 // Uses the queue and swap chain supplied by the qualified frame owner.
 // The caller must finish retirement before destroying a prepared backend.
 class AlmanacD3D12Backend final : public AlmanacFrameBackend {
 public:
-    AlmanacD3D12Backend(AlmanacD3D12Draw draw, void* context) noexcept;
+    AlmanacD3D12Backend(AlmanacD3D12Draw draw, void* context,
+                        AlmanacNativeInterface unwrap = nullptr) noexcept;
     ~AlmanacD3D12Backend() override;
 
     bool prepare(std::uint64_t queue, std::uint64_t chain, std::uint32_t buffer_count) noexcept override;
@@ -52,6 +56,7 @@ private:
 
     AlmanacD3D12Draw draw_;
     void* context_;
+    AlmanacNativeInterface unwrap_;
     std::unique_ptr<Resources> resources_;
 };
 

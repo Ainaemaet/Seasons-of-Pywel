@@ -19,7 +19,7 @@ using d3d12::acquire_com;
 using d3d12::ComOwner;
 
 using d3d12::device_of;
-using d3d12::identity_of;
+using d3d12::shared_device_identity;
 
 }  // namespace
 
@@ -52,8 +52,9 @@ struct AlmanacD3D12Backend::Resources {
     }
 };
 
-AlmanacD3D12Backend::AlmanacD3D12Backend(AlmanacD3D12Draw draw, void* context) noexcept
-    : draw_(draw), context_(context)
+AlmanacD3D12Backend::AlmanacD3D12Backend(AlmanacD3D12Draw draw, void* context,
+                                       AlmanacNativeInterface unwrap) noexcept
+    : draw_(draw), context_(context), unwrap_(unwrap)
 {
 }
 
@@ -81,12 +82,7 @@ bool AlmanacD3D12Backend::prepare(std::uint64_t queue_address, std::uint64_t cha
 
     auto queue_device = device_of(queue);
     const auto chain_device = device_of(chain);
-    if (!queue_device || !chain_device) {
-        return false;
-    }
-    const auto queue_identity = identity_of(queue_device.get());
-    const auto chain_identity = identity_of(chain_device.get());
-    if (!queue_identity || queue_identity.get() != chain_identity.get()) {
+    if (!shared_device_identity(queue_device.get(), chain_device.get(), unwrap_)) {
         return false;
     }
 

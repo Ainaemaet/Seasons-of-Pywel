@@ -89,6 +89,7 @@ struct GraphicsDouble {
     D3D12_COMMAND_LIST_TYPE queue_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     UINT queue_node_mask = 0;
     bool wrong_device = false;
+    bool paired_proxy_devices = false;
     bool valid = true;
     AlmanacRecordResult draw_result = AlmanacRecordResult::recorded;
     bool signal_succeeds = true;
@@ -135,6 +136,13 @@ struct GraphicsDouble {
             && heap.references == 1 && commands.references == 1
             && buffers[0].references == 1 && buffers[1].references == 1
             && allocators[0].references == 1 && allocators[1].references == 1;
+    }
+
+    static std::int32_t unwrap_device(void* pointer, void** output) noexcept
+    {
+        auto& observed = mock(static_cast<ID3D12Device*>(pointer));
+        auto& d = *observed.owner;
+        return give(d.paired_proxy_devices ? d.device : observed, output);
     }
 
     GraphicsDouble()
@@ -363,6 +371,20 @@ void check_refusals()
     graphics.fail_buffer = 1;
     require(!graphics.prepare(backend) && graphics.valid && graphics.all_released(),
             "partial preparation leaked COM references");
+}
+
+void check_native_device_identity()
+{
+    GraphicsDouble graphics;
+    graphics.wrong_device = true;
+    AlmanacD3D12Backend backend{GraphicsDouble::draw, &graphics, GraphicsDouble::unwrap_device};
+    require(!graphics.prepare(backend) && graphics.all_released(),
+            "native resolution admitted two unrelated devices");
+    graphics.paired_proxy_devices = true;
+    require(graphics.prepare(backend) && graphics.valid,
+            "the backend refused different wrappers of the same device");
+    backend.release();
+    require(graphics.all_released(), "native device resolution leaked an acquired interface");
 }
 
 void check_recording_and_loss()
@@ -1726,13 +1748,14 @@ struct FrameSourceDouble : ComposedGraphics {
     } wrapper{this, {}};
     static_assert(offsetof(Wrapper, chain4) == 0xa8);
 
-    enum class Fault { none, wrong_factory_site, duplicate_factory, failed_query, short_read, failed_wrapper, wrong_device, unavailable_sdk };
+    enum class Fault { none, wrapped_device, wrong_factory_site, duplicate_factory, failed_query, short_read,
+                       failed_wrapper, wrong_device, unavailable_sdk };
     Fault fault;
     MockObject<IDXGISwapChain1> chain1_view;
     IDXGISwapChain1Vtbl chain1_api{};
     ComposedEvents events{*this};
-    NativeAlmanac menu{events.window};
-    AlmanacFrameSource source{menu, reinterpret_cast<HWND>(events.window), read, this};
+    NativeAlmanac menu{events.window, unwrap_device};
+    AlmanacFrameSource source{menu, reinterpret_cast<HWND>(events.window), read, this, unwrap_device};
     DXGI_SWAP_CHAIN_DESC1 original_desc{};
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC original_fullscreen{};
     unsigned wrapper_calls = 0;
@@ -1746,7 +1769,8 @@ struct FrameSourceDouble : ComposedGraphics {
     explicit FrameSourceDouble(Fault injected) : fault(injected)
     {
         attach(chain1_view, chain1_api);
-        wrong_device = fault == Fault::wrong_device;
+        wrong_device = fault == Fault::wrong_device || fault == Fault::wrapped_device;
+        paired_proxy_devices = fault == Fault::wrapped_device;
         std::memcpy(wrapper.prefix.data(), events.wrapper.data() + sizeof(wrapper.fixture), wrapper.prefix.size());
         const auto factory_address = reinterpret_cast<std::uint64_t>(factory());
         std::memcpy(events.graphics_owner.data() + 0x950, &factory_address, sizeof(factory_address));
@@ -1849,7 +1873,8 @@ void check_native_frame_source(const AlmanacGeometryBytecode& bytecode)
 {
     using Fault = FrameSourceDouble::Fault;
     for (const auto fault : {Fault::wrong_factory_site, Fault::duplicate_factory, Fault::failed_query,
-                             Fault::short_read, Fault::failed_wrapper, Fault::wrong_device, Fault::unavailable_sdk, Fault::none}) {
+                             Fault::short_read, Fault::failed_wrapper, Fault::wrong_device, Fault::unavailable_sdk,
+                             Fault::none, Fault::wrapped_device}) {
         FrameSourceDouble d{fault};
         const auto admit = [](void* context, const NativeAlmanacFrameCreation&) noexcept {
             return static_cast<FrameSourceDouble*>(context)->fault != Fault::unavailable_sdk;
@@ -1859,7 +1884,8 @@ void check_native_frame_source(const AlmanacGeometryBytecode& bytecode)
         require(d.valid && d.wrapper_calls == 1 && d.query_calls == 1
                 && d.factory_calls == (fault == Fault::duplicate_factory ? 2u : 1u)
                 && outcome.native_result == (fault != Fault::failed_wrapper)
-                && outcome.bound == (fault == Fault::none) && outcome.renderer_ready == outcome.bound,
+                && outcome.bound == (fault == Fault::none || fault == Fault::wrapped_device)
+                && outcome.renderer_ready == outcome.bound,
                 "the scoped callbacks changed a native return or admitted an unmatched creation");
         require(d.chain1_view.references == 1 && d.chain.references == (d.wrapper.chain4 ? 2u : 1u),
                 "creation did not release its temporary swap-chain reference");
@@ -2068,6 +2094,7 @@ int main()
 try {
     check_bound_backend();
     check_refusals();
+    check_native_device_identity();
     check_recording_and_loss();
     check_frame_completion_wait();
     check_font_upload();

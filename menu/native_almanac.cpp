@@ -51,8 +51,8 @@ struct NativeAlmanac::Renderer {
     AlmanacImGuiFrame frame;
 };
 
-NativeAlmanac::NativeAlmanac(std::uint64_t window) noexcept
-    : backend_(record, this), frames_(window, backend_), input_(window)
+NativeAlmanac::NativeAlmanac(std::uint64_t window, AlmanacNativeInterface unwrap) noexcept
+    : backend_(record, this, unwrap), frames_(window, backend_), input_(window)
 {
 }
 

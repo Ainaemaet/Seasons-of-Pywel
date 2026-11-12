@@ -121,6 +121,7 @@ AlmanacNativeCreationOutcome AlmanacFrameSource::create_from_wrapper(void* wrapp
     const bool native_result = original(wrapper);
     AlmanacNativeCreationOutcome outcome{native_result};
     if (!native_result || !observed_before || !observed_factory || !after.copy(read_, context_, wrapper, generation, window_)) {
+        outcome.binding_failure = "native window or owner snapshot unavailable";
         return outcome;
     }
     const auto owner = value_at<std::uint64_t>(after.wrapper, graphics_owner_offset);
@@ -131,10 +132,12 @@ AlmanacNativeCreationOutcome AlmanacFrameSource::create_from_wrapper(void* wrapp
         || after.frame.queue_owner.address != before.frame.queue_owner.address
         || !queue || queue != value_at<std::uint64_t>(before.queue_owner, queue_offset) || !chain
         || read_(context_, owner, graphics_owner) != graphics_owner.size()) {
+        outcome.binding_failure = "published chain or queue ownership changed during creation";
         return outcome;
     }
     const auto factory = value_at<std::uint64_t>(graphics_owner, factory_offset);
     if (!factory || factory != value_at<std::uint64_t>(original_factory, 0)) {
+        outcome.binding_failure = "graphics owner changed factory during creation";
         return outcome;
     }
     NativeAlmanacFrameCreation creation{after.frame, {owner, graphics_owner}, create_wrapper, S_OK,
@@ -154,36 +157,42 @@ AlmanacNativeCreationOutcome AlmanacFrameSource::bind(AlmanacNativeCreationOutco
     });
     DXGI_SWAP_CHAIN_DESC1 desc{};
     HWND hwnd = nullptr;
-    if (!queue || static_cast<void*>(queue.get()) != static_cast<void*>(argument)
-        || FAILED(chain->lpVtbl->GetHwnd(chain, &hwnd)) || hwnd != window_
+    if (!queue || static_cast<void*>(queue.get()) != static_cast<void*>(argument)) {
+        outcome.binding_failure = "published queue did not retain its D3D12 interface";
+        return outcome;
+    }
+    if (FAILED(chain->lpVtbl->GetHwnd(chain, &hwnd)) || hwnd != window_
         || FAILED(chain->lpVtbl->GetDesc1(chain, &desc))
         || desc.BufferCount == 0 || desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
+        outcome.binding_failure = "published chain window or buffer description did not match";
         return outcome;
     }
 
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue->lpVtbl->GetDesc(queue.get(), &queue_desc);
     if (queue_desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        outcome.binding_failure = "published queue was not a direct D3D12 queue";
         return outcome;
     }
     const auto queue_device = d3d12::device_of(queue.get());
     const auto chain_device = d3d12::device_of(chain);
-    if (!queue_device || !chain_device) {
-        return outcome;
-    }
-    const auto queue_identity = d3d12::identity_of(queue_device.get());
-    const auto chain_identity = d3d12::identity_of(chain_device.get());
-    if (!queue_identity || queue_identity.get() != chain_identity.get()) {
+    const auto common_device = d3d12::shared_device_identity(queue_device.get(), chain_device.get(), unwrap_);
+    if (!common_device) {
+        outcome.binding_failure = "queue and swap chain did not resolve to a common D3D12 device";
         return outcome;
     }
     creation.queue_type = static_cast<std::uint32_t>(queue_desc.Type);
-    creation.queue_device_identity = reinterpret_cast<std::uint64_t>(queue_identity.get());
-    creation.chain_device_identity = reinterpret_cast<std::uint64_t>(chain_identity.get());
+    creation.queue_device_identity = reinterpret_cast<std::uint64_t>(common_device.get());
+    creation.chain_device_identity = creation.queue_device_identity;
     if (admit && !admit(context, creation)) {
+        outcome.binding_failure = "swap-chain Present or resize hook admission failed";
         return outcome;
     }
     outcome.bound = menu_.accept_creation(creation, desc.BufferCount);
     outcome.renderer_ready = outcome.bound && menu_.prepare(module, bytecode);
+    if (!outcome.bound) {
+        outcome.binding_failure = "copied frame ownership did not match the published chain";
+    }
     return outcome;
 }
 

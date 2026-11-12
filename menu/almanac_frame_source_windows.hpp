@@ -26,6 +26,7 @@ struct AlmanacNativeCreationOutcome {
     bool native_result = false;
     bool bound = false;
     bool renderer_ready = false;
+    const char* binding_failure = nullptr;
 };
 
 // The host supplies the qualified caller RVAs and originals, serializes
@@ -33,8 +34,9 @@ struct AlmanacNativeCreationOutcome {
 // callback. Run font and retirement maintenance outside the SDK callbacks.
 class AlmanacFrameSource {
 public:
-    AlmanacFrameSource(NativeAlmanac& menu, HWND window, NativeRangeReader read, void* context) noexcept
-        : menu_(menu), window_(window), read_(read), context_(context) {}
+    AlmanacFrameSource(NativeAlmanac& menu, HWND window, NativeRangeReader read, void* context,
+                       AlmanacNativeInterface unwrap = nullptr) noexcept
+        : menu_(menu), window_(window), read_(read), context_(context), unwrap_(unwrap) {}
 
     AlmanacNativeCreationOutcome create_owned(void* wrapper, std::uint64_t generation,
         AlmanacNativeCreate original, void* module, const AlmanacGeometryBytecode& bytecode,
@@ -64,6 +66,7 @@ private:
     HWND window_;
     NativeRangeReader read_;
     void* context_;
+    AlmanacNativeInterface unwrap_;
 };
 
 }  // namespace pywel::menu

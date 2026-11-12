@@ -127,6 +127,43 @@ T read_member(std::uint64_t object, std::size_t offset) noexcept
     return value_at<T>(bytes, 0);
 }
 
+AlmanacNativeInterface game_streamline_native_interface() noexcept
+{
+    // Use the loaded game-local interposer and its witnessed ABI. A different
+    // installation can still use the normal matching COM-identity route.
+    std::array<wchar_t, 1024> local_path{};
+    const auto length = GetModuleFileNameW(nullptr, local_path.data(), static_cast<DWORD>(local_path.size()));
+    constexpr wchar_t filename[] = L"sl.interposer.dll";
+    const auto slash = length && length < local_path.size() ? std::wcsrchr(local_path.data(), L'\\') : nullptr;
+    if (!slash || static_cast<std::size_t>(slash + 1 - local_path.data()) > local_path.size() - std::size(filename)) {
+        return nullptr;
+    }
+    std::ranges::copy(filename, slash + 1);
+    const auto module = GetModuleHandleW(local_path.data());
+    if (!module) {
+        return nullptr;
+    }
+    const auto address = reinterpret_cast<std::uintptr_t>(GetProcAddress(module, "slGetNativeInterface"));
+    constexpr std::array<std::uint8_t, 17> entry{
+        0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x70,0x48,0x8b,
+    };
+    // The device branch takes the inner interface from the proxy and AddRefs
+    // it before reporting success. Keep that exact ownership contract pinned.
+    constexpr std::array<std::uint8_t, 15> retain{
+        0x48,0x8b,0x41,0x10,0x48,0x89,0x07,0x48,0x8b,0x49,0x10,0x48,0x8b,0x01,0xff,
+    };
+    std::array<std::uint8_t, entry.size()> actual_entry{};
+    std::array<std::uint8_t, retain.size()+2> actual_retain{};
+    if (address != reinterpret_cast<std::uintptr_t>(module) + 0x7d80
+        || read_current(nullptr, address, actual_entry) != actual_entry.size() || actual_entry != entry
+        || read_current(nullptr, address + 0x6e, actual_retain) != actual_retain.size()
+        || !std::ranges::equal(retain, std::span(actual_retain).first(retain.size()))
+        || actual_retain[retain.size()] != 0x50 || actual_retain.back() != 0x08) {
+        return nullptr;
+    }
+    return reinterpret_cast<AlmanacNativeInterface>(address);
+}
+
 DWORD qualified_window_thread(HWND window) noexcept
 {
 #ifdef PYWEL_ALMANAC_HOST_REPLAY
@@ -160,11 +197,11 @@ struct FrameCopy {
 };
 
 struct Owner {
-    Owner(std::uint64_t address, HWND hwnd, DWORD window_thread)
+    Owner(std::uint64_t address, HWND hwnd, DWORD window_thread, AlmanacNativeInterface unwrap)
         : wrapper(address), window(hwnd),
           attach_request(window, window_thread, host->attach_message, host->next_ticket++),
-          menu(std::make_shared<NativeAlmanac>(reinterpret_cast<std::uint64_t>(hwnd))),
-          frames(*menu, window, read_current, nullptr), resize_source(*menu), resize_bridge(resize_source)
+          menu(std::make_shared<NativeAlmanac>(reinterpret_cast<std::uint64_t>(hwnd), unwrap)),
+          frames(*menu, window, read_current, nullptr, unwrap), resize_source(*menu), resize_bridge(resize_source)
     {}
 
     const std::uint64_t wrapper;
@@ -388,7 +425,7 @@ bool WINAPI native_create(void* wrapper)
     log_runtime(RuntimeEvent::creation, "native swap-chain creation observed");
     std::shared_ptr<Owner> owner;
     try {
-        owner = std::make_shared<Owner>(address, window, window_thread);
+        owner = std::make_shared<Owner>(address, window, window_thread, game_streamline_native_interface());
     } catch (...) {
         return forward();
     }
@@ -405,7 +442,8 @@ bool WINAPI native_create(void* wrapper)
             log_runtime(RuntimeEvent::renderer_refused, "renderer setup refused the qualified chain");
         }
     } else if (result.native_result) {
-        log_runtime(RuntimeEvent::binding_refused, "native creation returned success but chain binding was refused");
+        log_runtime(RuntimeEvent::binding_refused, result.binding_failure
+            ? result.binding_failure : "native creation returned success but chain binding was refused");
     }
     return result.native_result;
 }

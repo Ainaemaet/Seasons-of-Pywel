@@ -13,7 +13,7 @@ namespace pywel::menu {
 // Destruction requires all callbacks retired and all GPU resources released.
 class NativeAlmanac {
 public:
-    explicit NativeAlmanac(std::uint64_t window) noexcept;
+    explicit NativeAlmanac(std::uint64_t window, AlmanacNativeInterface unwrap = nullptr) noexcept;
     ~NativeAlmanac();
     NativeAlmanac(const NativeAlmanac&) = delete;
     NativeAlmanac& operator=(const NativeAlmanac&) = delete;
