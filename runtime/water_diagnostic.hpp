@@ -38,6 +38,8 @@ struct WaterDiagnosticCopies {
     std::optional<BoundNativeWaterToken> current;
     const WaterDiagnosticPublication* publication = nullptr;
     const WaterDiagnosticCompletion* completion = nullptr;
+    // The callback owner protects the raw physics and record ranges only.
+    bool copy_completed_record = false;
 };
 
 struct WaterDiagnosticCounts {
@@ -51,6 +53,7 @@ struct WaterDiagnosticCounts {
     std::uint64_t publications = 0;
     std::uint64_t missing_completion = 0;
     std::uint64_t completed_support = 0;
+    std::uint64_t native_completed_records = 0;
     std::uint64_t primary_key_dispatches = 0;
     std::uint64_t native_present_rows = 0;
     std::uint64_t native_absent_results = 0;

@@ -839,8 +839,8 @@ struct WaterSupportPublicationStamp {
 };
 
 // One instance per observing thread. Native boundaries and snapshots are
-// supplied by the caller. Raw evidence carries observed values through
-// the scheduler call without dereferencing a completed record or body.
+// supplied by the caller. Value-only evidence carries observations through
+// the scheduler call. A record copy requires a separately protected return.
 class NativeWaterSupportTrace {
 public:
     NativeWaterSupportTrace() = default;
@@ -875,6 +875,10 @@ public:
     // The game may corroborate the last observed primary key after the
     // physics return, even when no protected completion copies are available.
     void complete_without_copies(NativeWaterPhysicsBoundary boundary) noexcept;
+    // The caller protects the physics object and current record at this
+    // return. Confirm only the final native key/subkey from the last publisher.
+    bool complete_observed_record(NativeWaterPhysicsBoundary boundary, std::uint64_t image,
+                                  NativeRangeReader read, void* context) noexcept;
     // The primary load must be followed by the actual dispatch. The
     // alternate load or any intervening invalidation drops the expectation.
     bool capture_primary_key_load(NativeWaterPrimaryKeyLoad load) noexcept;
@@ -917,9 +921,15 @@ private:
         std::uint64_t receiver = 0;
         std::optional<ObservedNativeWaterRow> row;
     };
+    struct StoredContact {
+        std::uint64_t record;
+        std::uint64_t key;
+        std::uint32_t subkey;
+    };
     struct ReturnedSupport {
         std::optional<NativeWaterMovementCall> movement;
         std::optional<ObservedPlayerWaterSupport> sample;
+        std::optional<StoredContact> contact;
     };
     std::optional<ReturnedSupport> finish_physics_update(NativeWaterPhysicsBoundary boundary) noexcept;
     void expect_primary_key(const NativeWaterMovementCall& movement, std::uint64_t physics,
@@ -940,10 +950,6 @@ private:
     };
     std::optional<PendingContact> contact_;
     std::optional<ContactKey> published_contact_;
-    struct StoredContact {
-        std::uint64_t record;
-        std::uint64_t key;
-    };
     std::optional<StoredContact> stored_contact_;
     bool lost_ = false;
     std::optional<ObservedPlayerWaterSupport> sample_;

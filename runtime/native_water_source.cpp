@@ -1421,6 +1421,28 @@ std::optional<ObservedPlayerWaterSupport> match_native_player_water_support(
     };
 }
 
+namespace {
+
+constexpr std::size_t completed_physics_bytes = 0x459;
+constexpr std::size_t support_key_offset = 0x1c0;
+constexpr std::size_t support_subkey_offset = 0x1d0;
+constexpr std::size_t completed_record_bytes = support_subkey_offset - support_key_offset + sizeof(std::uint32_t);
+
+bool completed_physics_points_to(std::uint64_t image, std::span<const std::uint8_t> physics,
+                                 std::uint64_t record) noexcept
+{
+    return value_at<std::uint64_t>(physics, 0) == image + actor_physics_vtable
+        && value_at<std::uint64_t>(physics, 0x2c0) == record && physics[0x458] == 1;
+}
+
+bool completed_record_matches(std::span<const std::uint8_t> keys, std::uint64_t key, std::uint32_t subkey) noexcept
+{
+    return key != max_address && value_at<std::uint64_t>(keys, 0) == key
+        && value_at<std::uint32_t>(keys, support_subkey_offset - support_key_offset) == subkey;
+}
+
+}  // namespace
+
 bool matches_completed_native_player_water_support(
     const ObservedPlayerWaterSupport& sample, const NativeWaterSupportCompletionCopy& completion,
     const std::optional<BoundNativeWaterToken>& current, const NativeWaterMembershipCopy& active,
@@ -1433,7 +1455,8 @@ bool matches_completed_native_player_water_support(
         || completion.last_publication_sequence != sample.publication_sequence
         || !at_support_return(completion.return_rva)
         || completion.physics_receiver != published.physics || completion.physics.address != published.physics
-        || !present(completion.physics, 0x459) || !present(completion.support, 0x1d4)
+        || !present(completion.physics, completed_physics_bytes)
+        || !present(completion.support, support_key_offset + completed_record_bytes)
         || completion.support.address != published.record
         || !current || *current != hit.token
         || completion.player.actor.address != sample.actor
@@ -1446,10 +1469,8 @@ bool matches_completed_native_player_water_support(
 
     const auto physics = completion.physics.bytes;
     const auto support = completion.support.bytes;
-    return value_at<std::uint64_t>(physics, 0) == current->token.attachment.image_base + actor_physics_vtable
-        && value_at<std::uint64_t>(physics, 0x2c0) == published.record && physics[0x458] == 1
-        && published.key != max_address && value_at<std::uint64_t>(support, 0x1c0) == published.key
-        && value_at<std::uint32_t>(support, 0x1d0) == published.subkey
+    return completed_physics_points_to(current->token.attachment.image_base, physics, published.record)
+        && completed_record_matches(support.subspan(support_key_offset), published.key, published.subkey)
         && active.body.address == hit.body && value_at<std::uint32_t>(active.body.bytes, 0x50) == hit.handle
         && hit.top_shape != 0 && value_at<std::uint64_t>(active.body.bytes, 0x78) == hit.top_shape;
 }
@@ -1703,7 +1724,7 @@ std::optional<NativeWaterSupportStores> NativeWaterSupportTrace::capture_subkey(
     const auto value = value_at<std::uint32_t>(subkey, 0);
     const bool selected_hit_matched = hit && hit->key == key->value && hit->subkey == value;
     if (selected_hit_matched) {
-        stored_contact_ = StoredContact{tail.record, key->value};
+        stored_contact_ = StoredContact{tail.record, key->value, value};
     }
     return NativeWaterSupportStores{
         *key, {tail.boundary, tail.packet, tail.record, value}, selected_hit_matched
@@ -1776,11 +1797,12 @@ std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace:
     published_contact_.reset();
     const auto stored = std::exchange(stored_contact_, std::nullopt);
     const auto movement_actor = std::exchange(movement_actor_, std::nullopt);
-    ReturnedSupport returned{std::exchange(movement_, std::nullopt), std::exchange(sample_, std::nullopt)};
+    ReturnedSupport returned{std::exchange(movement_, std::nullopt), std::exchange(sample_, std::nullopt), {}};
     if (lost_) {
         return std::nullopt;
     }
     if (returned.movement && movement_actor && stored && movement_actor->physics == boundary.physics) {
+        returned.contact = stored;
         expect_primary_key(*returned.movement, boundary.physics, stored->record, stored->key,
                            movement_actor->actor, std::nullopt);
     }
@@ -1790,6 +1812,30 @@ std::optional<NativeWaterSupportTrace::ReturnedSupport> NativeWaterSupportTrace:
 void NativeWaterSupportTrace::complete_without_copies(NativeWaterPhysicsBoundary boundary) noexcept
 {
     finish_physics_update(boundary);
+}
+
+bool NativeWaterSupportTrace::complete_observed_record(NativeWaterPhysicsBoundary boundary, std::uint64_t image,
+                                                      NativeRangeReader read, void* context) noexcept
+{
+    const auto returned = finish_physics_update(boundary);
+    if (!returned || !returned->contact) {
+        return false;
+    }
+
+    const auto& contact = *returned->contact;
+    std::array<std::uint8_t, completed_physics_bytes> physics{};
+    std::array<std::uint8_t, completed_record_bytes> keys{};
+    if (!read || !image || image > max_address - actor_physics_vtable
+        || boundary.physics > max_address - (physics.size() - 1)
+        || contact.record > max_address - support_key_offset - (keys.size() - 1)
+        || read(context, boundary.physics, physics) != physics.size()
+        || !completed_physics_points_to(image, physics, contact.record)
+        || read(context, contact.record + support_key_offset, keys) != keys.size()
+        || !completed_record_matches(keys, contact.key, contact.subkey)) {
+        expected_key_read_.reset();
+        return false;
+    }
+    return true;
 }
 
 std::optional<ObservedPlayerWaterSupport> NativeWaterSupportTrace::complete(

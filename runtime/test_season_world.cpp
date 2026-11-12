@@ -773,7 +773,7 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     diagnostic_tail.packet = diagnostic_packet;
 
     struct DiagnosticMemory {
-        std::array<CopiedNativeBytes, 20> ranges;
+        std::array<CopiedNativeBytes, 22> ranges;
         unsigned hit_reads = 0;
         unsigned record_reads = 0;
         bool release_hit = false;
@@ -804,7 +804,9 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     put(diagnostic_hit_keys, 8, subkey);
     diagnostic_memory.ranges[17] = {hit_stack + 0x170, diagnostic_descriptor};
     diagnostic_memory.ranges[18] = {result_entries + selected_offset + 0x40, diagnostic_hit_keys};
-    diagnostic_memory.ranges.back() = guarded.actor;
+    diagnostic_memory.ranges[19] = guarded.actor;
+    diagnostic_memory.ranges[20] = {physics_address, completed_physics};
+    diagnostic_memory.ranges[21] = {support_address + 0x1c0, std::span(completed_support).subspan(0x1c0, 0x14)};
     const auto diagnostic_read = [](void* context, std::uint64_t at,
                                     std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& memory = *static_cast<DiagnosticMemory*>(context);
@@ -1090,6 +1092,40 @@ void verify_native_water_support(const BoundNativeWaterToken& token, const Nativ
     require(diagnostic.counts().active_row_overflow == before_overflow.active_row_overflow + 1
                 && diagnostic.counts().same_call_native_overlap == before_overflow.same_call_native_overlap + 1,
             "a full active row buffer hid its overflow or lost its recorded match");
+
+    WaterDiagnosticCopies owned_record{};
+    owned_record.copy_completed_record = true;
+    const auto native_record_baseline = diagnostic.counts().native_completed_records;
+    raw_update();
+    const auto exact_record_reads = diagnostic_memory.record_reads;
+    diagnostic.observe(after, owned_record);
+    emit_raw(scheduled_return);
+    require(diagnostic.counts().native_completed_records == native_record_baseline + 1
+                && diagnostic.counts().completed_support == before_raw.completed_support
+                && diagnostic_memory.record_reads == exact_record_reads + 1,
+            "the owned physics return did not verify the exact final native key and subkey");
+
+    const auto completion_primary_baseline = diagnostic.counts().primary_key_dispatches;
+    const auto reject_completed_record = [&](auto change, unsigned reads, const char* message) {
+        raw_update();
+        const auto before = diagnostic_memory.record_reads;
+        change();
+        diagnostic.observe(after, owned_record);
+        emit_raw(primary_load);
+        emit_raw(dispatch_read);
+        emit_raw(scheduled_return);
+        require(diagnostic.counts().native_completed_records == native_record_baseline + 1
+                    && diagnostic.counts().primary_key_dispatches == completion_primary_baseline
+                    && diagnostic_memory.record_reads == before + reads, message);
+    };
+    reject_completed_record([&] { put(completed_physics, 0x2c0, support_address + 0x400); }, 0,
+                            "a replaced record was read after the owned physics return");
+    put(completed_physics, 0x2c0, support_address);
+    reject_completed_record([&] { put(completed_support, 0x1d0, subkey + 1); }, 1,
+                            "a different subkey reused the earlier native publication");
+    put(completed_support, 0x1d0, subkey);
+    reject_completed_record([&] { emit_raw(later_publisher); }, 0,
+                            "a later reset reused an earlier record even though its bytes still matched");
 
     const auto reject_key = [&](auto alter, const char* failure) {
         start_with_support();

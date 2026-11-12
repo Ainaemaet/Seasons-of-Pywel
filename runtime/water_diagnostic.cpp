@@ -149,7 +149,11 @@ void WaterDiagnostic::on(NativeWaterPhysicsBoundary event, const WaterDiagnostic
     }
     if (!copies.completion || !copies.current) {
         ++counts_.missing_completion;
-        support_.complete_without_copies(event);
+        if (copies.copy_completed_record) {
+            counts_.native_completed_records += support_.complete_observed_record(event, image_, read_, context_);
+        } else {
+            support_.complete_without_copies(event);
+        }
         publication_.reset();
         return;
     }
