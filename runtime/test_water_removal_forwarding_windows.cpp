@@ -1,5 +1,5 @@
 #include "image_dispatch_slots_windows.hpp"
-#include "native_water_source.hpp"
+#include "water_removal_capture_windows.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -10,16 +10,19 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <latch>
+#include <thread>
 
 namespace {
 
 using namespace pywel;
 
 extern "C" {
-void fixture_removal(void*, const std::uint64_t*, std::int32_t, std::uint32_t, const void*, std::uint64_t);
+std::uint64_t fixture_removal(void*, const std::uint64_t*, std::int32_t, std::uint32_t, const void*, std::uint64_t);
 extern const std::uint8_t fixture_removal_return;
 extern const std::uint8_t fixture_removal_interpreter_return;
 extern const std::uint8_t fixture_removal_manager_return;
+extern const std::uint8_t pywel_water_removal_tail;
 }
 
 constexpr std::uint64_t image = 0x140000000;
@@ -263,6 +266,146 @@ bool verify()
         && invoke(1, 1) && f.entries == 0 && f.returns == 0 && !f.result;
 }
 
+
+constexpr std::uint64_t native_register_result = 0x619abc04fe37d582;
+
+std::uint64_t native_removal_with_result(void* receiver, const std::uint64_t* tokens, std::int32_t count,
+                                         std::uint32_t lane)
+{
+    native_removal(receiver, tokens, count, lane);
+    return native_register_result;
+}
+
+using ResultMethod = decltype(native_removal_with_result);
+struct ResultTable {
+    std::array<ResultMethod*, 16> preceding;
+    ResultMethod* remove;
+};
+
+static_assert(offsetof(ResultTable, remove) == 0x80);
+#pragma section(".pyret", read)
+__declspec(allocate(".pyret")) alignas(4096) constinit ResultTable requests{{}, native_removal_with_result};
+
+ResultMethod* load_request_slot() noexcept
+{
+    return *reinterpret_cast<ResultMethod* volatile*>(&requests.remove);
+}
+
+struct RequestFixture {
+    Fixture data;
+    std::optional<NativeWaterQueuedRemovalRequest> request;
+    std::latch entered{1};
+    std::latch resume{1};
+    unsigned deliveries = 0;
+    bool block = false;
+};
+
+std::size_t read_request_fixture(void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
+{
+    auto& f = static_cast<RequestFixture*>(context)->data;
+    if (!f.return_slot) {
+        f.return_slot = address;
+    }
+    const auto logical_address = address == __readgsqword(0x58) ? tls_vector : address;
+    return read(&f, logical_address, bytes);
+}
+
+void deliver_request(void* context, NativeWaterQueuedRemovalRequest request) noexcept
+{
+    auto& f = *static_cast<RequestFixture*>(context);
+    ++f.deliveries;
+    f.request = request;
+    if (f.block) {
+        f.entered.count_down();
+        f.resume.wait();
+    }
+}
+
+bool verify_tail_unwind()
+{
+    const auto tail = Fixture::address(&pywel_water_removal_tail);
+    DWORD64 base = 0;
+    const auto function = RtlLookupFunctionEntry(tail, &base, nullptr);
+    if (!function) {
+        return false;
+    }
+    const auto native_return = Fixture::address(&fixture_removal_return);
+    alignas(16) std::array<std::uint64_t, 32> caller_stack{native_return};
+    CONTEXT saved{};
+    saved.Rsp = Fixture::address(caller_stack.data());
+    saved.Rip = tail;
+    DWORD64 frame = 0;
+    void* handler_data = nullptr;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, tail, function, &saved, &handler_data, &frame, nullptr);
+    return saved.Rip == native_return && saved.Rsp == Fixture::address(caller_stack.data() + 1);
+}
+
+bool verify_installed_request_capture()
+{
+    RequestFixture f;
+    fixture = &f.data;
+    const auto exe = Fixture::address(GetModuleHandleW(nullptr));
+    const NativeWaterQueuedRemovalRoute route{
+        Fixture::address(&requests.remove), reinterpret_cast<std::uintptr_t>(native_removal_with_result)
+    };
+    if (exe != image || inspect_current_windows_water_removal_route() || windows_water_removal_request_count()
+        || !stop_windows_water_removal_capture() || install_windows_water_removal_capture(exe, route)
+        || !install_windows_water_removal_capture(exe, route, {&f, deliver_request}, read_request_fixture, &f)) {
+        return false;
+    }
+    const auto cached = load_request_slot();
+    if (cached == native_removal_with_result) {
+        return false;
+    }
+
+    const auto invoke = [&](std::int32_t count, std::uint32_t lane) {
+        f.data.reset();
+        f.data.return_slot = 0;
+        const auto answer = fixture_removal(f.data.receiver(), f.data.tokens(), count, lane, &requests, owner);
+        const auto& args = f.data.delivered;
+        return answer == native_register_result && f.data.calls == 1 && args.receiver == f.data.receiver()
+            && args.tokens == f.data.tokens() && args.count == count && args.lane == lane;
+    };
+
+    if (!invoke(1, 1) || f.data.command_reads != 1 || f.deliveries != 1
+        || f.request != NativeWaterQueuedRemovalRequest{Fixture::address(f.data.receiver()), key, 1}
+        || windows_water_removal_request_count() != 1u
+        || !invoke(-17, 0xf1234567u) || f.data.command_reads || f.deliveries != 1) {
+        return false;
+    }
+    for (unsigned call = 0; call < water_removal_request_count_limit; ++call) {
+        if (!invoke(1, 1)) {
+            return false;
+        }
+    }
+    if (windows_water_removal_request_count() != water_removal_request_count_limit
+        || f.deliveries != water_removal_request_count_limit + 1) {
+        return false;
+    }
+    f.block = true;
+    bool forwarded = false;
+    std::jthread worker([&] {
+        forwarded = invoke(1, 1);
+        if (!f.entered.try_wait()) {
+            f.entered.count_down();
+        }
+    });
+    f.entered.wait();
+    const auto stopped_while_observing = stop_windows_water_removal_capture();
+    const auto restored = load_request_slot() == native_removal_with_result;
+    f.resume.count_down();
+    worker.join();
+    if (stopped_while_observing || !restored || !forwarded || !stop_windows_water_removal_capture()) {
+        return false;
+    }
+
+    f.data.reset();
+    f.data.return_slot = 0;
+    return cached(f.data.receiver(), f.data.tokens(), 1, 1) == native_register_result && f.data.calls == 1
+        && f.data.return_slot == 0 && f.data.command_reads == 0
+        && f.deliveries == water_removal_request_count_limit + 2;
+}
+
 }  // namespace
 
 int main()
@@ -271,5 +414,9 @@ int main()
         std::fputs("Queued water removal forwarding fixture failed.\n", stderr);
         return 1;
     }
-    std::puts("Verified the Windows removal slot ABI, original call, before-and-after row replay, and restoration.");
+    if (!verify_installed_request_capture() || !verify_tail_unwind()) {
+        std::fputs("Queued water removal request capture failed.\n", stderr);
+        return 2;
+    }
+    std::puts("Verified Windows removal forwarding, scoped request delivery, native result and drained restoration.");
 }
