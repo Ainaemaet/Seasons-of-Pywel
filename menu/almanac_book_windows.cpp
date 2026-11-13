@@ -3,14 +3,14 @@
 #include <windows.h>
 #include <initguid.h>
 #include <d2d1_1.h>
-#include <d3d11on12.h>
 #include <d3d12.h>
-#include <d3d11.h>
 #include <dwrite.h>
 #include <dxgi1_5.h>
 #include <wrl/client.h>
+#include <wincodec.h>
 
 #include "almanac_book_windows.hpp"
+#include "almanac_host_windows.hpp"
 #include "almanac_profile_save_windows.hpp"
 #include "almanac_window_input.hpp"
 
@@ -19,17 +19,13 @@
 #include <cmath>
 #include <cerrno>
 #include <cwchar>
+#include <cstdio>
 #include <new>
 #include <string_view>
 #include <utility>
-#ifdef PYWEL_ALMANAC_BOOK_REPLAY
-#include <wincodec.h>
-#include <cstdio>
 #pragma comment(lib, "windowscodecs.lib")
-#endif
-
+#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "d2d1.lib")
-#pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dwrite.lib")
 
 namespace pywel::menu {
@@ -109,22 +105,6 @@ bool copy_profile(HWND window, const std::string& text)
     CloseClipboard();
     if (!copied) GlobalFree(storage);
     return copied;
-}
-
-template<class T>
-ComPtr<T> native_interface(T& object, AlmanacNativeInterface unwrap) noexcept
-{
-    ComPtr<T> result;
-    if (unwrap) {
-        void* native = nullptr;
-        if (unwrap(&object, &native) == 0 && native) {
-            ComPtr<IUnknown> owned;
-            owned.Attach(static_cast<IUnknown*>(native));
-            owned.As(&result);
-        }
-    }
-    if (!result) result = &object;
-    return result;
 }
 
 class Canvas {
@@ -677,146 +657,236 @@ struct AlmanacBook::View {
     }
 };
 
+namespace {
+
+constexpr UINT book_pixels_w = static_cast<UINT>(book_width);
+constexpr UINT book_pixels_h = static_cast<UINT>(book_height);
+constexpr auto book_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+void report_book_failure(const char* step, HRESULT result) noexcept
+{
+#ifndef PYWEL_ALMANAC_BOOK_REPLAY
+    report_almanac_draw_failure(step, result);
+#else
+    (void)step;
+    (void)result;
+#endif
+}
+
+bool check_book(HRESULT result, const char* step) noexcept
+{
+    if (SUCCEEDED(result)) return true;
+    report_book_failure(step, result);
+    return false;
+}
+
+struct BookRectangle {
+    float left, top, width, height, scale;
+};
+
+BookRectangle center_book(float width, float height) noexcept
+{
+    const float scale = std::min(width * .94f / book_width, height * .94f / book_height);
+    const float w = book_width * scale, h = book_height * scale;
+    return {(width - w) / 2, (height - h) / 2, w, h, scale};
+}
+
+std::optional<UINT> book_encoding(DXGI_FORMAT format, std::uint32_t color_space) noexcept
+{
+    if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) return 2;
+    if (format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+        if (color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) return 1;
+        if (color_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) return std::nullopt;
+        return 0;
+    }
+    if (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == book_format) return 0;
+    return std::nullopt;
+}
+
+D3D12_RESOURCE_BARRIER transition(ID3D12Resource* texture, D3D12_RESOURCE_STATES before,
+                                  D3D12_RESOURCE_STATES after) noexcept
+{
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {texture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+    return barrier;
+}
+
+struct BookComApartment {
+    HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ~BookComApartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+};
+
+}  // namespace
+
 struct AlmanacBook::Resources {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> immediate;
-    ComPtr<ID3D11On12Device> interop;
-    ComPtr<ID2D1DeviceContext> drawing;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<ID2D1RenderTarget> drawing;
     ComPtr<ID2D1SolidColorBrush> brush;
     std::array<ComPtr<IDWriteTextFormat>, 4> fonts;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12DescriptorHeap> heap;
     struct Buffer {
-        ID3D12Resource* key = nullptr;
-        ComPtr<ID3D11Resource> wrapped;
-        ComPtr<ID2D1Bitmap1> target;
-        ComPtr<ID3D11RenderTargetView> output;
+        ComPtr<ID3D12Resource> texture;
+        ComPtr<ID3D12Resource> upload;
+        D3D12_GPU_DESCRIPTOR_HANDLE descriptor{};
     };
     std::array<Buffer, DXGI_MAX_SWAP_CHAIN_BUFFERS> buffers;
-    AlmanacNativeInterface unwrap = nullptr;
-    bool stopped = false;
-    ComPtr<ID2D1Bitmap1> composite;
-    ComPtr<ID2D1ColorContext> srgb, scrgb;
-    ComPtr<ID2D1Effect> color_management;
-    D2D1_SIZE_U composite_size{};
-    AlmanacGeometryBytecode shaders;
-    ComPtr<ID3D11Texture2D> packed_world;
-    ComPtr<ID3D11ShaderResourceView> packed_world_view, packed_book_view;
-    ComPtr<ID3D11VertexShader> packed_vertex;
-    ComPtr<ID3D11PixelShader> packed_pixel;
-    ComPtr<ID3D11Buffer> packed_mode;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 upload_bytes = 0;
+    std::uint32_t count = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 
-    bool prepare_packed(const AlmanacD3D12Target& frame) noexcept
+    bool prepare_bitmap() noexcept
     {
-        if (packed_world) {
-            return composite_size.width == frame.width && composite_size.height == frame.height;
-        }
-        D3D11_TEXTURE2D_DESC description{};
-        description.Width = frame.width;
-        description.Height = frame.height;
-        description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
-        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        ComPtr<ID3D11Texture2D> book, world;
-        ComPtr<IDXGISurface> surface;
-        ComPtr<ID2D1Bitmap1> bitmap;
-        ComPtr<ID3D11ShaderResourceView> book_view, world_view;
-        if (FAILED(device->CreateTexture2D(&description, nullptr, &book))
-            || FAILED(book.As(&surface))
-            || FAILED(drawing->CreateBitmapFromDxgiSurface(surface.Get(), D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(description.Format, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96, 96), &bitmap))
-            || FAILED(device->CreateShaderResourceView(book.Get(), nullptr, &book_view))) {
+        const BookComApartment apartment;
+        if (apartment.status != RPC_E_CHANGED_MODE && !check_book(apartment.status, "initialize book COM"))
+            return false;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<ID2D1Factory> factory;
+        ComPtr<IDWriteFactory> writing;
+        const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(book_format, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        if (!check_book(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)),
+                        "create book bitmap factory")
+            || !check_book(wic->CreateBitmap(book_pixels_w, book_pixels_h, GUID_WICPixelFormat32bppPBGRA,
+                                           WICBitmapCacheOnLoad, &bitmap), "create book bitmap")
+            || !check_book(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf()),
+                           "create book drawing factory")
+            || !check_book(factory->CreateWicBitmapRenderTarget(bitmap.Get(), properties, &drawing),
+                           "create software book target")
+            || !check_book(drawing->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush),
+                           "create book brush")
+            || !check_book(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                              reinterpret_cast<IUnknown**>(writing.GetAddressOf())), "create book text factory")) {
             return false;
         }
 
-        description.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        const D3D11_BUFFER_DESC mode_desc{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-        if (FAILED(device->CreateTexture2D(&description, nullptr, &world))
-            || FAILED(device->CreateShaderResourceView(world.Get(), nullptr, &world_view))
-            || FAILED(device->CreateVertexShader(shaders.vertex_shader.data(), shaders.vertex_shader.size(), nullptr, &packed_vertex))
-            || FAILED(device->CreatePixelShader(shaders.pixel_shader.data(), shaders.pixel_shader.size(), nullptr, &packed_pixel))
-            || FAILED(device->CreateBuffer(&mode_desc, nullptr, &packed_mode))) {
-            return false;
+        constexpr std::array sizes{43.0f, 27.0f, 18.0f, 15.0f};
+        for (std::size_t i = 0; i < sizes.size(); ++i) {
+            if (!check_book(writing->CreateTextFormat(i < 2 ? L"Georgia" : L"Segoe UI", nullptr,
+                    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                    sizes[i], L"en-US", &fonts[i]), "create book font")
+                || !check_book(fonts[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "align book font")) {
+                return false;
+            }
         }
-        composite_size = {frame.width, frame.height};
-        composite = std::move(bitmap);
-        packed_book_view = std::move(book_view);
-        packed_world_view = std::move(world_view);
-        packed_world = std::move(world);
+        drawing->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         return true;
     }
 
-    void composite_packed(const Buffer& buffer, const AlmanacD3D12Target& frame, bool hdr10) noexcept
+    bool prepare_pipeline(ID3D12Device& device, const AlmanacGeometryBytecode& shaders) noexcept
     {
-        // Blend against a snapshot of the same frame. Both the scene and book
-        // are decoded to linear light in the shader before alpha blending.
-        immediate->ClearState();
-        immediate->CopyResource(packed_world.Get(), buffer.wrapped.Get());
-        const std::array<std::uint32_t, 4> mode{hdr10 ? 1u : 0u, 0, 0, 0};
-        immediate->UpdateSubresource(packed_mode.Get(), 0, nullptr, mode.data(), 0, 0);
-        const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(frame.width), static_cast<float>(frame.height), 0, 1};
-        auto* output = buffer.output.Get();
-        auto* constants = packed_mode.Get();
-        ID3D11ShaderResourceView* inputs[]{packed_world_view.Get(), packed_book_view.Get()};
-        immediate->OMSetRenderTargets(1, &output, nullptr);
-        immediate->RSSetViewports(1, &viewport);
-        immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        immediate->VSSetShader(packed_vertex.Get(), nullptr, 0);
-        immediate->PSSetShader(packed_pixel.Get(), nullptr, 0);
-        immediate->PSSetConstantBuffers(0, 1, &constants);
-        immediate->PSSetShaderResources(0, 2, inputs);
-        immediate->Draw(3, 0);
-        // Remove the private context's back-buffer references before resize.
-        ID3D11ShaderResourceView* empty[]{nullptr, nullptr};
-        immediate->PSSetShaderResources(0, 2, empty);
-        immediate->OMSetRenderTargets(0, nullptr, nullptr);
+        if (shaders.root_signature.empty() || shaders.vertex_shader.empty() || shaders.pixel_shader.empty()) return false;
+        if (!check_book(device.CreateRootSignature(0, shaders.root_signature.data(), shaders.root_signature.size(),
+                                                   IID_PPV_ARGS(&root)), "create book root signature")) return false;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = root.Get();
+        desc.VS = {shaders.vertex_shader.data(), shaders.vertex_shader.size()};
+        desc.PS = {shaders.pixel_shader.data(), shaders.pixel_shader.size()};
+        desc.BlendState.RenderTarget[0] = {
+            FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD,
+            D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP,
+            D3D12_COLOR_WRITE_ENABLE_ALL};
+        desc.SampleMask = UINT_MAX;
+        desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        desc.RasterizerState.DepthClipEnable = TRUE;
+        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        const D3D12_DEPTH_STENCILOP_DESC stencil{
+            D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS};
+        desc.DepthStencilState.FrontFace = desc.DepthStencilState.BackFace = stencil;
+        desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        desc.NumRenderTargets = 1;
+        desc.RTVFormats[0] = format;
+        desc.SampleDesc.Count = 1;
+        return check_book(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)), "create book pipeline");
     }
 
-    bool prepare_composite(const AlmanacD3D12Target& frame) noexcept
+    bool prepare_buffers(ID3D12Device& device) noexcept
     {
-        if (composite) return composite_size.width == frame.width && composite_size.height == frame.height;
-        composite_size = {frame.width, frame.height};
-        return SUCCEEDED(drawing->CreateBitmap(composite_size, nullptr, 0, D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96, 96), &composite))
-            && SUCCEEDED(drawing->CreateColorContext(D2D1_COLOR_SPACE_SRGB, nullptr, 0, &srgb))
-            && SUCCEEDED(drawing->CreateColorContext(D2D1_COLOR_SPACE_SCRGB, nullptr, 0, &scrgb))
-            && SUCCEEDED(drawing->CreateEffect(CLSID_D2D1ColorManagement, &color_management))
-            && SUCCEEDED(color_management->SetValue(D2D1_COLORMANAGEMENT_PROP_SOURCE_COLOR_CONTEXT, srgb.Get()))
-            && SUCCEEDED(color_management->SetValue(D2D1_COLORMANAGEMENT_PROP_DESTINATION_COLOR_CONTEXT, scrgb.Get()));
-    }
-
-    bool bind(const AlmanacD3D12Target& frame) noexcept
-    {
-        auto& buffer = buffers[frame.buffer_index];
-        if (buffer.key == frame.back_buffer && (buffer.target || buffer.output)) return true;
-        if (buffer.key) return false;
-        const auto back_buffer = native_interface(*frame.back_buffer, unwrap);
-        constexpr D3D11_RESOURCE_FLAGS flags{D3D11_BIND_RENDER_TARGET, 0, 0, 0};
-        ComPtr<ID3D11Resource> wrapped;
-        if (FAILED(interop->CreateWrappedResource(back_buffer.Get(), &flags, D3D12_RESOURCE_STATE_PRESENT,
-                D3D12_RESOURCE_STATE_PRESENT, IID_PPV_ARGS(&wrapped)))) {
+        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, count,
+                                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+        if (!check_book(device.CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "create book descriptor heap")) {
             return false;
         }
-        if (frame.dxgi_format == DXGI_FORMAT_R10G10B10A2_UNORM) {
-            ComPtr<ID3D11RenderTargetView> output;
-            if (!prepare_packed(frame) || FAILED(device->CreateRenderTargetView(wrapped.Get(), nullptr, &output))) {
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, book_pixels_w, book_pixels_h,
+            1, 1, book_format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+        device.GetCopyableFootprints(&texture_desc, 0, 1, 0, &footprint, nullptr, nullptr, &upload_bytes);
+        if (footprint.Footprint.RowPitch < book_pixels_w * 4u || upload_bytes > UINT_MAX
+            || upload_bytes < static_cast<UINT64>(footprint.Footprint.RowPitch) * (book_pixels_h - 1) + book_pixels_w * 4u) {
+            report_book_failure("verify book upload footprint", E_FAIL);
+            return false;
+        }
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, upload_bytes, 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+        constexpr D3D12_HEAP_PROPERTIES texture_heap{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                                     D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+        constexpr D3D12_HEAP_PROPERTIES upload_heap{D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                                                    D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+        auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
+        auto gpu = heap->GetGPUDescriptorHandleForHeapStart();
+        const auto stride = device.GetDescriptorHandleIncrementSize(heap_desc.Type);
+        if (!cpu.ptr || !gpu.ptr || !stride) {
+            report_book_failure("verify book descriptors", E_FAIL);
+            return false;
+        }
+        for (std::uint32_t i = 0; i < count; ++i) {
+            auto& buffer = buffers[i];
+            if (!check_book(device.CreateCommittedResource(&texture_heap, D3D12_HEAP_FLAG_NONE, &texture_desc,
+                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&buffer.texture)),
+                            "allocate book texture")
+                || !check_book(device.CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &upload_desc,
+                              D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer.upload)),
+                               "allocate book upload")) {
                 return false;
             }
-            buffer = {frame.back_buffer, std::move(wrapped), {}, std::move(output)};
-            return true;
+            device.CreateShaderResourceView(buffer.texture.Get(), nullptr, cpu);
+            buffer.descriptor = gpu;
+            cpu.ptr += stride;
+            gpu.ptr += stride;
         }
+        return true;
+    }
 
-        ComPtr<IDXGISurface> surface;
-        ComPtr<ID2D1Bitmap1> target;
-        const auto properties = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(static_cast<DXGI_FORMAT>(frame.dxgi_format), D2D1_ALPHA_MODE_IGNORE), 96, 96);
-        if (FAILED(wrapped.As(&surface)) || FAILED(drawing->CreateBitmapFromDxgiSurface(surface.Get(), properties, &target))) {
-            return false;
-        }
-        if (frame.dxgi_format == DXGI_FORMAT_R16G16B16A16_FLOAT && !prepare_composite(frame)) return false;
-        buffer = {frame.back_buffer, std::move(wrapped), std::move(target), {}};
+    bool record(const AlmanacD3D12Target& frame, const BookRectangle& rect, UINT encoding) noexcept
+    {
+        // The frame owner waits for this slot's prior GPU read before recording.
+        auto& buffer = buffers[frame.buffer_index];
+        const D3D12_RANGE no_reads{0, 0};
+        void* mapped = nullptr;
+        if (!check_book(buffer.upload->Map(0, &no_reads, &mapped), "map book upload") || !mapped) return false;
+        const auto copied = bitmap->CopyPixels(nullptr, footprint.Footprint.RowPitch, static_cast<UINT>(upload_bytes),
+                                               static_cast<BYTE*>(mapped));
+        buffer.upload->Unmap(0, nullptr);
+        if (!check_book(copied, "copy book pixels")) return false;
+
+        auto& commands = *frame.commands;
+        auto barrier = transition(buffer.texture.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                  D3D12_RESOURCE_STATE_COPY_DEST);
+        commands.ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION src{buffer.upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        src.PlacedFootprint = footprint;
+        D3D12_TEXTURE_COPY_LOCATION dst{buffer.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        dst.SubresourceIndex = 0;
+        commands.CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        barrier = transition(buffer.texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        commands.ResourceBarrier(1, &barrier);
+        const D3D12_VIEWPORT viewport{rect.left, rect.top, rect.width, rect.height, 0, 1};
+        const D3D12_RECT scissor{0, 0, static_cast<LONG>(frame.width), static_cast<LONG>(frame.height)};
+        auto* descriptors = heap.Get();
+        commands.SetDescriptorHeaps(1, &descriptors);
+        commands.SetGraphicsRootSignature(root.Get());
+        commands.SetGraphicsRoot32BitConstant(0, encoding, 0);
+        commands.SetGraphicsRootDescriptorTable(1, buffer.descriptor);
+        commands.SetPipelineState(pipeline.Get());
+        commands.RSSetViewports(1, &viewport);
+        commands.RSSetScissorRects(1, &scissor);
+        commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        commands.DrawInstanced(3, 1, 0, 0);
         return true;
     }
 };
@@ -824,72 +894,48 @@ struct AlmanacBook::Resources {
 AlmanacBook::AlmanacBook(void* module, AlmanacWindowInput& input) noexcept : module_(module), input_(input) {}
 AlmanacBook::~AlmanacBook() = default;
 
-bool AlmanacBook::prepare(ID3D12Device& device, ID3D12CommandQueue& queue, AlmanacNativeInterface unwrap,
-                          const AlmanacGeometryBytecode& shaders) noexcept
+bool AlmanacBook::prepare(const AlmanacD3D12Context& context, const AlmanacGeometryBytecode& shaders) noexcept
 {
-    if (render_ || !module_) return false;
+    if (render_ || !module_ || !context.device || !context.buffer_count || context.buffer_count > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
+        return false;
+    }
     auto next = std::unique_ptr<Resources>{new (std::nothrow) Resources};
     if (!next) return false;
     if (!view_) view_.reset(new (std::nothrow) View);
     if (!view_) return false;
-    next->unwrap = unwrap;
-    next->shaders = shaders;
-    const auto native_device = native_interface(device, unwrap);
-    const auto native_queue = native_interface(queue, unwrap);
-    IUnknown* queues[]{native_queue.Get()};
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<ID2D1Factory1> factory;
-    ComPtr<ID2D1Device> d2d;
-    ComPtr<IDWriteFactory> writing;
-    if (FAILED(D3D11On12CreateDevice(native_device.Get(), D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, queues, 1, 0, &next->device, &next->immediate, nullptr))
-        || FAILED(next->device.As(&next->interop)) || FAILED(next->device.As(&dxgi))
-        || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf()))
-        || FAILED(factory->CreateDevice(dxgi.Get(), &d2d))
-        || FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &next->drawing))
-        || FAILED(next->drawing->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &next->brush))
-        || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                     reinterpret_cast<IUnknown**>(writing.GetAddressOf())))) {
-        return false;
-    }
-    constexpr std::array sizes{43.0f, 27.0f, 18.0f, 15.0f};
-    for (std::size_t i = 0; i < sizes.size(); ++i) {
-        if (FAILED(writing->CreateTextFormat(i < 2 ? L"Georgia" : L"Segoe UI", nullptr,
-                DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                sizes[i], L"en-US", &next->fonts[i]))
-            || FAILED(next->fonts[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER))) {
-            return false;
-        }
-    }
-    next->drawing->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    next->count = context.buffer_count;
+    next->format = static_cast<DXGI_FORMAT>(context.dxgi_format);
+    if (!next->prepare_bitmap() || !next->prepare_pipeline(*context.device, shaders)
+        || !next->prepare_buffers(*context.device)) return false;
     render_ = std::move(next);
     return true;
 }
 
 AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint32_t color_space) noexcept
 {
-    const bool packed = frame.dxgi_format == DXGI_FORMAT_R10G10B10A2_UNORM;
-    const bool hdr10 = color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-    if (packed && !hdr10 && color_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
+    const auto encoding = book_encoding(static_cast<DXGI_FORMAT>(frame.dxgi_format), color_space);
+    if (!encoding) {
+        report_book_failure("select book output color space", E_INVALIDARG);
         input_.close();
         return AlmanacRecordResult::deferred;
     }
-    if (!render_ || render_->stopped || !frame.back_buffer || !frame.width || !frame.height
-        || frame.buffer_index >= render_->buffers.size() || !render_->bind(frame)) {
+    if (!render_ || !frame.commands || !frame.width || !frame.height || frame.buffer_index >= render_->count
+        || frame.dxgi_format != static_cast<std::uint32_t>(render_->format)) {
+        report_book_failure("validate book frame target", E_INVALIDARG);
         return AlmanacRecordResult::failed;
     }
+
     auto& view = *view_;
     const float w = static_cast<float>(frame.width), h = static_cast<float>(frame.height);
-    const float pixel_scale = std::min(w * .94f / book_width, h * .94f / book_height);
-    const float left = (w - book_width * pixel_scale) / 2, top = (h - book_height * pixel_scale) / 2;
+    const auto rect = center_book(w, h);
     auto input = input_.take_frame();
     for (std::size_t i = 0; i < input.pointer_count; ++i) {
         input.pointer[i].x *= w;
         input.pointer[i].y *= h;
     }
-    view.origin_x = left;
-    view.origin_y = top;
-    view.scale = pixel_scale;
+    view.origin_x = rect.left;
+    view.origin_y = rect.top;
+    view.scale = rect.scale;
     view.window = reinterpret_cast<HWND>(input_.window());
     const auto module = static_cast<HMODULE>(module_);
     try {
@@ -911,41 +957,18 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint
     }
 
     auto& render = *render_;
-    auto& buffer = render.buffers[frame.buffer_index];
-    auto* wrapped = buffer.wrapped.Get();
-    render.interop->AcquireWrappedResources(&wrapped, 1);
     auto& drawing = *render.drawing.Get();
-    drawing.SetTarget(render.composite ? render.composite.Get() : buffer.target.Get());
     drawing.BeginDraw();
-    if (render.composite) drawing.Clear(D2D1::ColorF(0, 0.0f));
-    drawing.SetTransform(D2D1::Matrix3x2F::Identity());
     const Canvas canvas(drawing, *render.brush.Get(), render.fonts);
-    canvas.fill(box(0, 0, w, h), 0x0c110f, .55f);
-    drawing.SetTransform(D2D1::Matrix3x2F(pixel_scale, 0, 0, pixel_scale, left, top));
     view.layout(&canvas);
     if (view.using_pointer) {
         const auto p = view.pointer;
         canvas.line(p.x, p.y, p.x + 10, p.y + 14, focus, 2);
         canvas.line(p.x, p.y, p.x + 1, p.y + 16, focus, 2);
     }
-    auto result = drawing.EndDraw();
-    if (SUCCEEDED(result) && packed) {
-        drawing.SetTarget(nullptr);
-        render.composite_packed(buffer, frame, hdr10);
-    } else if (SUCCEEDED(result) && render.composite) {
-        drawing.SetTarget(buffer.target.Get());
-        drawing.SetTransform(D2D1::Matrix3x2F::Identity());
-        render.color_management->SetInput(0, render.composite.Get());
-        drawing.BeginDraw();
-        drawing.DrawImage(render.color_management.Get());
-        result = drawing.EndDraw();
-        render.color_management->SetInput(0, nullptr);
+    if (!check_book(drawing.EndDraw(), "rasterize book") || !render.record(frame, rect, *encoding)) {
+        return AlmanacRecordResult::failed;
     }
-    drawing.SetTarget(nullptr);
-    render.interop->ReleaseWrappedResources(&wrapped, 1);
-    render.immediate->Flush();
-    // Even a failed EndDraw may have queued a resource transition. Fence it.
-    render.stopped = FAILED(result);
     return AlmanacRecordResult::recorded;
 }
 
@@ -1010,36 +1033,24 @@ int replay_almanac_book(const wchar_t* path)
     view.close = false;
     view.using_pointer = false;
 
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 9;
-    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-    ComPtr<IWICImagingFactory> wic;
-    ComPtr<IWICBitmap> bitmap;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<ID2D1RenderTarget> target;
-    ComPtr<ID2D1SolidColorBrush> brush;
-    ComPtr<IDWriteFactory> writing;
-    const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))
-        || FAILED(wic->CreateBitmap(static_cast<UINT>(book_width), static_cast<UINT>(book_height),
-                                    GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap))
-        || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf()))
-        || FAILED(d2d->CreateWicBitmapRenderTarget(bitmap.Get(), props, &target))
-        || FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush))
-        || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                      reinterpret_cast<IUnknown**>(writing.GetAddressOf())))) return 10;
-    std::array<ComPtr<IDWriteTextFormat>, 4> fonts;
-    constexpr std::array sizes{43.0f, 27.0f, 18.0f, 15.0f};
-    for (std::size_t i = 0; i < sizes.size(); ++i) {
-        if (FAILED(writing->CreateTextFormat(i < 2 ? L"Georgia" : L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sizes[i], L"en-US", &fonts[i]))
-            || FAILED(fonts[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER))) return 11;
-    }
-    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    target->BeginDraw();
-    const Canvas canvas(*target.Get(), *brush.Get(), fonts);
+    const BookComApartment apartment;
+    if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE) return 9;
+    AlmanacBook::Resources resources;
+    if (!resources.prepare_bitmap()) return 10;
+    resources.drawing->BeginDraw();
+    const Canvas canvas(*resources.drawing.Get(), *resources.brush.Get(), resources.fonts);
     view.layout(&canvas);
-    if (FAILED(target->EndDraw())) return 12;
+    if (FAILED(resources.drawing->EndDraw())) return 12;
+
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return 11;
+    const auto rect = center_book(2560.0f, 1440.0f);
+    if (std::abs(rect.left * 2 + rect.width - 2560.0f) > .01f
+        || std::abs(rect.top * 2 + rect.height - 1440.0f) > .01f
+        || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) != 1u
+        || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) != 0u
+        || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, UINT32_MAX)
+        || book_encoding(DXGI_FORMAT_R16G16B16A16_FLOAT, UINT32_MAX) != 2u) return 16;
 
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapEncoder> encoder;
@@ -1048,7 +1059,7 @@ int replay_almanac_book(const wchar_t* path)
         || FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder))
         || FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))
         || FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr))
-        || FAILED(frame->WriteSource(bitmap.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return 13;
+        || FAILED(frame->WriteSource(resources.bitmap.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return 13;
     std::puts("Almanac page, keyboard/controller focus, mouse slider, authored height and software drawing passed.");
     return 0;
 }

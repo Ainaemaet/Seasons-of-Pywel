@@ -66,9 +66,6 @@ struct NativeAlmanac::Renderer {
 
 NativeAlmanac::NativeAlmanac(std::uint64_t window, AlmanacNativeInterface unwrap) noexcept
     : backend_(record, this, unwrap), frames_(window, backend_), input_(window)
-#ifdef PYWEL_ALMANAC_DIRECT2D
-    , unwrap_(unwrap)
-#endif
 {
 }
 
@@ -106,7 +103,7 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
     if (!renderer_) {
         renderer_.reset(new (std::nothrow) Renderer(profile_module, input_));
     }
-    if (!renderer_ || !renderer_->book.prepare(*context->device, *context->queue, unwrap_, bytecode)) {
+    if (!renderer_ || !renderer_->book.prepare(*context, bytecode)) {
         return false;
     }
 #else

@@ -2,7 +2,14 @@
 
 #include "almanac_input.hpp"
 
+#include <optional>
+
 namespace pywel::menu {
+
+// Windows Gaming Input fallback for controllers outside the XInput slots.
+// Button positions match the existing XInput menu routing.
+std::optional<std::uint16_t> read_almanac_windows_gamepad() noexcept;
+
 
 // The qualified owner passes wButtons from one selected controller in order.
 // Forward the returned wButtons with the original sticks and triggers. Notify

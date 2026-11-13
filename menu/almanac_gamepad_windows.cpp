@@ -3,6 +3,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <Xinput.h>
+#include <roapi.h>
+#include <windows.gaming.input.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "runtimeobject.lib")
 
 namespace pywel::menu {
 namespace {
@@ -26,6 +31,55 @@ constexpr Button pad_keys[]{
 };
 
 }  // namespace
+
+std::optional<std::uint16_t> read_almanac_windows_gamepad() noexcept
+{
+    namespace Wgi = ABI::Windows::Gaming::Input;
+    using Microsoft::WRL::ComPtr;
+    const HRESULT status = RoInitialize(RO_INIT_MULTITHREADED);
+    if (FAILED(status) && status != RPC_E_CHANGED_MODE) return std::nullopt;
+    struct Apartment {
+        HRESULT status;
+        ~Apartment() { if (SUCCEEDED(status)) RoUninitialize(); }
+    } apartment{status};
+
+    const auto& gamepad_name = RuntimeClass_Windows_Gaming_Input_Gamepad;
+    HSTRING_HEADER header{};
+    HSTRING name = nullptr;
+    ComPtr<Wgi::IGamepadStatics> factory;
+    if (FAILED(WindowsCreateStringReference(gamepad_name, static_cast<UINT32>(std::size(gamepad_name) - 1), &header, &name))
+        || FAILED(RoGetActivationFactory(name, IID_PPV_ARGS(&factory)))) {
+        return std::nullopt;
+    }
+    ComPtr<ABI::Windows::Foundation::Collections::IVectorView<Wgi::Gamepad*>> pads;
+    unsigned count = 0;
+    // A single Windows gamepad provides an unambiguous fallback when the
+    // game has no XInput sample. Multiple devices keep their game ownership.
+    if (FAILED(factory->get_Gamepads(&pads)) || FAILED(pads->get_Size(&count)) || count != 1) {
+        return std::nullopt;
+    }
+    ComPtr<Wgi::IGamepad> pad;
+    Wgi::GamepadReading state{};
+    if (FAILED(pads->GetAt(0, &pad)) || FAILED(pad->GetCurrentReading(&state))) return std::nullopt;
+    struct Mapping {
+        Wgi::GamepadButtons native;
+        std::uint16_t menu;
+    };
+    constexpr Mapping mapping[]{
+        {Wgi::GamepadButtons_View, XINPUT_GAMEPAD_BACK},
+        {Wgi::GamepadButtons_LeftShoulder, XINPUT_GAMEPAD_LEFT_SHOULDER},
+        {Wgi::GamepadButtons_RightShoulder, XINPUT_GAMEPAD_RIGHT_SHOULDER},
+        {Wgi::GamepadButtons_A, XINPUT_GAMEPAD_A}, {Wgi::GamepadButtons_B, XINPUT_GAMEPAD_B},
+        {Wgi::GamepadButtons_X, XINPUT_GAMEPAD_X}, {Wgi::GamepadButtons_Y, XINPUT_GAMEPAD_Y},
+        {Wgi::GamepadButtons_DPadUp, XINPUT_GAMEPAD_DPAD_UP}, {Wgi::GamepadButtons_DPadDown, XINPUT_GAMEPAD_DPAD_DOWN},
+        {Wgi::GamepadButtons_DPadLeft, XINPUT_GAMEPAD_DPAD_LEFT}, {Wgi::GamepadButtons_DPadRight, XINPUT_GAMEPAD_DPAD_RIGHT},
+    };
+    std::uint16_t buttons = 0;
+    for (const auto [native, menu] : mapping) {
+        if (state.Buttons & native) buttons |= menu;
+    }
+    return buttons;
+}
 
 AlmanacGamepad::AlmanacGamepad(AlmanacInput& input, std::uint64_t window) noexcept
     : input_(input), window_(window)

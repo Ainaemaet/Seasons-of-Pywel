@@ -13,6 +13,7 @@ namespace pywel::menu {
 // native callback runs while the input mutex is held.
 class AlmanacWindowInput {
 public:
+    static constexpr std::uint32_t windows_gamepad_slot = 4;
     explicit AlmanacWindowInput(std::uint64_t window) noexcept;
     void set_renderer_ready(bool ready) noexcept;
     bool set_open(std::uint64_t window, bool open) noexcept;
@@ -48,7 +49,7 @@ private:
     AlmanacKeyboard keyboard_;
     AlmanacGamepad gamepad_;
     std::optional<AlmanacControllerIdentity> controller_source_;
-    std::array<std::uint16_t, 4> game_controller_buttons_{};
+    std::array<std::uint16_t, windows_gamepad_slot + 1> game_controller_buttons_{};
     std::optional<std::uint32_t> game_controller_user_;
     std::uint16_t captured_game_buttons_ = 0;
 };

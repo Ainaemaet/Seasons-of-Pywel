@@ -19,7 +19,6 @@ struct AlmanacD3D12Target {
     std::uint32_t width;
     std::uint32_t height;
     std::uint32_t dxgi_format;
-    ID3D12Resource* back_buffer = nullptr;
 };
 
 struct AlmanacD3D12Context {

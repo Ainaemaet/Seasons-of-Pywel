@@ -8,8 +8,7 @@ class AlmanacBook {
 public:
     AlmanacBook(void* module, AlmanacWindowInput& input) noexcept;
     ~AlmanacBook();
-    bool prepare(ID3D12Device& device, ID3D12CommandQueue& queue, AlmanacNativeInterface unwrap,
-                 const AlmanacGeometryBytecode& shaders) noexcept;
+    bool prepare(const AlmanacD3D12Context& context, const AlmanacGeometryBytecode& shaders) noexcept;
     AlmanacRecordResult draw(const AlmanacD3D12Target& target, std::uint32_t color_space) noexcept;
     void release() noexcept;
 private:

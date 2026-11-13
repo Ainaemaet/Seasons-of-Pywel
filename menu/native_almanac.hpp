@@ -51,7 +51,6 @@ private:
     Retirement retirement_ = Retirement::none;
     bool drawing_ = false;
 #ifdef PYWEL_ALMANAC_DIRECT2D
-    AlmanacNativeInterface unwrap_;
     std::atomic<std::uint32_t> color_space_{UINT32_MAX};
 #endif
 };

@@ -59,7 +59,7 @@ enum class RuntimeEvent : unsigned {
     controller_slot, controller_refused, creation, binding_refused, renderer_refused,
     renderer_ready, keyboard_attached, controller_sample, controller_captured, keyboard_opened,
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
-    visible_present, frame_submitted, frame_stopped, resize_retired
+    visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable
 };
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
@@ -230,6 +230,8 @@ struct Owner {
     ULONGLONG retry_input_after = 0;
     ULONGLONG poll_controller_after = 0;
     DWORD controller_user = XUSER_MAX_COUNT;
+    ULONGLONG poll_windows_gamepad_after = 0;
+    bool windows_gamepad = false;
 };
 
 enum class WrapperCall { present, resize };
@@ -528,48 +530,59 @@ void poll_controller(Owner& owner) noexcept
     if (GetForegroundWindow() != owner.window) {
         input.game_controller_lost(window);
         owner.controller_user = XUSER_MAX_COUNT;
-        owner.poll_controller_after = 0;
+        owner.poll_controller_after = owner.poll_windows_gamepad_after = 0;
+        owner.windows_gamepad = false;
         return;
     }
-    const auto poll = previous_controller_poll.load(std::memory_order_acquire);
     const auto now = GetTickCount64();
-    if (!poll || now < owner.poll_controller_after) {
-        return;
-    }
-    const auto sample = [&](DWORD user) {
-        XINPUT_STATE state{};
-        if (poll(user, &state) != ERROR_SUCCESS) {
-            return false;
-        }
-        owner.controller_user = user;
-        log_runtime(RuntimeEvent::controller_sample, "gamepad sample received from XInput");
-        const auto buttons = state.Gamepad.wButtons;
+    const auto error = GetLastError();
+    const auto route = [&](DWORD user, std::uint16_t buttons) {
         if (input.game_controller(window, user, buttons) != buttons) {
             log_runtime(RuntimeEvent::controller_captured, "controller input captured by Almanac");
         }
-        return true;
     };
 
-    // As in the retained authored controller reader, keep the working slot
-    // and back off scans when there is no device. Poll the original API once
-    // per frame independently of the game's chosen controller backend.
-    const auto error = GetLastError();
-    const DWORD previous = owner.controller_user;
-    if (previous < XUSER_MAX_COUNT && sample(previous)) {
-        SetLastError(error);
-        return;
-    }
-    if (previous < XUSER_MAX_COUNT) {
-        input.game_controller_lost(window, previous);
-        owner.controller_user = XUSER_MAX_COUNT;
-    }
-    for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
-        if (user != previous && sample(user)) {
+    const auto poll = previous_controller_poll.load(std::memory_order_acquire);
+    if (poll && now >= owner.poll_controller_after) {
+        const auto sample = [&](DWORD user) {
+            XINPUT_STATE state{};
+            if (poll(user, &state) != ERROR_SUCCESS) return false;
+            if (std::exchange(owner.windows_gamepad, false)) input.game_controller_lost(window);
+            owner.controller_user = user;
+            log_runtime(RuntimeEvent::controller_sample, "gamepad sample received from XInput");
+            route(user, state.Gamepad.wButtons);
+            return true;
+        };
+        const DWORD previous = owner.controller_user;
+        if (previous < XUSER_MAX_COUNT && sample(previous)) {
             SetLastError(error);
             return;
         }
+        if (previous < XUSER_MAX_COUNT) {
+            input.game_controller_lost(window, previous);
+            owner.controller_user = XUSER_MAX_COUNT;
+        }
+        for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+            if (user != previous && sample(user)) {
+                SetLastError(error);
+                return;
+            }
+        }
+        owner.poll_controller_after = now + 1000;
     }
-    owner.poll_controller_after = now + 1000;
+
+    if (now >= owner.poll_windows_gamepad_after) {
+        if (const auto buttons = read_almanac_windows_gamepad()) {
+            owner.windows_gamepad = true;
+            log_runtime(RuntimeEvent::windows_gamepad_sample, "gamepad sample received from Windows Gaming Input");
+            owner.poll_windows_gamepad_after = now + 16;
+            route(AlmanacWindowInput::windows_gamepad_slot, *buttons);
+        } else {
+            if (std::exchange(owner.windows_gamepad, false)) input.game_controller_lost(window);
+            owner.poll_windows_gamepad_after = now + 1000;
+            log_runtime(RuntimeEvent::controller_unavailable, "no XInput or single Windows Gaming Input gamepad available");
+        }
+    }
     SetLastError(error);
 }
 
@@ -816,18 +829,25 @@ std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
 
 }  // namespace
 
+void report_almanac_draw_failure(const char* step, std::int32_t result) noexcept
+{
+    char line[112]{};
+    std::snprintf(line, sizeof(line), "%s failed (HRESULT=0x%08lx)", step, static_cast<unsigned long>(result));
+    log_runtime(RuntimeEvent::draw_failure, line);
+}
+
 AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
 {
     if (!plugin || host) {
         return almanac_native_hook_state();
     }
 #ifdef PYWEL_ALMANAC_DIRECT2D
-    const AlmanacGeometryBytecode code{{}, shader(plugin, 311), shader(plugin, 312)};
+    const AlmanacGeometryBytecode code{shader(plugin, 313), shader(plugin, 311), shader(plugin, 312)};
 #else
     const AlmanacGeometryBytecode code{shader(plugin, 301), shader(plugin, 302), shader(plugin, 303)};
 #endif
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!base || code.vertex_shader.empty() || code.pixel_shader.empty()) {
+    if (!base || code.root_signature.empty() || code.vertex_shader.empty() || code.pixel_shader.empty()) {
         return AlmanacNativeHookState::refused;
     }
     const auto attach_message = RegisterWindowMessageW(L"PywelClimate.Almanac.AttachWindowSource.1");

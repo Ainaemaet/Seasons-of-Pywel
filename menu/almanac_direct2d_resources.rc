@@ -1,2 +1,3 @@
-311 RCDATA "almanac-packed-vs.cso"
-312 RCDATA "almanac-packed-ps.cso"
+311 RCDATA "almanac-book-vs.cso"
+312 RCDATA "almanac-book-ps.cso"
+313 RCDATA "almanac-book-root.cso"
