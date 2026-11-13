@@ -28,6 +28,11 @@ HRESULT STDMETHODCALLTYPE resize(IDXGISwapChain4*, UINT, UINT, UINT, DXGI_FORMAT
     return DXGI_ERROR_INVALID_CALL;
 }
 
+HRESULT STDMETHODCALLTYPE color_space(IDXGISwapChain4*, DXGI_COLOR_SPACE_TYPE space)
+{
+    return space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? S_OK : E_INVALIDARG;
+}
+
 HRESULT STDMETHODCALLTYPE other_present(IDXGISwapChain4*, UINT, UINT)
 {
     return S_OK;
@@ -47,6 +52,7 @@ constexpr auto chain_vtable = [] {
     IDXGISwapChain4Vtbl result{};
     result.Present = present;
     result.ResizeBuffers = resize;
+    result.SetColorSpace1 = color_space;
     return result;
 }();
 constexpr auto other_chain_vtable = [] {

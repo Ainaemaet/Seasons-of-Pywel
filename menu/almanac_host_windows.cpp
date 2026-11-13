@@ -218,6 +218,10 @@ struct Owner {
     std::atomic<std::uint64_t> generation{1};
     std::uint64_t sequence = 0;
     bool retired = false;
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    IDXGISwapChain4* creating_color_chain = nullptr;
+    DXGI_COLOR_SPACE_TYPE creating_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+#endif
     std::unique_ptr<AlmanacWindowSource> input;
     ULONGLONG retry_input_after = 0;
     ULONGLONG poll_controller_after = 0;
@@ -372,7 +376,43 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
 HRESULT STDMETHODCALLTYPE sdk_resize(IDXGISwapChain4* receiver, UINT count, UINT width, UINT height,
                                       DXGI_FORMAT format, UINT flags);
 
+#ifdef PYWEL_ALMANAC_DIRECT2D
+HRESULT STDMETHODCALLTYPE sdk_color_space(IDXGISwapChain4* receiver, DXGI_COLOR_SPACE_TYPE space);
+HRESULT STDMETHODCALLTYPE sdk_color_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
+    const DXGI_SWAP_CHAIN_DESC1* description, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+    IDXGIOutput* restrict_output, IDXGISwapChain1** chain);
+
+thread_local Owner* color_creation = nullptr;
+constexpr AlmanacDxgiEntries sdk_callbacks{sdk_color_factory, nullptr, sdk_present, sdk_resize, sdk_color_space};
+
+HRESULT STDMETHODCALLTYPE sdk_color_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
+    const DXGI_SWAP_CHAIN_DESC1* description, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+    IDXGIOutput* restrict_output, IDXGISwapChain1** chain)
+{
+    const auto caller = call_return(_ReturnAddress());
+    const auto result = almanac_dxgi_originals().create_for_hwnd(
+        factory, queue, window, description, fullscreen, restrict_output, chain);
+    const auto error = GetLastError();
+    if (auto* owner = color_creation; owner && owner->window == window && caller == 0x40f62ff
+        && SUCCEEDED(result) && chain && *chain) {
+        auto* const published = *chain;
+        IDXGISwapChain4* typed = nullptr;
+        if (SUCCEEDED(published->lpVtbl->QueryInterface(published, IID_IDXGISwapChain4,
+                         reinterpret_cast<void**>(&typed))) && typed) {
+            if (install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, typed, sdk_callbacks)) {
+                // DXGI initializes a newly created swap chain to the SDR RGB space.
+                // Publish this default only when the later color setter is observable.
+                owner->creating_color_chain = typed;
+            }
+            typed->lpVtbl->Release(typed);
+        }
+    }
+    SetLastError(error);
+    return result;
+}
+#else
 constexpr AlmanacDxgiEntries sdk_callbacks{nullptr, nullptr, sdk_present, sdk_resize};
+#endif
 
 bool admit_chain(void* context, const NativeAlmanacFrameCreation& creation) noexcept
 {
@@ -392,6 +432,12 @@ bool admit_chain(void* context, const NativeAlmanacFrameCreation& creation) noex
     std::ranges::copy(creation.frame.queue_owner.bytes, owner.binding.queue.begin());
     owner.binding.queue_owner = creation.frame.queue_owner.address;
     owner.chain = chain;
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, chain, sdk_callbacks);
+    if (owner.creating_color_chain == chain) {
+        owner.menu->set_color_space(static_cast<std::uint32_t>(owner.creating_color_space));
+    }
+#endif
     return true;
 }
 
@@ -432,8 +478,18 @@ bool WINAPI native_create(void* wrapper)
         return forward();
     }
     const UnownedCall unowned;
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    const auto graphics_owner = read_member<std::uint64_t>(address, 0x40);
+    auto* const factory = read_member<IDXGIFactory2*>(graphics_owner, 0x950);
+    install_almanac_dxgi_hook(AlmanacDxgiMethod::create_for_hwnd, factory, sdk_callbacks);
+    auto* previous_color_creation = std::exchange(color_creation, owner.get());
+    const auto result = owner->frames.create_from_wrapper(wrapper, owner->generation.load(), original,
+        host->module, host->shaders, admit_chain, owner.get());
+    color_creation = previous_color_creation;
+#else
     const auto result = owner->frames.create_from_wrapper(wrapper, owner->generation.load(), original, host->module,
                                                           host->shaders, admit_chain, owner.get());
+#endif
     if (result.bound) {
         const std::lock_guard lock{owner->lifetime};
         host->active.store(owner);
@@ -622,6 +678,25 @@ HRESULT STDMETHODCALLTYPE sdk_resize(IDXGISwapChain4* receiver, UINT count, UINT
     return original(receiver, count, width, height, format, flags);
 }
 
+#ifdef PYWEL_ALMANAC_DIRECT2D
+HRESULT STDMETHODCALLTYPE sdk_color_space(IDXGISwapChain4* receiver, DXGI_COLOR_SPACE_TYPE space)
+{
+    const auto original = almanac_dxgi_originals().set_color_space;
+    const auto result = original(receiver, space);
+    const auto error = GetLastError();
+    if (SUCCEEDED(result) && receiver) {
+        if (auto* creating = color_creation; creating && creating->creating_color_chain == receiver
+            && read_member<IDXGISwapChain4*>(creating->wrapper, 0xa8) == receiver) {
+            creating->creating_color_space = space;
+        } else if (auto owner = host->active.load(); owner && owner->chain == receiver) {
+            owner->menu->set_color_space(static_cast<std::uint32_t>(space));
+        }
+    }
+    SetLastError(error);
+    return result;
+}
+#endif
+
 DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
 {
     const auto* const caller = _ReturnAddress();
@@ -687,7 +762,6 @@ bool install_controller_input() noexcept
     return installed;
 }
 
-#ifndef PYWEL_ALMANAC_DIRECT2D
 std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
 {
     const auto resource = FindResourceW(plugin, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
@@ -696,7 +770,6 @@ std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
     const auto* data = handle ? static_cast<const std::byte*>(LockResource(handle)) : nullptr;
     return data ? std::span{data, static_cast<std::size_t>(length)} : std::span<const std::byte>{};
 }
-#endif
 
 }  // namespace
 
@@ -706,16 +779,12 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
         return almanac_native_hook_state();
     }
 #ifdef PYWEL_ALMANAC_DIRECT2D
-    const AlmanacGeometryBytecode code{};
+    const AlmanacGeometryBytecode code{{}, shader(plugin, 311), shader(plugin, 312)};
 #else
     const AlmanacGeometryBytecode code{shader(plugin, 301), shader(plugin, 302), shader(plugin, 303)};
 #endif
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!base
-#ifndef PYWEL_ALMANAC_DIRECT2D
-        || code.root_signature.empty() || code.vertex_shader.empty() || code.pixel_shader.empty()
-#endif
-    ) {
+    if (!base || code.vertex_shader.empty() || code.pixel_shader.empty()) {
         return AlmanacNativeHookState::refused;
     }
     const auto attach_message = RegisterWindowMessageW(L"PywelClimate.Almanac.AttachWindowSource.1");

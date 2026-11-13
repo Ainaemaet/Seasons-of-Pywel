@@ -3,6 +3,7 @@
 #include "almanac_window_input.hpp"
 #include "d3d12_almanac_geometry.hpp"
 
+#include <atomic>
 #include <mutex>
 
 namespace pywel::menu {
@@ -19,6 +20,9 @@ public:
     NativeAlmanac& operator=(const NativeAlmanac&) = delete;
 
     AlmanacWindowInput& input() noexcept;
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    void set_color_space(std::uint32_t space) noexcept;
+#endif
     bool accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept;
     bool prepare(void* profile_module, const AlmanacGeometryBytecode& bytecode) noexcept;
     // Run maintenance outside Present between completed CPU frame callbacks.
@@ -48,6 +52,7 @@ private:
     bool drawing_ = false;
 #ifdef PYWEL_ALMANAC_DIRECT2D
     AlmanacNativeInterface unwrap_;
+    std::atomic<std::uint32_t> color_space_{UINT32_MAX};
 #endif
 };
 

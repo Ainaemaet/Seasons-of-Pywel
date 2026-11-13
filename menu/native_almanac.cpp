@@ -79,6 +79,13 @@ AlmanacWindowInput& NativeAlmanac::input() noexcept
     return input_;
 }
 
+#ifdef PYWEL_ALMANAC_DIRECT2D
+void NativeAlmanac::set_color_space(std::uint32_t space) noexcept
+{
+    color_space_.store(space, std::memory_order_release);
+}
+#endif
+
 bool NativeAlmanac::accept_creation(const NativeAlmanacFrameCreation& creation, std::uint32_t buffer_count) noexcept
 {
     const std::lock_guard lock{render_mutex_};
@@ -96,11 +103,10 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
         return false;
     }
 #ifdef PYWEL_ALMANAC_DIRECT2D
-    (void)bytecode;
     if (!renderer_) {
         renderer_.reset(new (std::nothrow) Renderer(profile_module, input_));
     }
-    if (!renderer_ || !renderer_->book.prepare(*context->device, *context->queue, unwrap_)) {
+    if (!renderer_ || !renderer_->book.prepare(*context->device, *context->queue, unwrap_, bytecode)) {
         return false;
     }
 #else
@@ -153,7 +159,7 @@ AlmanacRecordResult NativeAlmanac::record(void* context, const AlmanacD3D12Targe
 {
     auto& menu = *static_cast<NativeAlmanac*>(context);
 #ifdef PYWEL_ALMANAC_DIRECT2D
-    return menu.renderer_->book.draw(target);
+    return menu.renderer_->book.draw(target, menu.color_space_.load(std::memory_order_acquire));
 #else
     return AlmanacImGuiFrame::draw(&menu.renderer_->frame, target);
 #endif

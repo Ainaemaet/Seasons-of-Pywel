@@ -26,10 +26,10 @@ struct DxgiHook {
     bool installed = false;
 };
 std::mutex dxgi_mutex;
-std::array<DxgiHook, 4> dxgi_hooks;
+std::array<DxgiHook, 5> dxgi_hooks;
 constexpr std::array dxgi_slots{offsetof(IDXGIFactory2Vtbl, CreateSwapChainForHwnd),
     offsetof(IUnknownVtbl, QueryInterface), offsetof(IDXGISwapChain4Vtbl, Present),
-    offsetof(IDXGISwapChain4Vtbl, ResizeBuffers)};
+    offsetof(IDXGISwapChain4Vtbl, ResizeBuffers), offsetof(IDXGISwapChain4Vtbl, SetColorSpace1)};
 
 template<class Pointer>
 bool copy_pointer(const void* location, Pointer& pointer) noexcept
@@ -214,7 +214,8 @@ bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver,
         return false;
     }
     const std::array detours{reinterpret_cast<void*>(callbacks.create_for_hwnd), reinterpret_cast<void*>(callbacks.query),
-        reinterpret_cast<void*>(callbacks.present), reinterpret_cast<void*>(callbacks.resize_buffers)};
+        reinterpret_cast<void*>(callbacks.present), reinterpret_cast<void*>(callbacks.resize_buffers),
+        reinterpret_cast<void*>(callbacks.set_color_space)};
     auto* const detour = detours[index];
     auto* const target = dxgi_target(receiver, dxgi_slots[index]);
     if (!target || !belongs_to_plugin(callback_module, detour)) {
@@ -253,7 +254,8 @@ AlmanacDxgiEntries almanac_dxgi_originals() noexcept
     return {reinterpret_cast<AlmanacNativeCreateForHwnd>(dxgi_hooks[0].original.load(std::memory_order_acquire)),
             reinterpret_cast<AlmanacNativeChainQuery>(dxgi_hooks[1].original.load(std::memory_order_acquire)),
             reinterpret_cast<AlmanacNativePresentCall>(dxgi_hooks[2].original.load(std::memory_order_acquire)),
-            reinterpret_cast<AlmanacNativeResizeBuffers>(dxgi_hooks[3].original.load(std::memory_order_acquire))};
+            reinterpret_cast<AlmanacNativeResizeBuffers>(dxgi_hooks[3].original.load(std::memory_order_acquire)),
+            reinterpret_cast<AlmanacSetColorSpace>(dxgi_hooks[4].original.load(std::memory_order_acquire))};
 }
 
 }  // namespace pywel::menu

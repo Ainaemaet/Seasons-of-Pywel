@@ -5,6 +5,7 @@
 #include <d2d1_1.h>
 #include <d3d11on12.h>
 #include <d3d12.h>
+#include <d3d11.h>
 #include <dwrite.h>
 #include <dxgi1_5.h>
 #include <wrl/client.h>
@@ -687,6 +688,7 @@ struct AlmanacBook::Resources {
         ID3D12Resource* key = nullptr;
         ComPtr<ID3D11Resource> wrapped;
         ComPtr<ID2D1Bitmap1> target;
+        ComPtr<ID3D11RenderTargetView> output;
     };
     std::array<Buffer, DXGI_MAX_SWAP_CHAIN_BUFFERS> buffers;
     AlmanacNativeInterface unwrap = nullptr;
@@ -695,6 +697,80 @@ struct AlmanacBook::Resources {
     ComPtr<ID2D1ColorContext> srgb, scrgb;
     ComPtr<ID2D1Effect> color_management;
     D2D1_SIZE_U composite_size{};
+    AlmanacGeometryBytecode shaders;
+    ComPtr<ID3D11Texture2D> packed_world;
+    ComPtr<ID3D11ShaderResourceView> packed_world_view, packed_book_view;
+    ComPtr<ID3D11VertexShader> packed_vertex;
+    ComPtr<ID3D11PixelShader> packed_pixel;
+    ComPtr<ID3D11Buffer> packed_mode;
+
+    bool prepare_packed(const AlmanacD3D12Target& frame) noexcept
+    {
+        if (packed_world) {
+            return composite_size.width == frame.width && composite_size.height == frame.height;
+        }
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = frame.width;
+        description.Height = frame.height;
+        description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> book, world;
+        ComPtr<IDXGISurface> surface;
+        ComPtr<ID2D1Bitmap1> bitmap;
+        ComPtr<ID3D11ShaderResourceView> book_view, world_view;
+        if (FAILED(device->CreateTexture2D(&description, nullptr, &book))
+            || FAILED(book.As(&surface))
+            || FAILED(drawing->CreateBitmapFromDxgiSurface(surface.Get(), D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(description.Format, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96, 96), &bitmap))
+            || FAILED(device->CreateShaderResourceView(book.Get(), nullptr, &book_view))) {
+            return false;
+        }
+
+        description.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_BUFFER_DESC mode_desc{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        if (FAILED(device->CreateTexture2D(&description, nullptr, &world))
+            || FAILED(device->CreateShaderResourceView(world.Get(), nullptr, &world_view))
+            || FAILED(device->CreateVertexShader(shaders.vertex_shader.data(), shaders.vertex_shader.size(), nullptr, &packed_vertex))
+            || FAILED(device->CreatePixelShader(shaders.pixel_shader.data(), shaders.pixel_shader.size(), nullptr, &packed_pixel))
+            || FAILED(device->CreateBuffer(&mode_desc, nullptr, &packed_mode))) {
+            return false;
+        }
+        composite_size = {frame.width, frame.height};
+        composite = std::move(bitmap);
+        packed_book_view = std::move(book_view);
+        packed_world_view = std::move(world_view);
+        packed_world = std::move(world);
+        return true;
+    }
+
+    void composite_packed(const Buffer& buffer, const AlmanacD3D12Target& frame, bool hdr10) noexcept
+    {
+        // Blend against a snapshot of the same frame. Both the scene and book
+        // are decoded to linear light in the shader before alpha blending.
+        immediate->ClearState();
+        immediate->CopyResource(packed_world.Get(), buffer.wrapped.Get());
+        const std::array<std::uint32_t, 4> mode{hdr10 ? 1u : 0u, 0, 0, 0};
+        immediate->UpdateSubresource(packed_mode.Get(), 0, nullptr, mode.data(), 0, 0);
+        const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(frame.width), static_cast<float>(frame.height), 0, 1};
+        auto* output = buffer.output.Get();
+        auto* constants = packed_mode.Get();
+        ID3D11ShaderResourceView* inputs[]{packed_world_view.Get(), packed_book_view.Get()};
+        immediate->OMSetRenderTargets(1, &output, nullptr);
+        immediate->RSSetViewports(1, &viewport);
+        immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        immediate->VSSetShader(packed_vertex.Get(), nullptr, 0);
+        immediate->PSSetShader(packed_pixel.Get(), nullptr, 0);
+        immediate->PSSetConstantBuffers(0, 1, &constants);
+        immediate->PSSetShaderResources(0, 2, inputs);
+        immediate->Draw(3, 0);
+        // Remove the private context's back-buffer references before resize.
+        ID3D11ShaderResourceView* empty[]{nullptr, nullptr};
+        immediate->PSSetShaderResources(0, 2, empty);
+        immediate->OMSetRenderTargets(0, nullptr, nullptr);
+    }
 
     bool prepare_composite(const AlmanacD3D12Target& frame) noexcept
     {
@@ -713,23 +789,34 @@ struct AlmanacBook::Resources {
     bool bind(const AlmanacD3D12Target& frame) noexcept
     {
         auto& buffer = buffers[frame.buffer_index];
-        if (buffer.key == frame.back_buffer && buffer.target) return true;
+        if (buffer.key == frame.back_buffer && (buffer.target || buffer.output)) return true;
         if (buffer.key) return false;
         const auto back_buffer = native_interface(*frame.back_buffer, unwrap);
         constexpr D3D11_RESOURCE_FLAGS flags{D3D11_BIND_RENDER_TARGET, 0, 0, 0};
         ComPtr<ID3D11Resource> wrapped;
+        if (FAILED(interop->CreateWrappedResource(back_buffer.Get(), &flags, D3D12_RESOURCE_STATE_PRESENT,
+                D3D12_RESOURCE_STATE_PRESENT, IID_PPV_ARGS(&wrapped)))) {
+            return false;
+        }
+        if (frame.dxgi_format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+            ComPtr<ID3D11RenderTargetView> output;
+            if (!prepare_packed(frame) || FAILED(device->CreateRenderTargetView(wrapped.Get(), nullptr, &output))) {
+                return false;
+            }
+            buffer = {frame.back_buffer, std::move(wrapped), {}, std::move(output)};
+            return true;
+        }
+
         ComPtr<IDXGISurface> surface;
         ComPtr<ID2D1Bitmap1> target;
         const auto properties = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             D2D1::PixelFormat(static_cast<DXGI_FORMAT>(frame.dxgi_format), D2D1_ALPHA_MODE_IGNORE), 96, 96);
-        if (FAILED(interop->CreateWrappedResource(back_buffer.Get(), &flags, D3D12_RESOURCE_STATE_PRESENT,
-                D3D12_RESOURCE_STATE_PRESENT, IID_PPV_ARGS(&wrapped)))
-            || FAILED(wrapped.As(&surface)) || FAILED(drawing->CreateBitmapFromDxgiSurface(surface.Get(), properties, &target))) {
+        if (FAILED(wrapped.As(&surface)) || FAILED(drawing->CreateBitmapFromDxgiSurface(surface.Get(), properties, &target))) {
             return false;
         }
         if (frame.dxgi_format == DXGI_FORMAT_R16G16B16A16_FLOAT && !prepare_composite(frame)) return false;
-        buffer = {frame.back_buffer, std::move(wrapped), std::move(target)};
+        buffer = {frame.back_buffer, std::move(wrapped), std::move(target), {}};
         return true;
     }
 };
@@ -737,7 +824,8 @@ struct AlmanacBook::Resources {
 AlmanacBook::AlmanacBook(void* module, AlmanacWindowInput& input) noexcept : module_(module), input_(input) {}
 AlmanacBook::~AlmanacBook() = default;
 
-bool AlmanacBook::prepare(ID3D12Device& device, ID3D12CommandQueue& queue, AlmanacNativeInterface unwrap) noexcept
+bool AlmanacBook::prepare(ID3D12Device& device, ID3D12CommandQueue& queue, AlmanacNativeInterface unwrap,
+                          const AlmanacGeometryBytecode& shaders) noexcept
 {
     if (render_ || !module_) return false;
     auto next = std::unique_ptr<Resources>{new (std::nothrow) Resources};
@@ -745,6 +833,7 @@ bool AlmanacBook::prepare(ID3D12Device& device, ID3D12CommandQueue& queue, Alman
     if (!view_) view_.reset(new (std::nothrow) View);
     if (!view_) return false;
     next->unwrap = unwrap;
+    next->shaders = shaders;
     const auto native_device = native_interface(device, unwrap);
     const auto native_queue = native_interface(queue, unwrap);
     IUnknown* queues[]{native_queue.Get()};
@@ -777,8 +866,14 @@ bool AlmanacBook::prepare(ID3D12Device& device, ID3D12CommandQueue& queue, Alman
     return true;
 }
 
-AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame) noexcept
+AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint32_t color_space) noexcept
 {
+    const bool packed = frame.dxgi_format == DXGI_FORMAT_R10G10B10A2_UNORM;
+    const bool hdr10 = color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    if (packed && !hdr10 && color_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
+        input_.close();
+        return AlmanacRecordResult::deferred;
+    }
     if (!render_ || render_->stopped || !frame.back_buffer || !frame.width || !frame.height
         || frame.buffer_index >= render_->buffers.size() || !render_->bind(frame)) {
         return AlmanacRecordResult::failed;
@@ -834,7 +929,10 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame) noexcept
         canvas.line(p.x, p.y, p.x + 1, p.y + 16, focus, 2);
     }
     auto result = drawing.EndDraw();
-    if (SUCCEEDED(result) && render.composite) {
+    if (SUCCEEDED(result) && packed) {
+        drawing.SetTarget(nullptr);
+        render.composite_packed(buffer, frame, hdr10);
+    } else if (SUCCEEDED(result) && render.composite) {
         drawing.SetTarget(buffer.target.Get());
         drawing.SetTransform(D2D1::Matrix3x2F::Identity());
         render.color_management->SetInput(0, render.composite.Get());
