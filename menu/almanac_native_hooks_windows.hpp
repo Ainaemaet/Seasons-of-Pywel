@@ -28,6 +28,7 @@ AlmanacNativeHookState install_almanac_native_hooks(
 AlmanacNativeHookState almanac_native_hook_state() noexcept;
 AlmanacNativeEntries almanac_native_originals() noexcept;
 
+using AlmanacAssociateWindow = HRESULT (STDMETHODCALLTYPE*)(IDXGIFactory2*, HWND, UINT);
 using AlmanacSetColorSpace = HRESULT (STDMETHODCALLTYPE*)(IDXGISwapChain4*, DXGI_COLOR_SPACE_TYPE);
 
 struct AlmanacDxgiEntries {
@@ -36,9 +37,10 @@ struct AlmanacDxgiEntries {
     AlmanacNativePresentCall present = nullptr;
     AlmanacNativeResizeBuffers resize_buffers = nullptr;
     AlmanacSetColorSpace set_color_space = nullptr;
+    AlmanacAssociateWindow associate_window = nullptr;
 };
 
-enum class AlmanacDxgiMethod { create_for_hwnd, query, present, resize_buffers, set_color_space };
+enum class AlmanacDxgiMethod { create_for_hwnd, query, present, resize_buffers, set_color_space, associate_window };
 
 // A game-local DXGI proxy may publish a slot targeting the game-local
 // Streamline interposer. Unrelated cross-image dispatch remains outside the route.

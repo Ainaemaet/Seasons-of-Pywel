@@ -246,7 +246,8 @@ HRESULT AlmanacFrameSource::query_chain(std::uint32_t return_rva, IUnknown* rece
 }
 
 HRESULT AlmanacFrameSource::present(std::uint32_t return_rva, void* wrapper, std::uint64_t generation,
-    IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original) noexcept
+    IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original,
+    AlmanacFrameResult* frame) noexcept
 {
     if (!original) {
         return E_POINTER;
@@ -256,8 +257,11 @@ HRESULT AlmanacFrameSource::present(std::uint32_t return_rva, void* wrapper, std
         FrameSnapshot snapshot;
         if (snapshot.copy(read_, context_, wrapper, generation, window_)
             && value_at<IDXGISwapChain4*>(snapshot.wrapper, chain_offset) == receiver) {
-            menu_.draw({snapshot.frame, present_call, reinterpret_cast<std::uint64_t>(receiver), flags},
-                       receiver->lpVtbl->GetCurrentBackBufferIndex(receiver));
+            const auto result = menu_.draw({snapshot.frame, present_call, reinterpret_cast<std::uint64_t>(receiver), flags},
+                                           receiver->lpVtbl->GetCurrentBackBufferIndex(receiver));
+            if (frame) {
+                *frame = result;
+            }
         }
     }
     return original(receiver, interval, flags);

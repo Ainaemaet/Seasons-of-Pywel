@@ -54,7 +54,8 @@ public:
                         void** output, AlmanacNativeChainQuery original) noexcept;
 
     HRESULT present(std::uint32_t return_rva, void* wrapper, std::uint64_t generation,
-                    IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original) noexcept;
+                    IDXGISwapChain4* receiver, UINT interval, UINT flags, AlmanacNativePresentCall original,
+                    AlmanacFrameResult* frame = nullptr) noexcept;
 
 private:
     AlmanacNativeCreationOutcome bind(AlmanacNativeCreationOutcome outcome, NativeAlmanacFrameCreation& creation,

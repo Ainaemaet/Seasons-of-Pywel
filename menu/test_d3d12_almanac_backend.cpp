@@ -2077,6 +2077,9 @@ bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver, A
     case AlmanacDxgiMethod::resize_buffers:
         ++replay->resize_hook;
         return receiver == &d.chain.api;
+    case AlmanacDxgiMethod::set_color_space:
+    case AlmanacDxgiMethod::associate_window:
+        return false;
     }
     return false;
 }

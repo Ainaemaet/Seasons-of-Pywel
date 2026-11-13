@@ -2,7 +2,9 @@
 #include "almanac_window_source.hpp"
 #include "almanac_window_sink.hpp"
 #include <Xinput.h>
+#ifndef PYWEL_ALMANAC_DIRECT2D
 #include <imgui.h>
+#endif
 
 #include <iostream>
 #include <stdexcept>
@@ -141,6 +143,8 @@ LPARAM key_flags(unsigned scan, bool release = false, bool repeat = false)
     return static_cast<LPARAM>(flags);
 }
 
+unsigned keyboard_opens = 0;
+
 void check_typed_window_sink()
 {
     require(native_almanac_window_focus_api() != nullptr, "native focus API did not construct");
@@ -149,7 +153,8 @@ void check_typed_window_sink()
     const auto window = reinterpret_cast<std::uint64_t>(api->window);
     auto input = std::make_shared<AlmanacWindowInput>(window);
     input->set_renderer_ready(true);
-    auto sink = std::make_shared<AlmanacWindowInputSink>(api->window, input, focus);
+    auto sink = std::make_shared<AlmanacWindowInputSink>(
+        api->window, input, focus, []() noexcept { ++keyboard_opens; });
     auto source = AlmanacWindowSource::attach(api->window, sink, api);
     require(source && api->send(WM_NULL) == 77 && !input->visible(), "window input did not arm while closed");
     focus->idle = false;
@@ -165,11 +170,16 @@ void check_typed_window_sink()
             && api->send(WM_KEYDOWN, 'L', key_flags(0x26, false, true)) == 0,
             "the opener repeated or passed its captured press");
     focus->idle = true;
-    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible(),
+    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible() && keyboard_opens == 1,
             "Ctrl+Shift+L release did not open the focused Almanac");
     focus->idle = false;
     require(api->send(WM_KEYDOWN, VK_CONTROL, key_flags(0x1d)) == 0 && !sink->drained(),
             "a typed keyboard press did not reach the synchronized input");
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    const auto keyboard = input->take_frame();
+    require(keyboard.key_count == 1 && keyboard.keys[0].key == AlmanacKey::control
+        && keyboard.keys[0].down, "the book did not receive its captured modifier");
+#else
     const std::unique_ptr<ImGuiContext, void (*)(ImGuiContext*)> context{
         ImGui::CreateContext(), ImGui::DestroyContext};
     auto& io = ImGui::GetIO();
@@ -183,19 +193,33 @@ void check_typed_window_sink()
     ImGui::NewFrame();
     require(io.KeyCtrl, "the window source did not deliver its captured modifier into ImGui");
     ImGui::EndFrame();
+#endif
     require(api->send(WM_MOUSEMOVE, 0, MAKELPARAM(120, 60)) == 0
         && api->send(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(120, 60)) == 0,
         "the Almanac did not capture mouse motion and click");
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    const auto mouse = input->take_frame();
+    require(mouse.pointer_count == 2 && mouse.pointer[1].x == .25f && mouse.pointer[1].y == (120.0f / 540)
+        && mouse.pointer[1].button == 0 && mouse.pointer[1].down,
+        "the book did not receive the normalized click");
+#else
     input->apply(io);
     ImGui::NewFrame();
     require(io.MouseDrawCursor && io.MousePos.x == 240 && io.MousePos.y == 120 && io.MouseDown[0],
         "the menu pointer was not scaled from the client to the swap chain");
     ImGui::EndFrame();
+#endif
     require(api->send(WM_LBUTTONUP, 0, MAKELPARAM(120, 60)) == 0, "the game received the captured mouse release");
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    const auto released = input->take_frame();
+    require(released.pointer_count == 1 && released.pointer[0].button == 0 && !released.pointer[0].down,
+        "the book did not receive the captured mouse release");
+#else
     input->apply(io);
     ImGui::NewFrame();
     require(!io.MouseDown[0], "mouse release did not reach the Almanac");
     ImGui::EndFrame();
+#endif
     require(api->send(WM_CHAR, '1', key_flags(0x02)) == 77,
             "unqualified character origin was consumed");
     require(api->send(WM_KEYDOWN, '1', key_flags(0x02)) == 0

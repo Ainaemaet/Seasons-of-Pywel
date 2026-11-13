@@ -55,8 +55,9 @@ std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api()
 }
 
 AlmanacWindowInputSink::AlmanacWindowInputSink(
-    HWND window, std::shared_ptr<AlmanacWindowInput> input, std::shared_ptr<AlmanacWindowFocusApi> api) noexcept
-    : window_(window), input_(std::move(input)), api_(std::move(api))
+    HWND window, std::shared_ptr<AlmanacWindowInput> input, std::shared_ptr<AlmanacWindowFocusApi> api,
+    void (*opened)() noexcept) noexcept
+    : window_(window), input_(std::move(input)), api_(std::move(api)), opened_(opened)
 {}
 
 bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexcept
@@ -97,7 +98,10 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
     if (owns_event && !event->down) {
         opener_scan_ = 0;
         if (message.message == WM_KEYUP && was_armed && focused && !stopped_) {
-            input_->set_open(window, !input_->visible());
+            const bool opening = !input_->visible();
+            if (input_->set_open(window, opening) && opening && opened_) {
+                opened_();
+            }
         }
         return true;
     }

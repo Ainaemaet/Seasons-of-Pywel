@@ -38,9 +38,15 @@ HRESULT STDMETHODCALLTYPE other_present(IDXGISwapChain4*, UINT, UINT)
     return S_OK;
 }
 
+HRESULT STDMETHODCALLTYPE associate(IDXGIFactory2*, HWND, UINT flags)
+{
+    return flags == DXGI_MWA_NO_WINDOW_CHANGES ? S_OK : E_INVALIDARG;
+}
+
 constexpr auto factory_vtable = [] {
     IDXGIFactory2Vtbl result{};
     result.CreateSwapChainForHwnd = create;
+    result.MakeWindowAssociation = associate;
     return result;
 }();
 constexpr auto query_vtable = [] {

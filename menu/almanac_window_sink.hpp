@@ -24,7 +24,8 @@ std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api();
 class AlmanacWindowInputSink final : public AlmanacWindowSink {
 public:
     AlmanacWindowInputSink(HWND window, std::shared_ptr<AlmanacWindowInput> input,
-                           std::shared_ptr<AlmanacWindowFocusApi> api) noexcept;
+                           std::shared_ptr<AlmanacWindowFocusApi> api,
+                           void (*opened)() noexcept = nullptr) noexcept;
     bool message(const AlmanacWindowMessage& message) noexcept override;
     void stop() noexcept override;
     bool drained() const noexcept override;
@@ -33,6 +34,7 @@ private:
     HWND window_;
     std::shared_ptr<AlmanacWindowInput> input_;
     std::shared_ptr<AlmanacWindowFocusApi> api_;
+    void (*opened_)() noexcept;
     mutable std::mutex mutex_;
     bool stopped_ = false;
     bool armed_ = false;

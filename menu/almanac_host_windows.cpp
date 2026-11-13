@@ -55,8 +55,12 @@ DWORD (*replay_window_thread)(HWND) noexcept = nullptr;
 std::uint32_t (*replay_caller_rva)() noexcept = nullptr;
 #endif
 
-enum class RuntimeEvent : unsigned { controller_slot, controller_refused, creation, binding_refused, renderer_refused,
-                                     renderer_ready, keyboard_attached, controller_captured };
+enum class RuntimeEvent : unsigned {
+    controller_slot, controller_refused, creation, binding_refused, renderer_refused,
+    renderer_ready, keyboard_attached, controller_sample, controller_captured, keyboard_opened,
+    window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
+    visible_present, frame_submitted, frame_stopped, resize_retired
+};
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
@@ -297,7 +301,9 @@ void attach_input(Owner& owner) noexcept
     try {
         auto sink = std::make_shared<AlmanacWindowInputSink>(
             owner.window, std::shared_ptr<AlmanacWindowInput>(owner.menu, &owner.menu->input()),
-            native_almanac_window_focus_api());
+            native_almanac_window_focus_api(), []() noexcept {
+                log_runtime(RuntimeEvent::keyboard_opened, "keyboard opened the Almanac");
+            });
         owner.input = AlmanacWindowSource::attach(owner.window, std::move(sink), native_almanac_window_api());
         if (owner.input && owner.input->attached()) {
             log_runtime(RuntimeEvent::keyboard_attached, "keyboard attached to game window");
@@ -378,33 +384,30 @@ HRESULT STDMETHODCALLTYPE sdk_resize(IDXGISwapChain4* receiver, UINT count, UINT
 
 #ifdef PYWEL_ALMANAC_DIRECT2D
 HRESULT STDMETHODCALLTYPE sdk_color_space(IDXGISwapChain4* receiver, DXGI_COLOR_SPACE_TYPE space);
-HRESULT STDMETHODCALLTYPE sdk_color_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
-    const DXGI_SWAP_CHAIN_DESC1* description, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
-    IDXGIOutput* restrict_output, IDXGISwapChain1** chain);
+HRESULT STDMETHODCALLTYPE sdk_associate_window(IDXGIFactory2* factory, HWND window, UINT flags);
 
 thread_local Owner* color_creation = nullptr;
-constexpr AlmanacDxgiEntries sdk_callbacks{sdk_color_factory, nullptr, sdk_present, sdk_resize, sdk_color_space};
+constexpr AlmanacDxgiEntries sdk_callbacks{nullptr, nullptr, sdk_present, sdk_resize, sdk_color_space,
+                                           sdk_associate_window};
 
-HRESULT STDMETHODCALLTYPE sdk_color_factory(IDXGIFactory2* factory, IUnknown* queue, HWND window,
-    const DXGI_SWAP_CHAIN_DESC1* description, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
-    IDXGIOutput* restrict_output, IDXGISwapChain1** chain)
+HRESULT STDMETHODCALLTYPE sdk_associate_window(IDXGIFactory2* factory, HWND window, UINT flags)
 {
     const auto caller = call_return(_ReturnAddress());
-    const auto result = almanac_dxgi_originals().create_for_hwnd(
-        factory, queue, window, description, fullscreen, restrict_output, chain);
+    const auto result = almanac_dxgi_originals().associate_window(factory, window, flags);
     const auto error = GetLastError();
-    if (auto* owner = color_creation; owner && owner->window == window && caller == 0x40f62ff
-        && SUCCEEDED(result) && chain && *chain) {
-        auto* const published = *chain;
-        IDXGISwapChain4* typed = nullptr;
-        if (SUCCEEDED(published->lpVtbl->QueryInterface(published, IID_IDXGISwapChain4,
-                         reinterpret_cast<void**>(&typed))) && typed) {
-            if (install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, typed, sdk_callbacks)) {
-                // DXGI initializes a newly created swap chain to the SDR RGB space.
-                // Publish this default only when the later color setter is observable.
-                owner->creating_color_chain = typed;
+    if (auto* owner = color_creation; owner && owner->window == window && caller == 0x40f6460
+        && flags == DXGI_MWA_NO_WINDOW_CHANGES && SUCCEEDED(result)) {
+        const auto graphics = read_member<std::uint64_t>(owner->wrapper, 0x40);
+        if (read_member<IDXGIFactory2*>(graphics, 0x950) == factory) {
+            // Every creation branch publishes wrapper+0xa8 before associating
+            // the window. The game applies its HDR color space after this call.
+            log_runtime(RuntimeEvent::window_observed, "published swap chain reached window association");
+            auto* const chain = read_member<IDXGISwapChain4*>(owner->wrapper, 0xa8);
+            if (chain && install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, chain, sdk_callbacks)) {
+                owner->creating_color_chain = chain;
+            } else {
+                log_runtime(RuntimeEvent::color_observer_refused, "swap-chain color setter observation refused");
             }
-            typed->lpVtbl->Release(typed);
         }
     }
     SetLastError(error);
@@ -481,7 +484,9 @@ bool WINAPI native_create(void* wrapper)
 #ifdef PYWEL_ALMANAC_DIRECT2D
     const auto graphics_owner = read_member<std::uint64_t>(address, 0x40);
     auto* const factory = read_member<IDXGIFactory2*>(graphics_owner, 0x950);
-    install_almanac_dxgi_hook(AlmanacDxgiMethod::create_for_hwnd, factory, sdk_callbacks);
+    if (!install_almanac_dxgi_hook(AlmanacDxgiMethod::associate_window, factory, sdk_callbacks)) {
+        log_runtime(RuntimeEvent::window_observer_refused, "swap-chain window association observation refused");
+    }
     auto* previous_color_creation = std::exchange(color_creation, owner.get());
     const auto result = owner->frames.create_from_wrapper(wrapper, owner->generation.load(), original,
         host->module, host->shaders, admit_chain, owner.get());
@@ -495,6 +500,16 @@ bool WINAPI native_create(void* wrapper)
         host->active.store(owner);
         if (result.renderer_ready) {
             log_runtime(RuntimeEvent::renderer_ready, "renderer ready");
+#ifdef PYWEL_ALMANAC_DIRECT2D
+            DXGI_SWAP_CHAIN_DESC1 description{};
+            if (SUCCEEDED(owner->chain->lpVtbl->GetDesc1(owner->chain, &description))) {
+                char line[96]{};
+                std::snprintf(line, sizeof(line), "output format=%u initial color space=%u",
+                    static_cast<unsigned>(description.Format), owner->creating_color_chain == owner->chain
+                        ? static_cast<unsigned>(owner->creating_color_space) : UINT32_MAX);
+                log_runtime(RuntimeEvent::output_ready, line);
+            }
+#endif
             request_input(*owner);
         } else {
             log_runtime(RuntimeEvent::renderer_refused, "renderer setup refused the qualified chain");
@@ -527,6 +542,7 @@ void poll_controller(Owner& owner) noexcept
             return false;
         }
         owner.controller_user = user;
+        log_runtime(RuntimeEvent::controller_sample, "gamepad sample received from XInput");
         const auto buttons = state.Gamepad.wButtons;
         if (input.game_controller(window, user, buttons) != buttons) {
             log_runtime(RuntimeEvent::controller_captured, "controller input captured by Almanac");
@@ -626,8 +642,11 @@ bool WINAPI native_resize(void* wrapper, std::uint8_t operation)
         owner->binding = attempt.copy;
         owner->generation.store(attempt.next);
     }
-    if (!result.renderer_resumed && !retire(*owner)) {
-        return result.original_called && result.original_result;
+    if (!result.renderer_resumed) {
+        log_runtime(RuntimeEvent::resize_retired, "renderer could not resume after swap-chain resize");
+        if (!retire(*owner)) {
+            return result.original_called && result.original_result;
+        }
     }
     return result.original_called ? result.original_result : forward();
 }
@@ -651,8 +670,24 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
     const auto original = almanac_dxgi_originals().present;
     const auto* scope = ScopedCall::current;
     if (scope && scope->kind == WrapperCall::present && receiver == scope->owner.chain) {
-        return scope->owner.frames.present(rva, reinterpret_cast<void*>(scope->owner.wrapper),
-                                           scope->owner.generation.load(), receiver, interval, flags, original);
+        auto& owner = scope->owner;
+        const bool visible = owner.menu->input().visible();
+        if (visible) {
+            char line[100]{};
+            std::snprintf(line, sizeof(line), "open Almanac reached Present at game+0x%x flags=0x%x", rva, flags);
+            log_runtime(RuntimeEvent::visible_present, line);
+        }
+        AlmanacFrameResult frame = AlmanacFrameResult::skipped;
+        const auto result = owner.frames.present(rva, reinterpret_cast<void*>(owner.wrapper),
+                                                 owner.generation.load(), receiver, interval, flags, original, &frame);
+        const auto error = GetLastError();
+        if (frame == AlmanacFrameResult::submitted) {
+            log_runtime(RuntimeEvent::frame_submitted, "Almanac frame submitted before Present");
+        } else if (visible && !owner.menu->input().visible()) {
+            log_runtime(RuntimeEvent::frame_stopped, "Almanac closed before a frame could be submitted");
+        }
+        SetLastError(error);
+        return result;
     }
     return original(receiver, interval, flags);
 }
@@ -685,11 +720,19 @@ HRESULT STDMETHODCALLTYPE sdk_color_space(IDXGISwapChain4* receiver, DXGI_COLOR_
     const auto result = original(receiver, space);
     const auto error = GetLastError();
     if (SUCCEEDED(result) && receiver) {
+        bool observed = false;
         if (auto* creating = color_creation; creating && creating->creating_color_chain == receiver
             && read_member<IDXGISwapChain4*>(creating->wrapper, 0xa8) == receiver) {
             creating->creating_color_space = space;
+            observed = true;
         } else if (auto owner = host->active.load(); owner && owner->chain == receiver) {
             owner->menu->set_color_space(static_cast<std::uint32_t>(space));
+            observed = true;
+        }
+        if (observed) {
+            char line[84]{};
+            std::snprintf(line, sizeof(line), "swap-chain color space set to %u", static_cast<unsigned>(space));
+            log_runtime(RuntimeEvent::color_observed, line);
         }
     }
     SetLastError(error);

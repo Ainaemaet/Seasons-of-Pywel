@@ -58,8 +58,10 @@ HRESULT STDMETHODCALLTYPE resize_sdk(IDXGISwapChain4*, UINT, UINT, UINT, DXGI_FO
 
 HRESULT STDMETHODCALLTYPE color_sdk(IDXGISwapChain4*, DXGI_COLOR_SPACE_TYPE) { return E_FAIL; }
 
-const AlmanacDxgiEntries sdk_detours{create_sdk, query_sdk, present_sdk, resize_sdk, color_sdk};
-std::array<void*, 5> sdk_targets{};
+HRESULT STDMETHODCALLTYPE associate_sdk(IDXGIFactory2*, HWND, UINT) { return E_FAIL; }
+
+const AlmanacDxgiEntries sdk_detours{create_sdk, query_sdk, present_sdk, resize_sdk, color_sdk, associate_sdk};
+std::array<void*, 6> sdk_targets{};
 
 bool check_dxgi()
 {
@@ -81,7 +83,8 @@ bool check_dxgi()
     get_objects(&factory, &chain1, &chain4, &other_chain);
     sdk_targets = {reinterpret_cast<void*>(factory->lpVtbl->CreateSwapChainForHwnd),
         reinterpret_cast<void*>(chain1->lpVtbl->QueryInterface), reinterpret_cast<void*>(chain4->lpVtbl->Present),
-        reinterpret_cast<void*>(chain4->lpVtbl->ResizeBuffers), reinterpret_cast<void*>(chain4->lpVtbl->SetColorSpace1)};
+        reinterpret_cast<void*>(chain4->lpVtbl->ResizeBuffers), reinterpret_cast<void*>(chain4->lpVtbl->SetColorSpace1),
+        reinterpret_cast<void*>(factory->lpVtbl->MakeWindowAssociation)};
     auto mutable_table = *chain4->lpVtbl;
     IDXGISwapChain4 unknown_chain{&mutable_table};
     valid &= !install_almanac_dxgi_hook(Method::present, &unknown_chain, sdk_detours)
@@ -94,22 +97,27 @@ bool check_dxgi()
     const auto observed = almanac_dxgi_originals();
     valid &= observed.create_for_hwnd == factory->lpVtbl->CreateSwapChainForHwnd
         && observed.create_for_hwnd(factory, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == S_FALSE
-        && !observed.query && !observed.present && !observed.resize_buffers && !observed.set_color_space;
+        && !observed.query && !observed.present && !observed.resize_buffers && !observed.set_color_space
+        && !observed.associate_window;
     if (success) {
         valid &= install_almanac_dxgi_hook(Method::query, chain1, sdk_detours)
             && install_almanac_dxgi_hook(Method::present, chain4, sdk_detours)
             && install_almanac_dxgi_hook(Method::resize_buffers, chain4, sdk_detours)
             && install_almanac_dxgi_hook(Method::set_color_space, chain4, sdk_detours)
+            && install_almanac_dxgi_hook(Method::associate_window, factory, sdk_detours)
             && !install_almanac_dxgi_hook(Method::present, other_chain, sdk_detours);
         auto altered = sdk_detours;
         altered.present = [](IDXGISwapChain4*, UINT, UINT) -> HRESULT { return E_NOTIMPL; };
-        valid &= !install_almanac_dxgi_hook(Method::present, chain4, altered) && creates == 9 && enables == 5;
+        valid &= !install_almanac_dxgi_hook(Method::present, chain4, altered) && creates == 10 && enables == 6;
         const auto originals = almanac_dxgi_originals();
         valid &= originals.query && originals.present && originals.resize_buffers
             && originals.present(chain4, 2, 0) == DXGI_STATUS_OCCLUDED
             && originals.set_color_space == chain4->lpVtbl->SetColorSpace1
             && originals.set_color_space(chain4, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) == S_OK
-            && originals.set_color_space(chain4, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) == E_INVALIDARG;
+            && originals.set_color_space(chain4, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) == E_INVALIDARG
+            && originals.associate_window == factory->lpVtbl->MakeWindowAssociation
+            && originals.associate_window(factory, nullptr, DXGI_MWA_NO_WINDOW_CHANGES) == S_OK
+            && originals.associate_window(factory, nullptr, 0) == E_INVALIDARG;
     }
     FreeLibrary(provider);
     // The hook owns its target module until process exit.
@@ -147,7 +155,7 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
     if (index >= rvas.size()) {
         const std::array detours{reinterpret_cast<void*>(sdk_detours.create_for_hwnd),
             reinterpret_cast<void*>(sdk_detours.query), reinterpret_cast<void*>(sdk_detours.present),
-            reinterpret_cast<void*>(sdk_detours.resize_buffers), reinterpret_cast<void*>(sdk_detours.set_color_space)};
+            reinterpret_cast<void*>(sdk_detours.resize_buffers), reinterpret_cast<void*>(sdk_detours.set_color_space), reinterpret_cast<void*>(sdk_detours.associate_window)};
         const auto method = index - rvas.size();
         if (method >= sdk_targets.size() || !sdk_targets[method]) {
             valid = false;
@@ -192,7 +200,8 @@ extern "C" MH_STATUS WINAPI MH_EnableHook(void* target)
     const auto originals = almanac_dxgi_originals();
     const std::array pointers{reinterpret_cast<void*>(originals.create_for_hwnd),
         reinterpret_cast<void*>(originals.query), reinterpret_cast<void*>(originals.present),
-        reinterpret_cast<void*>(originals.resize_buffers), reinterpret_cast<void*>(originals.set_color_space)};
+        reinterpret_cast<void*>(originals.resize_buffers), reinterpret_cast<void*>(originals.set_color_space),
+        reinterpret_cast<void*>(originals.associate_window)};
     valid &= index < sdk_targets.size() && target == sdk_targets[index] && pointers[index] == target;
     return scenario == Scenario::sdk_failure ? MH_ERROR_MEMORY_PROTECT : MH_OK;
 }
