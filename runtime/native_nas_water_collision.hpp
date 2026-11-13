@@ -22,6 +22,7 @@ struct NativeNasWaterBaselineEvidence {
     NativeNasWaterResourcePair resources;
     bool cold_physical = false;
     bool summer_physical = false;
+    bool operator==(const NativeNasWaterBaselineEvidence&) const = default;
 };
 
 std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
@@ -56,6 +57,11 @@ struct NativeNasWaterCollisionEvidence {
 // in the same native World. The resource pair is from the exact ready Solid donor.
 NativeNasWaterCollisionEvidence inspect_nas_water_solid_collision(
     const NativeNasWaterCollisionTarget& target, NativeRangeReader read, void* context) noexcept;
+
+// Thin retains the original river's physical roles and uses a distinct surface donor.
+NativeNasWaterCollisionEvidence inspect_nas_water_thin_collision(
+    const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence& baseline,
+    NativeRangeReader read, void* context) noexcept;
 
 NativeNasWaterCollisionEvidence inspect_nas_water_liquid_collision(
     const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence& baseline,

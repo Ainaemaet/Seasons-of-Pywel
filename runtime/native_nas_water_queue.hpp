@@ -50,7 +50,7 @@ public:
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     bool enter_guarded(const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& ice);
-    const water_pami::Owner* firm_donor(const water_pami::Phase& phase, int mode) const noexcept;
+    const water_pami::Owner* ice_donor(const water_pami::Phase& phase, int mode) const noexcept;
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
     const NativeNasWaterOwner* draining_owner() const noexcept;
     water_pami::Phase draining_phase() const noexcept;

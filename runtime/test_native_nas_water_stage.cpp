@@ -43,6 +43,7 @@ constexpr Phase next_phase{phase.manager, phase.generation + 1, phase.thread, tr
 constexpr char solid_path[] = "pywel/water/v1/0123456789abcdef/surface.pami";
 constexpr Family solid_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 3};
 constexpr Family thick_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 2};
+constexpr Family thin_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 1};
 Family family = solid_family;
 
 void need(bool condition, const char* message)
@@ -602,7 +603,7 @@ void active_attachment(Fixture& state, std::uintptr_t address, std::uintptr_t ty
 
 void verify_stage_retirement(Fixture& state);
 
-void verify_solid_readiness()
+void verify_firm_readiness()
 {
     using Gate = NativeNasWaterCollisionGate;
     Fixture state;
@@ -610,7 +611,7 @@ void verify_solid_readiness()
     initialize(state);
     need(prepare() == State::staged && state.stage.submit(phase, family, read_range, nullptr), "register collision fixture");
     const auto observe = [&](const Phase& observed = phase) {
-        return state.stage.solid_readiness(observed, state.donor, family, read_range, nullptr);
+        return state.stage.ice_readiness(observed, state.donor, family, read_range, nullptr);
     };
     need(observe().gate == Gate::registration && !state.transform_calls, "Add without natural initialization waits");
     state.stage.registration().initialized(solid, completion_observer);
@@ -696,6 +697,45 @@ void verify_solid_readiness()
     state.source_current = false;
     need(observe().gate == Gate::ready, "current candidate and retained collection remain measurable after original removal");
     state.source_current = true;
+    verify_stage_retirement(state);
+}
+
+void verify_thin_readiness()
+{
+    using Gate = NativeNasWaterCollisionGate;
+    Fixture state;
+    state.skip_completion = true;
+    initialize(state);
+    need(prepare() == State::staged && state.stage.submit(phase, family, read_range, nullptr),
+        "register Thin with its own donor");
+    state.stage.registration().initialized(solid, completion_observer);
+    state.put(solid + 0x58, std::uint8_t{5});
+    state.put(solid + 0xfd, std::uint8_t{0});
+    state.put(solid + 0x78, owner_cell);
+    state.put(solid + 0x108, collision_container);
+    state.put(solid_mesh + 0x58, std::uint8_t{1});
+    state.put(solid_mesh + 0x5b, std::uint8_t{1});
+    state.put(solid_mesh + 0x60, solid_scene_cell);
+    state.put(solid_scene_cell + 8, solid + 0x28);
+    state.put(solid_mesh_cell + 8, solid_mesh + 0x28);
+    state.put(collision_container, image + 0x5f93900);
+    state.put(collision_container + 0x20, collision_members);
+    state.put(collision_container + 0x28, std::uint32_t{1});
+    state.put(collision_members, cold);
+    state.put(solid_mesh + 0x240, cold);
+    active_attachment(state, cold, image + nas_water_cold_vtable_rva);
+    state.put(cold + 0x1b0, cold_token);
+    const NativeNasWaterCollisionTarget target{image, solid, solid_mesh, original_collection,
+        family.parent, {solid_parent, solid_child}};
+    const auto check_roles = [&](bool cold_role, bool summer_role) {
+        return inspect_nas_water_thin_collision(
+            target, {{original_parent, original_child}, cold_role, summer_role}, read_range, nullptr).gate;
+    };
+    need(check_roles(false, false) == Gate::physical_role && check_roles(false, true) == Gate::physical_role
+        && check_roles(true, true) == Gate::physical_role && check_roles(true, false) == Gate::ready,
+        "Thin requires the original nonempty set of fluid roles");
+    need(inspect_nas_water_solid_collision(target, read_range, nullptr).gate == Gate::scene,
+        "fluid readiness is independent of Firm scene flags");
     verify_stage_retirement(state);
 }
 
@@ -928,8 +968,8 @@ void verify_stage_retirement(Fixture& state)
     state.put(solid_weak_cell + 8, solid + 0x28);
     state.put(solid + 0xfc, std::uint8_t{0x40});
     state.active_retirement = &state.stage.solid_retirement();
-    state.expected_attachments = 2;
-    state.expected_tokens = 3;
+    state.expected_attachments = family.mode == 1 ? 1 : 2;
+    state.expected_tokens = family.mode == 1 ? 1 : 3;
     need(state.stage.prepare_solid_retirement(retirement_api(), retirement_phase, read_range, nullptr),
          "ready restored liquid admits ice retirement");
     state.observed_transform.position[1] += .25f;
@@ -939,7 +979,8 @@ void verify_stage_retirement(Fixture& state)
     need(state.stage.submit_solid_retirement(retirement_phase, read_range, nullptr) && state.removal_calls == 2
         && !state.stage.finish_solid_retirement(retirement_phase), "ice references wait for all native token receipts");
     const std::array ice_tokens{cold_token, summer_token, summer_token + 1};
-    state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, ice_tokens);
+    state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world,
+        std::span(ice_tokens).first(state.expected_tokens));
     need(state.stage.finish_solid_retirement(retirement_phase) && restored().gate == NativeNasWaterCollisionGate::ready
         && std::ranges::find(state.destroyed, solid) != state.destroyed.end()
         && std::ranges::find(state.destroyed, liquid) == state.destroyed.end(),
@@ -1166,20 +1207,24 @@ int main(int argc, char** argv)
     }
     need(argc == 2, "pinned executable argument");
     verify_pinned_image(argv[1]);
-    for (const auto& variant : {solid_family, thick_family}) {
+    for (const auto& variant : {solid_family, thick_family, thin_family}) {
         family = variant;
         {
             Fixture state;
             initialize(state);
             const auto other = family.mode == 2 ? solid_family : thick_family;
-            need(prepare() == State::staged && state.stage.firm_mode() == variant.mode,
+            need(prepare() == State::staged && state.stage.ice_mode() == variant.mode,
                  "stage keeps the selected Firm family");
             need(!state.stage.submit(phase, other, read_range, nullptr) && !state.creates,
                  "a different Firm mode cannot submit the staged graph");
             finish();
         }
         verify_registration();
-        verify_solid_readiness();
+        if (family.mode == 1) {
+            verify_thin_readiness();
+        } else {
+            verify_firm_readiness();
+        }
         verify_guarded_removal();
         verify_retirement();
         verify_precommit_rollback();

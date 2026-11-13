@@ -33,9 +33,9 @@ struct NasWaterResourceFamily {
 // Ordered by the retained water modes: Off, Thin, Thick, Solid.
 using NasWaterResourceFamilies = std::array<NasWaterResourceFamily, 4>;
 
-constexpr bool nas_water_firm_mode(int mode) noexcept
+constexpr bool nas_water_ice_mode(int mode) noexcept
 {
-    return mode == 2 || mode == 3;
+    return mode >= 1 && mode <= 3;
 }
 
 // All families share the admitted native PAM, PAMLOD, HKX and placement.

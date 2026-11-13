@@ -39,7 +39,7 @@ public:
                   const water_scene_lease::Lease& lease, const water_pami::Owner& donor,
                   const water_pami::Family& family, NativeRangeReader read, void* context);
     bool submit(const Phase& phase, const water_pami::Family& family, NativeRangeReader read, void* context);
-    NativeNasWaterCollisionEvidence solid_readiness(
+    NativeNasWaterCollisionEvidence ice_readiness(
         const Phase& phase, const water_pami::Owner& donor, const water_pami::Family& family,
         NativeRangeReader read, void* context) const;
     bool prepare_original_retirement(
@@ -79,7 +79,7 @@ public:
         const NativeNasWaterRetirement::Context& context, water_scene_graph::Current pre_world,
         NativeRangeReader read, void* opaque);
     bool owned() const noexcept;
-    int firm_mode() const noexcept { return firm_mode_; }
+    int ice_mode() const noexcept { return ice_mode_; }
 
 private:
     NativeNasWaterCollisionEvidence original_readiness(
@@ -102,7 +102,7 @@ private:
     bool original_retired_ = false, liquid_prepare_attempted_ = false, liquid_prepared_ = false, solid_retired_ = false;
     bool shutdown_released_ = false;
     State state_ = State::waiting;
-    int firm_mode_ = -1;
+    int ice_mode_ = -1;
 };
 
 }  // namespace pywel

@@ -47,11 +47,12 @@ NativeNasWaterRetirement::Api retirement_api{};
 enum class Cycle { idle, registering_ice, canceling_ice, retiring_original, frozen,
                    registering_liquid, retiring_ice, thawed, canceled, stopped };
 enum class Removal { none, original, solid, rollback };
-enum class WaterChoice : int { unchanged = -1, off = 0, thick = 2, solid = 3 };
+enum class WaterChoice : int { unchanged = -1, off = 0, thin = 1, thick = 2, solid = 3 };
 constinit std::atomic<Cycle> cycle{Cycle::idle};
 Removal pending_removal = Removal::none;
 bool enable_changes = false;
 constinit std::atomic<WaterChoice> choice{WaterChoice::unchanged};
+constinit std::atomic<WaterChoice> applied_choice{WaterChoice::unchanged};
 enum class FreezePreparation { queue, source, donor, stage, submission };
 constinit std::atomic<FreezePreparation> freeze_preparation{FreezePreparation::queue};
 SRWLOCK scene_lock = SRWLOCK_INIT;
@@ -380,7 +381,7 @@ bool removal_eligible(std::uintptr_t scene, std::uintptr_t collection, const wat
 bool removal_guarded(std::uintptr_t scene, std::uintptr_t collection, const water_pami::Phase& phase) noexcept
 {
     return removal_consumer
-        && (pending_removal != Removal::original || static_cast<int>(choice.load(std::memory_order_acquire)) == stage.firm_mode())
+        && (pending_removal != Removal::original || static_cast<int>(choice.load(std::memory_order_acquire)) == stage.ice_mode())
         && removal_eligible(scene, collection, phase)
         && in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return,
                                        removal_consumer, collection, phase, read_bytes, nullptr);
@@ -620,8 +621,9 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
     }
     case Cycle::retiring_original:
         if (stage.finish_original_retirement(context)
-            && stage.solid_readiness(phase, donor, family, read_bytes, nullptr).gate == Gate::ready) {
+            && stage.ice_readiness(phase, donor, family, read_bytes, nullptr).gate == Gate::ready) {
             release_retired_source(phase);
+            applied_choice.store(staged_choice, std::memory_order_relaxed);
             cycle = Cycle::frozen;
         }
         break;
@@ -685,8 +687,8 @@ void consume_removal(std::uintptr_t consumer, std::uintptr_t caller)
     const GuardedRemoval guard(consumer);
     const auto source = ready_source(context.phase);
     if (pending_removal == Removal::original && source) {
-        const auto mode = stage.firm_mode();
-        const auto* donor = donors.firm_donor(context.phase, mode);
+        const auto mode = stage.ice_mode();
+        const auto* donor = donors.ice_donor(context.phase, mode);
         const auto* family = resources->pami_family(mode);
         if (donor && family && stage.submit_original_retirement(context, *source->lease, *donor,
                 *family, read_bytes, nullptr)) {
@@ -759,21 +761,21 @@ void queue_entry(void* manager)
             refresh_scene(*window);
             try {
                 const auto requested = static_cast<int>(choice.load(std::memory_order_acquire));
-                auto mode = stage.firm_mode();
-                if (enable_changes && cycle == Cycle::idle && nas_water_firm_mode(mode) && mode != requested) {
+                auto mode = stage.ice_mode();
+                if (enable_changes && cycle == Cycle::idle && nas_water_ice_mode(mode) && mode != requested) {
                     // A change before submission can release the unregistered graph in this queue.
                     if (!stage.release(window->phase, read_bytes, nullptr)) {
                         cycle = Cycle::stopped;
                     }
-                    mode = stage.firm_mode();
+                    mode = stage.ice_mode();
                 }
-                if (!nas_water_firm_mode(mode)) {
-                    mode = enable_changes && nas_water_firm_mode(requested)
+                if (!nas_water_ice_mode(mode)) {
+                    mode = enable_changes && nas_water_ice_mode(requested)
                         ? requested : static_cast<int>(WaterChoice::solid);
                 }
                 const auto& ice = *resources->pami_family(mode);
                 donors.prepare(api, *resources->pami_family(0), ice);
-                if (const auto* donor = donors.firm_donor(window->phase, mode)) {
+                if (const auto* donor = donors.ice_donor(window->phase, mode)) {
                     if (enable_changes) {
                         advance_cycle(*window, *donor, ice);
                     } else if (const auto source = ready_source(window->phase); source && stage_api.current) {
@@ -887,7 +889,7 @@ const char* nas_water_profile_status() noexcept
     }
     switch (cycle.load(std::memory_order_acquire)) {
     case Cycle::idle:
-        if (nas_water_firm_mode(static_cast<int>(choice.load(std::memory_order_acquire)))) {
+        if (nas_water_ice_mode(static_cast<int>(choice.load(std::memory_order_acquire)))) {
             switch (freeze_preparation.load(std::memory_order_relaxed)) {
             case FreezePreparation::queue: return "Ice requested. Waiting for the game's water update.";
             case FreezePreparation::source: return "Ice requested. Waiting for the target Nas River stretch to load.";
@@ -896,11 +898,14 @@ const char* nas_water_profile_status() noexcept
             case FreezePreparation::submission: return "Ice surface prepared. Waiting for game registration.";
             }
         }
-        return "Nas River test. Save Thick or Solid at the authored height to freeze the river.";
+        return "Nas River test. Save an ice mode at the authored height to change the river.";
     case Cycle::registering_ice: return "Waiting for the Nas River ice surface and collision.";
     case Cycle::canceling_ice: return "Canceling ice and preserving the original river.";
     case Cycle::retiring_original: return "Waiting for the original river surface to retire.";
-    case Cycle::frozen: return "Nas River is frozen. Save Off at the authored height to thaw it.";
+    case Cycle::frozen:
+        return applied_choice.load(std::memory_order_relaxed) == WaterChoice::thin
+            ? "Thin ice covers Nas River. The water still has fluid physics. Save Off to clear it."
+            : "Nas River is frozen. Save Off at the authored height to thaw it.";
     case Cycle::registering_liquid: return "Waiting for the restored Nas River surface and collision.";
     case Cycle::retiring_ice: return "Waiting for the ice surface to retire.";
     case Cycle::thawed: return "Nas River thawed at its authored height.";
@@ -916,6 +921,8 @@ void request_nas_water_profile(const WaterPreferences& preferences) noexcept
     if (preferences.fixed_level_offset.value_or(0) == 0) {
         if (preferences.fixed_ice == IceCover::solid) {
             next = WaterChoice::solid;
+        } else if (preferences.fixed_ice == IceCover::thin) {
+            next = WaterChoice::thin;
         } else if (preferences.fixed_ice == IceCover::thick) {
             next = WaterChoice::thick;
         } else if (preferences.fixed_ice == IceCover::open) {

@@ -29,6 +29,9 @@ constexpr Family solid{"pywel/water/v1/1123456789abcdef/surface.pami",
 constexpr Family thick{"pywel/water/v1/2123456789abcdef/surface.pami",
                        "pywel/water/v1/2123456789abcdef/river.pam", 2};
 
+constexpr Family thin{"pywel/water/v1/3123456789abcdef/surface.pami",
+                      "pywel/water/v1/3123456789abcdef/river.pam", 1};
+
 void need(bool value, const char* label)
 {
     if (!value) {
@@ -178,7 +181,12 @@ bool admit(Action action, const Phase& phase)
 
 bool published(const Family& family)
 {
-    const auto& expected = family.mode == 0 ? liquid : (family.mode == 2 ? thick : solid);
+    constexpr std::array variants{liquid, thin, thick, solid};
+    const auto mode = static_cast<std::size_t>(family.mode);
+    if (mode >= variants.size()) {
+        return false;
+    }
+    const auto& expected = variants[mode];
     return family.mode == expected.mode && family.role == expected.role
         && std::strcmp(family.parent, expected.parent) == 0 && std::strcmp(family.child, expected.child) == 0;
 }
@@ -213,7 +221,7 @@ void verify_donors(const Family& ice)
     need(!donors.enter_guarded(first, stale) && !donors.enter_guarded(next, initial),
          "guarded interval requires the observed queue generation and owner");
     need(donors.enter_guarded(first, initial) && !donors.enter_guarded(first, initial)
-         && donors.firm_donor(initial, ice.mode) && !donors.firm_donor(initial, 1) && donors.admits(Action::Inspect, initial, first),
+         && donors.ice_donor(initial, ice.mode) && !donors.ice_donor(initial, 0) && donors.admits(Action::Inspect, initial, first),
          "guarded interval admits donor inspection only");
     need(!donors.admits(Action::Release, initial, first) && !donors.admits(Action::Load, initial, first),
          "guarded readiness cannot prepare or release donors");
@@ -252,8 +260,8 @@ void verify_both_firm_donors()
     donors.prepare(api, liquid, thick);
     donors.prepare(api, liquid, solid);
     need(state.ctors == 3 && state.loads == 3, "one liquid and two distinct Firm loads");
-    const auto* solid_owner = donors.firm_donor(*phase, solid.mode);
-    const auto* thick_owner = donors.firm_donor(*phase, thick.mode);
+    const auto* solid_owner = donors.ice_donor(*phase, solid.mode);
+    const auto* thick_owner = donors.ice_donor(*phase, thick.mode);
     need(solid_owner && thick_owner && solid_owner != thick_owner
         && solid_owner->Requested() && thick_owner->Requested(),
         "changing the request cannot overwrite the prior donor");
@@ -286,6 +294,7 @@ int main(int argc, char** argv)
     verify_lineage();
     verify_donors(solid);
     verify_donors(thick);
+    verify_donors(thin);
     verify_both_firm_donors();
     verify_disk(argv[1]);
     std::puts("Verified native queue and drain code, typed World lineage, paired donors and teardown.");

@@ -327,12 +327,12 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
     const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader provider, void* context)
 {
     if (state_ != State::waiting) {
-        return phase_.Same(phase) && (state_ == State::refused || firm_mode_ == family.mode)
+        return phase_.Same(phase) && (state_ == State::refused || ice_mode_ == family.mode)
             ? state_ : State::refused;
     }
     if (operation || !api.current || !api.source_current || !api.quiescent
         || !api.begin || !api.end || !api.bind || !api.current(phase)
-        || !nas_water_firm_mode(family.mode) || family.role != water_pami::Role::WaterSurface || !donor.Ready(phase, family)) {
+        || !nas_water_ice_mode(family.mode) || family.role != water_pami::Role::WaterSurface || !donor.Ready(phase, family)) {
         return State::waiting;
     }
     const Read read{provider, context};
@@ -406,7 +406,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
                 keeper_members_ = std::move(keeper_after);
                 solid_members_ = std::move(solid_after);
                 solid_binding_ = expected;
-                firm_mode_ = family.mode;
+                ice_mode_ = family.mode;
             }
             return bound_verified;
         };
@@ -426,7 +426,7 @@ bool NativeNasWaterStage::submit(
     const Phase& phase, const water_pami::Family& family, NativeRangeReader provider, void* context)
 {
     if (operation || state_ != State::staged || !phase_.Same(phase) || !api_.create || !api_.uuid
-        || !api_.current(phase) || !family.parent || firm_mode_ != family.mode
+        || !api_.current(phase) || !family.parent || ice_mode_ != family.mode
         || family.role != water_pami::Role::WaterSurface) {
         return false;
     }
@@ -435,7 +435,7 @@ bool NativeNasWaterStage::submit(
     return submit_registered(solid_, op, phase, original_.transform);
 }
 
-NativeNasWaterCollisionEvidence NativeNasWaterStage::solid_readiness(
+NativeNasWaterCollisionEvidence NativeNasWaterStage::ice_readiness(
     const Phase& phase, const water_pami::Owner& donor, const water_pami::Family& family,
     NativeRangeReader provider, void* context) const
 {
@@ -455,18 +455,23 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::solid_readiness(
     }
 
     const NativeNasWaterResourcePair pair{solid_binding_.parent, solid_binding_.child};
+    const bool thin = ice_mode_ == 1;
     const auto donor_current = [&] {
         water_pami::Evidence expected;
-        return family.mode == firm_mode_ && family.role == water_pami::Role::WaterSurface
-            && donor.Ready(phase, family, &expected) && pair == NativeNasWaterResourcePair{expected.parent, expected.child};
+        return family.mode == ice_mode_ && family.role == water_pami::Role::WaterSurface
+            && donor.Ready(phase, family, &expected) && pair == NativeNasWaterResourcePair{expected.parent, expected.child}
+            && (!thin || api_.quiescent(reinterpret_cast<void*>(scene)));
     };
-    if (!donor_current()) {
+    if (!donor_current() || (thin && !baseline_)) {
         return {Gate::family};
     }
 
     const NativeNasWaterCollisionTarget target{api_.image, scene, solid_mesh_, collection, family.parent, pair};
     return measure_collision(api_, phase, read, [&] { return solid_.Scene(phase, read); }, owner_, target, original_.transform,
-        [&] { return inspect_nas_water_solid_collision(target, provider, context); }, donor_current);
+        [&] {
+            return thin ? inspect_nas_water_thin_collision(target, *baseline_, provider, context)
+                        : inspect_nas_water_solid_collision(target, provider, context);
+        }, donor_current);
 }
 
 bool NativeNasWaterStage::prepare_original_retirement(
@@ -476,12 +481,17 @@ bool NativeNasWaterStage::prepare_original_retirement(
 {
     const Read source_read{read, opaque};
     if (!original_.scene || source.Scene(context.phase, source_read) != original_.scene
-        || !api_.source_current(original_.scene, context.phase)
-        || solid_readiness(context.phase, donor, family, read, opaque).gate != NativeNasWaterCollisionGate::ready) {
+        || !api_.source_current(original_.scene, context.phase)) {
         return false;
     }
     const auto captured = read_nas_water_baseline(api_.image, original_.mesh, read, opaque);
-    if (!captured || captured->resources != original_binding_
+    if (!captured || captured->resources != original_binding_) {
+        return false;
+    }
+    if (ice_mode_ == 1) {
+        baseline_ = captured;
+    }
+    if (ice_readiness(context.phase, donor, family, read, opaque).gate != NativeNasWaterCollisionGate::ready
         || !original_retirement_.prepare(api, context, source, owner_, read, opaque)) {
         return false;
     }
@@ -495,7 +505,8 @@ bool NativeNasWaterStage::submit_original_retirement(
 {
     return baseline_ && original_.scene && original_retirement_.tracks(original_.scene) && !original_retirement_.attempted()
         && source.Scene(context.phase, Read{read, opaque}) == original_.scene
-        && solid_readiness(context.phase, donor, family, read, opaque).gate == NativeNasWaterCollisionGate::ready
+        && (ice_mode_ != 1 || read_nas_water_baseline(api_.image, original_.mesh, read, opaque) == baseline_)
+        && ice_readiness(context.phase, donor, family, read, opaque).gate == NativeNasWaterCollisionGate::ready
         && original_retirement_.submit(context, source, owner_, read, opaque);
 }
 
@@ -742,7 +753,7 @@ bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, vo
     solid_members_ = {};
     liquid_members_ = {};
     solid_binding_ = {};
-    firm_mode_ = -1;
+    ice_mode_ = -1;
     solid_mesh_ = liquid_mesh_ = 0;
     original_retired_ = liquid_prepare_attempted_ = liquid_prepared_ = solid_retired_ = false;
     state_ = State::waiting;
