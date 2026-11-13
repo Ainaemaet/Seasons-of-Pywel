@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -65,60 +66,56 @@ bool matches_family(const pywel::NasWaterResourceFamily& family,
 
 int main(int argc, char** argv)
 {
-    if (argc != 6) {
-        std::fprintf(stderr, "Expected native PAMI and meshinfo, the original Solid pair and the native prefab.\n");
+    if (argc != 8) {
+        std::fputs("Expected native PAMI, meshinfo and prefab, then retained Thin, Thick and Solid PAMI and Firm meshinfo.\n", stderr);
         return 2;
     }
 
     const auto liquid_pami = read_file(argv[1]);
     const auto liquid_info = read_file(argv[2]);
-    const auto original_solid_pami = read_file(argv[3]);
-    const auto original_solid_info = read_file(argv[4]);
-    const auto prefab = read_file(argv[5]);
-    const auto solid = pywel::prepare_nas_solid_water_assets(liquid_pami, liquid_info);
-    if (!solid || solid->pami != original_solid_pami || solid->meshinfo != original_solid_info
-        || liquid_pami != read_file(argv[1]) || liquid_info != read_file(argv[2])) {
-        std::fprintf(stderr, "The port differed from the original pair or changed its liquid inputs.\n");
+    const auto prefab = read_file(argv[3]);
+    const auto thin = read_file(argv[4]);
+    const auto thick = read_file(argv[5]);
+    const auto solid = read_file(argv[6]);
+    const auto firm = read_file(argv[7]);
+    const auto families = pywel::prepare_nas_water_resource_families(liquid_pami, liquid_info, prefab);
+    const auto repeated = pywel::prepare_nas_water_resource_families(liquid_pami, liquid_info, prefab);
+    if (!families || !repeated
+        || !matches_family((*families)[0], liquid_pami, liquid_info, prefab)
+        || !matches_family((*families)[1], thin, liquid_info, prefab)
+        || !matches_family((*families)[2], thick, firm, prefab)
+        || !matches_family((*families)[3], solid, firm, prefab)) {
+        std::fputs("The families differed from the retained references.\n", stderr);
         return 1;
+    }
+    std::set<std::string> names;
+    for (std::size_t mode = 0; mode < families->size(); ++mode) {
+        const auto& family = (*families)[mode];
+        if (!names.insert(family.pami.path).second
+            || family.pami.path != (*repeated)[mode].pami.path) {
+            std::fputs("A private family cache key was reused or unstable.\n", stderr);
+            return 1;
+        }
     }
 
     auto changed_pami = liquid_pami;
     auto changed_info = liquid_info;
+    auto changed_prefab = prefab;
     changed_pami.back() ^= 1;
     changed_info.back() ^= 1;
-    if (pywel::prepare_nas_solid_water_assets(changed_pami, liquid_info)
-        || pywel::prepare_nas_solid_water_assets(liquid_pami, changed_info)
-        || pywel::prepare_nas_solid_water_assets({}, liquid_info)
-        || pywel::prepare_nas_solid_water_assets(liquid_pami, {})
-        || pywel::prepare_nas_solid_water_assets(solid->pami, solid->meshinfo)) {
-        std::fprintf(stderr, "The port admitted an altered or already frozen resource pair.\n");
-        return 1;
-    }
-
-    const auto family = pywel::prepare_nas_water_resource_pair(liquid_pami, liquid_info, prefab);
-    const auto repeated = pywel::prepare_nas_water_resource_pair(liquid_pami, liquid_info, prefab);
-    if (!family || !repeated
-        || !matches_family(family->liquid, liquid_pami, liquid_info, prefab)
-        || !matches_family(family->solid, original_solid_pami, original_solid_info, prefab)
-        || family->liquid.prefab_path == family->solid.prefab_path
-        || family->liquid.geometry.front().path == family->solid.geometry.front().path
-        || family->liquid.pami.path != repeated->liquid.pami.path
-        || family->solid.pami.path != repeated->solid.pami.path
-        || prefab != read_file(argv[5])) {
-        std::fprintf(stderr, "The two private families changed unrelated data or shared a cache key.\n");
-        return 1;
-    }
-
-    auto changed_prefab = prefab;
     changed_prefab.back() ^= 1;
-    if (pywel::prepare_nas_water_resource_pair(liquid_pami, liquid_info, changed_prefab)
-        || pywel::prepare_nas_water_resource_pair(liquid_pami, liquid_info, {})
-        || pywel::prepare_nas_water_resource_pair(changed_pami, liquid_info, prefab)
-        || pywel::prepare_nas_water_resource_pair(liquid_pami, changed_info, prefab)) {
-        std::fprintf(stderr, "The builder admitted a partially qualified family.\n");
+    if (pywel::prepare_nas_water_resource_families(liquid_pami, liquid_info, changed_prefab)
+        || pywel::prepare_nas_water_resource_families(liquid_pami, liquid_info, {})
+        || pywel::prepare_nas_water_resource_families(changed_pami, liquid_info, prefab)
+        || pywel::prepare_nas_water_resource_families(liquid_pami, changed_info, prefab)
+        || pywel::prepare_nas_water_resource_families({}, liquid_info, prefab)
+        || pywel::prepare_nas_water_resource_families(liquid_pami, {}, prefab)
+        || pywel::prepare_nas_water_resource_families(thin, liquid_info, prefab)
+        || pywel::prepare_nas_water_resource_families(solid, firm, prefab)) {
+        std::fputs("The builder admitted altered or previously transformed inputs.\n", stderr);
         return 1;
     }
 
-    std::puts("Verified paired Nas River resources, unchanged geometry aliases and distinct native cache keys.");
+    std::puts("Verified four Nas River resource families against retained references.");
     return 0;
 }

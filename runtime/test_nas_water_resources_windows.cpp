@@ -71,41 +71,45 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const auto pair = pywel::prepare_nas_water_resource_pair(pami, meshinfo, prefab);
+    const auto families = pywel::prepare_nas_water_resource_families(pami, meshinfo, prefab);
     const auto catalog = pywel::NasWaterResources::prepare(cache, pami, meshinfo, prefab);
-    std::set<std::string> files;
-    if (!pair || !catalog || catalog->liquid_prefab() != pair->liquid.prefab_path
-        || catalog->solid_prefab() != pair->solid.prefab_path || catalog->resolve("")
+    if (!families || !catalog || catalog->entries().size() != 24 || catalog->resolve("")
         || catalog->resolve("pywel/water/v1/../surface.pami")
-        || !verify_family(*catalog, pair->liquid, files) || !verify_family(*catalog, pair->solid, files)) {
-        return 1;
-    }
-
-    const auto* liquid = catalog->pami_family(0);
-    const auto* solid = catalog->pami_family(3);
-    if (!liquid || !solid || catalog->pami_family(2) || !catalog->contains(*liquid)
-        || !catalog->contains(*solid) || liquid->parent != pair->liquid.pami.path
-        || solid->parent != pair->solid.pami.path || liquid->child != pair->liquid.geometry.front().path
-        || solid->child != pair->solid.geometry.front().path) {
-        return 1;
-    }
-    auto crossed = *solid;
-    crossed.child = liquid->child;
-    if (catalog->contains(crossed)) {
+        || catalog->pami_family(-1) || catalog->pami_family(4)
+        || !catalog->prefab_path(-1).empty() || !catalog->prefab_path(4).empty()) {
         return 1;
     }
 
     const auto repeated = pywel::NasWaterResources::prepare(cache, pami, meshinfo, prefab);
-    std::set<std::string> repeated_files;
-    if (!repeated || !verify_family(*repeated, pair->liquid, repeated_files)
-        || !verify_family(*repeated, pair->solid, repeated_files) || repeated_files != files
-        || std::distance(std::filesystem::directory_iterator(cache), std::filesystem::directory_iterator{}) != 6) {
+    if (!repeated) {
+        return 1;
+    }
+    std::set<std::string> files, repeated_files;
+    for (std::size_t index = 0; index < families->size(); ++index) {
+        const auto mode = static_cast<int>(index);
+        const auto& family = (*families)[index];
+        const auto* donor = catalog->pami_family(mode);
+        if (!donor || donor->mode != mode || !catalog->contains(*donor)
+            || donor->parent != family.pami.path || donor->child != family.geometry.front().path
+            || catalog->prefab_path(mode) != family.prefab_path
+            || !verify_family(*catalog, family, files) || !verify_family(*repeated, family, repeated_files)) {
+            return 1;
+        }
+
+        auto crossed = *donor;
+        crossed.mode = (mode + 1) % static_cast<int>(families->size());
+        if (catalog->contains(crossed)) {
+            return 1;
+        }
+    }
+    if (repeated_files != files
+        || std::distance(std::filesystem::directory_iterator(cache), std::filesystem::directory_iterator{}) != 12) {
         return 1;
     }
 
     // Corrupt one file in the fresh test cache and verify the next attempt
     // withholds the complete catalog and leaves the existing file intact.
-    const auto damaged = catalog->resolve(pair->solid.prefab_binary.path)->path;
+    const auto damaged = catalog->resolve(families->back().prefab_binary.path)->path;
     {
         std::ofstream file(damaged, std::ios::binary | std::ios::trunc);
         file.put('!');

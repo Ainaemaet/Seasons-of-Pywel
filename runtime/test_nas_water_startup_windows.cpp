@@ -37,7 +37,7 @@ int wmain(int argc, wchar_t** argv)
     // Use the real archive inputs for preparation, but write only to scratch.
     const auto catalog = pywel::NasWaterResources::prepare(scratch / L"cache",
         inputs->pami, inputs->meshinfo, inputs->prefab);
-    if (!catalog || catalog->entries().size() != 12) {
+    if (!catalog || catalog->entries().size() != 24) {
         return 1;
     }
 
@@ -58,6 +58,6 @@ int wmain(int argc, wchar_t** argv)
         std::fputs("A changed, missing or unqualified archive was admitted.\n", stderr);
         return 1;
     }
-    std::puts("Verified exact direct archive reads and decryption, twelve prepared resources and invalid input refusal.");
+    std::puts("Verified exact direct archive reads and decryption, 24 prepared resources and invalid input refusal.");
     return 0;
 }

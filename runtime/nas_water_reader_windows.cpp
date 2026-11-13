@@ -88,7 +88,7 @@ struct Reader {
 std::array<void*, 14> previous{}, base_methods{};
 std::array<void*, 15> worker_table{};
 std::array<void*, 12> map_table{};
-std::array<Reader, 12> readers{};
+std::array<Reader, NasWaterResources::entry_count> readers{};
 const NasWaterResources* catalog = nullptr;
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> active{false};

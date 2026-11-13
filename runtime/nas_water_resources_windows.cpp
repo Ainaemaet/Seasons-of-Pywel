@@ -177,8 +177,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab)
 {
-    const auto pair = prepare_nas_water_resource_pair(pami, meshinfo, prefab);
-    if (!pair || !cache_directory.is_absolute()
+    const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
+    if (!families || !cache_directory.is_absolute()
         || (!CreateDirectoryW(cache_directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)) {
         return nullptr;
     }
@@ -190,10 +190,11 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     std::size_t next = 0;
-    std::size_t variant = 0;
-    for (const auto* family : {&pair->liquid, &pair->solid}) {
+    for (std::size_t variant = 0; variant < families->size(); ++variant) {
+        const auto* family = &(*families)[variant];
         auto& donor = catalog->families_[variant];
-        donor.mode = variant == 0 ? 0 : 3;
+        donor.mode = static_cast<int>(variant);
+        catalog->prefabs_[variant] = family->prefab_path;
         for (const auto* payload : {&family->pami, &family->meshinfo, &family->prefab_binary}) {
             auto file = materialize(cache_directory, *payload);
             if (!file) {
@@ -212,20 +213,21 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
                 donor.child = entry.logical.c_str();
             }
         }
-        ++variant;
     }
 
-    catalog->liquid_prefab_ = pair->liquid.prefab_path;
-    catalog->solid_prefab_ = pair->solid.prefab_path;
     return catalog;
 }
 
 const water_pami::Family* NasWaterResources::pami_family(int mode) const noexcept
 {
-    if (mode == 0) {
-        return &families_[0];
-    }
-    return mode == 3 ? &families_[1] : nullptr;
+    const auto index = static_cast<std::size_t>(mode);
+    return index < families_.size() ? &families_[index] : nullptr;
+}
+
+std::string_view NasWaterResources::prefab_path(int mode) const noexcept
+{
+    const auto index = static_cast<std::size_t>(mode);
+    return index < prefabs_.size() ? std::string_view(prefabs_[index]) : std::string_view{};
 }
 
 bool NasWaterResources::contains(const water_pami::Family& family) const noexcept

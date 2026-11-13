@@ -30,6 +30,25 @@ constexpr std::string_view solid_water_material =
     "\n\t\t\t</Parameters>"
     "\n\t\t";
 
+// Build 199 SurfaceIce with its native default frost and stock texture bindings.
+std::string translucent_ice_material(bool thick)
+{
+    constexpr std::string_view parameters =
+        "\n\t\t\t<Common MaterialName=\"Ice\"><RepresentColor x=\"0\" y=\"0\" z=\"0\"/></Common>"
+        "\n\t\t\t<Permutations/>"
+        "\n\t\t\t<Parameters>"
+        "\n\t\t\t\t<MaterialParameterTexture Name=\"_normalTexture\" Value=\"object/texture/ice_noncrack_01_n.dds\"/>"
+        "\n\t\t\t\t<MaterialParameterTexture Name=\"_heightTexture\" Value=\"texture/nonetexture0x000000.dds\"/>"
+        "\n\t\t\t\t<MaterialParameterTexture Name=\"_surfaceIceCrackNormalMap\" Value=\"object/texture/ice_noncrack_01_n.dds\"/>"
+        "\n\t\t\t\t<MaterialParameterColor Name=\"_snowColor\" Value=\"0.900000 0.920000 0.950000\"/>"
+        "\n\t\t\t\t<MaterialParameterFloat Name=\"_snowAmount\" Value=\"";
+    const auto frost = thick ? "0.450000" : "0.080000";
+    const auto crack_color = thick ? "0.400000 0.550000 0.650000" : "0.211765 0.329412 0.372549";
+    return std::string(parameters) + frost
+        + "\"/>\n\t\t\t\t\t<MaterialParameterColor Name=\"_iceCrackColor\" Value=\""
+        + crack_color + "\"/>\n\t\t\t\t</Parameters>\n\t\t";
+}
+
 constexpr auto water_material = "<Material PrimitiveName=\"shader\">"sv;
 constexpr auto end_material = "</Material>"sv;
 constexpr auto fluid_trigger = "\x13\0\0\0FluidPhysicsTrigger"sv;
@@ -107,44 +126,13 @@ NasWaterResourceFamily build_family(
 
 }  // namespace
 
-std::optional<NasSolidWaterAssets> prepare_nas_solid_water_assets(
-    std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo)
-{
-    if (pami.size() != 951 || fingerprint(pami) != 0x05f587f0d403e113
-        || meshinfo.size() != 3983 || fingerprint(meshinfo) != 0xc31139d8186d025f) {
-        return std::nullopt;
-    }
-
-    const auto surface = view(pami);
-    const auto start = surface.find(water_material);
-    const auto end = surface.find(end_material, start);
-    const auto physics = view(meshinfo);
-    const auto material = physics.find(water_physics);
-    const auto trigger = physics.find(fluid_trigger);
-    if (start == std::string_view::npos || end == std::string_view::npos
-        || material == std::string_view::npos || trigger == std::string_view::npos
-        || physics.substr(group_offset, 4) != "\x08\0\0\0"sv) {
-        return std::nullopt;
-    }
-
-    const auto body = start + water_material.size();
-    std::string solid_surface(surface);
-    solid_surface.replace(body, end - body, solid_water_material);
-    NasSolidWaterAssets result{
-        {solid_surface.begin(), solid_surface.end()},
-        {meshinfo.begin(), meshinfo.end()},
-    };
-    std::copy(solid_physics.begin(), solid_physics.end(), result.meshinfo.begin() + material);
-    std::copy(frozen_trigger.begin(), frozen_trigger.end(), result.meshinfo.begin() + trigger);
-    result.meshinfo[group_offset] = 0;
-    return result;
-}
-
-std::optional<NasWaterResourcePair> prepare_nas_water_resource_pair(
+std::optional<NasWaterResourceFamilies> prepare_nas_water_resource_families(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab)
 {
-    if (prefab.size() != 1877 || fingerprint(prefab) != 0x7ab384714fba539f) {
+    if (pami.size() != 951 || fingerprint(pami) != 0x05f587f0d403e113
+        || meshinfo.size() != 3983 || fingerprint(meshinfo) != 0xc31139d8186d025f
+        || prefab.size() != 1877 || fingerprint(prefab) != 0x7ab384714fba539f) {
         return std::nullopt;
     }
 
@@ -157,25 +145,47 @@ std::optional<NasWaterResourcePair> prepare_nas_water_resource_pair(
         return std::nullopt;
     }
 
-    const auto solid = prepare_nas_solid_water_assets(pami, meshinfo);
-    if (!solid) {
+    const auto surface = view(pami);
+    const auto start = surface.find(water_material);
+    const auto end = surface.find(end_material, start);
+    const auto liquid_mesh = surface.find(original_mesh);
+    const auto physics = view(meshinfo);
+    const auto material = physics.find(water_physics);
+    const auto trigger = physics.find(fluid_trigger);
+    if (start == std::string_view::npos || end == std::string_view::npos
+        || liquid_mesh == std::string_view::npos
+        || material == std::string_view::npos || trigger == std::string_view::npos
+        || physics.substr(group_offset, 4) != "\x08\0\0\0"sv) {
         return std::nullopt;
     }
 
-    const auto liquid_mesh = view(pami).find(original_mesh);
-    const auto solid_mesh = view(solid->pami).find(original_mesh);
-    if (liquid_mesh == std::string_view::npos || solid_mesh == std::string_view::npos) {
-        return std::nullopt;
-    }
+    std::vector<std::uint8_t> firm(meshinfo.begin(), meshinfo.end());
+    std::copy(solid_physics.begin(), solid_physics.end(), firm.begin() + material);
+    std::copy(frozen_trigger.begin(), frozen_trigger.end(), firm.begin() + trigger);
+    firm[group_offset] = 0;
 
-    auto pair = NasWaterResourcePair{
-        build_family(pami, meshinfo, prefab, liquid_mesh, prefab_at),
-        build_family(solid->pami, solid->meshinfo, prefab, solid_mesh, prefab_at),
+    const auto make_ice = [&](std::string_view ice_material, std::span<const std::uint8_t> collision) {
+        const auto body = start + water_material.size();
+        std::string frozen(surface);
+        frozen.replace(body, end - body, ice_material);
+        const auto mesh = frozen.find(original_mesh);
+        return build_family({reinterpret_cast<const std::uint8_t*>(frozen.data()), frozen.size()},
+                            collision, prefab, mesh, prefab_at);
     };
-    if (pair.liquid.pami.path == pair.solid.pami.path) {
-        return std::nullopt;
+    NasWaterResourceFamilies families{
+        build_family(pami, meshinfo, prefab, liquid_mesh, prefab_at),
+        make_ice(translucent_ice_material(false), meshinfo),
+        make_ice(translucent_ice_material(true), firm),
+        make_ice(solid_water_material, firm),
+    };
+    for (auto family = families.begin(); family != families.end(); ++family) {
+        if (std::any_of(families.begin(), family, [&](const auto& previous) {
+                return previous.pami.path == family->pami.path;
+            })) {
+            return std::nullopt;
+        }
     }
-    return pair;
+    return families;
 }
 
 }  // namespace pywel
