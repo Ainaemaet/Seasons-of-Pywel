@@ -201,10 +201,24 @@ bool AlmanacWindowInput::set_keyboard_idle_focus(std::uint64_t window, bool focu
     return keyboard_.focus(window, focused, {}, {held.data(), count});
 }
 
+AlmanacInputFrame AlmanacWindowInput::take_frame() noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return input_.take_frame();
+}
+
+void AlmanacWindowInput::close() noexcept
+{
+    const std::lock_guard lock{mutex_};
+    input_.set_open(window_, false);
+}
+
+#ifndef PYWEL_ALMANAC_DIRECT2D
 bool AlmanacWindowInput::apply(ImGuiIO& io) noexcept
 {
     const std::lock_guard lock{mutex_};
     return input_.apply(io);
 }
+#endif
 
 }  // namespace pywel::menu

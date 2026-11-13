@@ -1,11 +1,14 @@
 #include "almanac_input.hpp"
 
+#ifndef PYWEL_ALMANAC_DIRECT2D
 #include <imgui.h>
+#endif
 
 #include <algorithm>
 #include <utility>
 
 namespace pywel::menu {
+#ifndef PYWEL_ALMANAC_DIRECT2D
 namespace {
 
 constexpr std::array key_map{
@@ -22,6 +25,7 @@ constexpr std::array key_map{
 static_assert(key_map.size() == static_cast<std::size_t>(AlmanacKey::count));
 
 }  // namespace
+#endif
 
 AlmanacInput::AlmanacInput(std::uint64_t window) noexcept : window_(window) {}
 
@@ -212,6 +216,21 @@ bool AlmanacInput::pointer(std::uint64_t window, float x, float y, int button, b
     return consumed;
 }
 
+AlmanacInputFrame AlmanacInput::take_frame() noexcept
+{
+    AlmanacInputFrame frame{};
+    frame.reset = std::exchange(reset_, false);
+    frame.controller = visible() && controller_;
+    frame.key_count = event_count_;
+    frame.pointer_count = pointer_count_;
+    std::copy_n(events_.begin(), event_count_, frame.keys.begin());
+    std::copy_n(pointer_events_.begin(), pointer_count_, frame.pointer.begin());
+    event_count_ = pointer_count_ = 0;
+    focus_menu_ = overflow_ = false;
+    return frame;
+}
+
+#ifndef PYWEL_ALMANAC_DIRECT2D
 bool AlmanacInput::apply(ImGuiIO& io) noexcept
 {
     if (std::exchange(reset_, false)) {
@@ -255,5 +274,6 @@ bool AlmanacInput::apply(ImGuiIO& io) noexcept
     overflow_ = false;
     return std::exchange(focus_menu_, false);
 }
+#endif
 
 }  // namespace pywel::menu

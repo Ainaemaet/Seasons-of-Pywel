@@ -20,6 +20,16 @@ enum class AlmanacKey : std::uint8_t {
     count,
 };
 
+struct AlmanacInputFrame {
+    struct KeyEvent { AlmanacKey key; bool down; char32_t character; };
+    struct PointerEvent { float x, y, wheel; int button; bool down; };
+    std::array<KeyEvent, 64> keys{};
+    std::array<PointerEvent, 64> pointer{};
+    std::size_t key_count = 0, pointer_count = 0;
+    bool reset = false;
+    bool controller = false;
+};
+
 // Called by the serialized, qualified game input owner. This class does
 // not poll a device, read another window, or install a platform hook.
 class AlmanacInput {
@@ -44,14 +54,11 @@ public:
 
     // Apply before NewFrame on the private context. True requests UI focus.
     bool apply(ImGuiIO& io) noexcept;
+    AlmanacInputFrame take_frame() noexcept;
 
 private:
     enum class Route : std::uint8_t { up, game, menu };
-    struct Event {
-        AlmanacKey key;
-        bool down;
-        char32_t character;
-    };
+    using Event = AlmanacInputFrame::KeyEvent;
     static constexpr auto keys = static_cast<std::size_t>(AlmanacKey::count);
     static constexpr auto first_pad = static_cast<std::size_t>(AlmanacKey::pad_up);
 
@@ -64,7 +71,7 @@ private:
     std::array<Route, keys> routes_{};
     std::array<Event, 64> events_{};
     std::size_t event_count_ = 0;
-    struct PointerEvent { float x, y, wheel; int button; bool down; };
+    using PointerEvent = AlmanacInputFrame::PointerEvent;
     std::array<PointerEvent, 64> pointer_events_{};
     std::array<Route, 3> pointer_buttons_{};
     std::size_t pointer_count_ = 0;

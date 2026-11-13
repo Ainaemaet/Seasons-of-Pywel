@@ -687,6 +687,7 @@ bool install_controller_input() noexcept
     return installed;
 }
 
+#ifndef PYWEL_ALMANAC_DIRECT2D
 std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
 {
     const auto resource = FindResourceW(plugin, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
@@ -695,6 +696,7 @@ std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
     const auto* data = handle ? static_cast<const std::byte*>(LockResource(handle)) : nullptr;
     return data ? std::span{data, static_cast<std::size_t>(length)} : std::span<const std::byte>{};
 }
+#endif
 
 }  // namespace
 
@@ -703,9 +705,17 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
     if (!plugin || host) {
         return almanac_native_hook_state();
     }
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    const AlmanacGeometryBytecode code{};
+#else
     const AlmanacGeometryBytecode code{shader(plugin, 301), shader(plugin, 302), shader(plugin, 303)};
+#endif
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!base || code.root_signature.empty() || code.vertex_shader.empty() || code.pixel_shader.empty()) {
+    if (!base
+#ifndef PYWEL_ALMANAC_DIRECT2D
+        || code.root_signature.empty() || code.vertex_shader.empty() || code.pixel_shader.empty()
+#endif
+    ) {
         return AlmanacNativeHookState::refused;
     }
     const auto attach_message = RegisterWindowMessageW(L"PywelClimate.Almanac.AttachWindowSource.1");

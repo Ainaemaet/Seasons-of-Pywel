@@ -46,6 +46,9 @@ private:
     enum class Retirement { none, resize, teardown };
     Retirement retirement_ = Retirement::none;
     bool drawing_ = false;
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    AlmanacNativeInterface unwrap_;
+#endif
 };
 
 }  // namespace pywel::menu

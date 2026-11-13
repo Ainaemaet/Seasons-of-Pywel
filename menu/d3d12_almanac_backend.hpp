@@ -9,6 +9,7 @@ struct ID3D12CommandQueue;
 struct ID3D12DescriptorHeap;
 struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
+struct ID3D12Resource;
 
 namespace pywel::menu {
 
@@ -18,6 +19,7 @@ struct AlmanacD3D12Target {
     std::uint32_t width;
     std::uint32_t height;
     std::uint32_t dxgi_format;
+    ID3D12Resource* back_buffer = nullptr;
 };
 
 struct AlmanacD3D12Context {

@@ -31,12 +31,15 @@ public:
     std::optional<ObservedAlmanacControllerPoll> controller_poll(
         std::uint64_t window, const NativeAlmanacControllerPoll& poll) noexcept;
     bool visible() const noexcept;
+    std::uint64_t window() const noexcept { return window_; }
     bool renderer_ready() const noexcept;
     bool keyboard_capture_pending() const noexcept;
     bool pointer_capture_pending() const noexcept;
     // The window source must first observe that every keyboard key is up.
     bool set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept;
     bool apply(ImGuiIO& io) noexcept;
+    AlmanacInputFrame take_frame() noexcept;
+    void close() noexcept;
 
 private:
     const std::uint64_t window_;

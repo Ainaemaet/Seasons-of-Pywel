@@ -221,6 +221,12 @@ AlmanacRecordResult AlmanacD3D12Backend::record(std::uint32_t index) noexcept
     }
     const auto& desc = resources_->desc;
     const auto& buffer = resources_->buffers[index];
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    // D3D11On12 owns the transitions and submits on this exact direct queue.
+    // The frame owner still signals the queue after this callback returns.
+    return draw_(context_, {nullptr, index, desc.Width, desc.Height,
+                             static_cast<std::uint32_t>(desc.Format), buffer.resource.get()});
+#else
     auto* allocator = buffer.allocator.get();
     auto* commands = resources_->commands.get();
     if (FAILED(allocator->lpVtbl->Reset(allocator))
@@ -236,7 +242,7 @@ AlmanacRecordResult AlmanacD3D12Backend::record(std::uint32_t index) noexcept
     commands->lpVtbl->OMSetRenderTargets(commands, 1, &buffer.rtv, FALSE, nullptr);
 
     const auto result = draw_(context_, {commands, index, desc.Width, desc.Height,
-                                         static_cast<std::uint32_t>(desc.Format)});
+                                         static_cast<std::uint32_t>(desc.Format), buffer.resource.get()});
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     commands->lpVtbl->ResourceBarrier(commands, 1, &barrier);
@@ -247,6 +253,7 @@ AlmanacRecordResult AlmanacD3D12Backend::record(std::uint32_t index) noexcept
         resources_->recorded = index;
     }
     return result;
+#endif
 }
 
 void AlmanacD3D12Backend::execute(std::uint32_t index) noexcept

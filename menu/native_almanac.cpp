@@ -6,13 +6,25 @@
 
 #include "native_almanac.hpp"
 
+#ifdef PYWEL_ALMANAC_DIRECT2D
+#include "almanac_book_windows.hpp"
+#else
 #include "almanac_font_atlas.hpp"
 #include "almanac_imgui_frame.hpp"
 #include "d3d12_almanac_com.hpp"
+#endif
 
 #include <new>
 
 namespace pywel::menu {
+#ifdef PYWEL_ALMANAC_DIRECT2D
+struct NativeAlmanac::Renderer {
+    Renderer(void* module, AlmanacWindowInput& input) noexcept
+        : book(module, input)
+    {}
+    AlmanacBook book;
+};
+#else
 namespace {
 
 d3d12::ComOwner<ID3D12CommandQueue> retain_queue(ID3D12CommandQueue& queue) noexcept
@@ -50,9 +62,13 @@ struct NativeAlmanac::Renderer {
     AlmanacD3D12Geometry geometry;
     AlmanacImGuiFrame frame;
 };
+#endif
 
 NativeAlmanac::NativeAlmanac(std::uint64_t window, AlmanacNativeInterface unwrap) noexcept
     : backend_(record, this, unwrap), frames_(window, backend_), input_(window)
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    , unwrap_(unwrap)
+#endif
 {
 }
 
@@ -79,6 +95,15 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
     if (!context) {
         return false;
     }
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    (void)bytecode;
+    if (!renderer_) {
+        renderer_.reset(new (std::nothrow) Renderer(profile_module, input_));
+    }
+    if (!renderer_ || !renderer_->book.prepare(*context->device, *context->queue, unwrap_)) {
+        return false;
+    }
+#else
     if (renderer_) {
         if (context->queue != renderer_->queue.get()
             || !renderer_->geometry.prepare(*context->device, context->dxgi_format, context->buffer_count, bytecode)) {
@@ -92,6 +117,7 @@ bool NativeAlmanac::prepare(void* profile_module, const AlmanacGeometryBytecode&
         }
         renderer_ = std::move(next);
     }
+#endif
     drawing_ = true;
     input_.set_renderer_ready(true);
     return true;
@@ -103,7 +129,9 @@ bool NativeAlmanac::maintain() noexcept
     if (!drawing_) {
         return false;
     }
+#ifndef PYWEL_ALMANAC_DIRECT2D
     drawing_ = renderer_->atlas.maintain();
+#endif
     input_.set_renderer_ready(drawing_);
     return drawing_;
 }
@@ -124,7 +152,11 @@ AlmanacFrameResult NativeAlmanac::draw(const NativeAlmanacPresent& present, std:
 AlmanacRecordResult NativeAlmanac::record(void* context, const AlmanacD3D12Target& target) noexcept
 {
     auto& menu = *static_cast<NativeAlmanac*>(context);
+#ifdef PYWEL_ALMANAC_DIRECT2D
+    return menu.renderer_->book.draw(target);
+#else
     return AlmanacImGuiFrame::draw(&menu.renderer_->frame, target);
+#endif
 }
 
 bool NativeAlmanac::begin_resize(const NativeAlmanacResizeBegin& resize) noexcept
@@ -146,7 +178,11 @@ bool NativeAlmanac::wait_for_resize(std::uint32_t milliseconds) noexcept
         return false;
     }
     if (renderer_) {
+#ifdef PYWEL_ALMANAC_DIRECT2D
+        renderer_->book.release();
+#else
         renderer_->geometry.release();
+#endif
     }
     retirement_ = Retirement::none;
     return true;
@@ -180,14 +216,20 @@ bool NativeAlmanac::try_release_retired() noexcept
 {
     const std::lock_guard lock{render_mutex_};
     if (retirement_ == Retirement::none
+#ifndef PYWEL_ALMANAC_DIRECT2D
         || (retirement_ == Retirement::teardown && renderer_ && !renderer_->atlas.try_shutdown())
+#endif
         || !frames_.try_release_retired()) {
         return false;
     }
     if (retirement_ == Retirement::teardown) {
         renderer_.reset();
     } else if (renderer_) {
+#ifdef PYWEL_ALMANAC_DIRECT2D
+        renderer_->book.release();
+#else
         renderer_->geometry.release();
+#endif
     }
     retirement_ = Retirement::none;
     return true;
