@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <Xinput.h>
 
+#include <cstring>
+
 namespace pywel::menu {
 
 AlmanacWindowInput::AlmanacWindowInput(std::uint64_t window) noexcept
@@ -106,12 +108,43 @@ std::uint16_t AlmanacWindowInput::game_controller(
     return forwarded;
 }
 
-std::uint16_t AlmanacWindowInput::game_controller_forward(
-    std::uint64_t window, std::uint32_t user, std::uint16_t buttons) const noexcept
+void AlmanacWindowInput::filter_game_controller(
+    std::uint64_t window, std::uint32_t user, XINPUT_STATE& state, bool foreground) noexcept
 {
     const std::lock_guard lock{mutex_};
-    return window && window == window_ && game_controller_user_ == user
-        ? static_cast<std::uint16_t>(buttons & ~captured_game_buttons_) : buttons;
+    if (!window || window != window_ || user >= game_packets_.size()) {
+        return;
+    }
+
+    const auto raw = state.Gamepad;
+    if (foreground && input_.visible()) {
+        state.Gamepad = {};
+    } else if (foreground && game_controller_user_ == user) {
+        state.Gamepad.wButtons = static_cast<std::uint16_t>(raw.wButtons & ~captured_game_buttons_);
+    }
+
+    // The game skips updates when the packet number is unchanged. The book
+    // can change the forwarded controls without a new hardware packet.
+    auto& packet = game_packets_[user];
+    static_assert(sizeof(state.Gamepad) == sizeof(packet.controls));
+    if (packet.renumbered) {
+        if (std::memcmp(packet.controls.data(), &state.Gamepad, sizeof(state.Gamepad)) != 0) {
+            ++packet.number;
+        }
+    } else {
+        packet.renumbered = std::memcmp(&raw, &state.Gamepad, sizeof(raw)) != 0;
+        packet.number = state.dwPacketNumber + (packet.renumbered ? 1u : 0u);
+    }
+    std::memcpy(packet.controls.data(), &state.Gamepad, sizeof(state.Gamepad));
+    state.dwPacketNumber = packet.number;
+}
+
+void AlmanacWindowInput::game_controller_disconnected(std::uint64_t window, std::uint32_t user) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    if (window == window_ && user < game_packets_.size()) {
+        game_packets_[user] = {};
+    }
 }
 
 void AlmanacWindowInput::game_controller_lost(

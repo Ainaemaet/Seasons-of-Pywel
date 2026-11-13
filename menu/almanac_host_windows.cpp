@@ -774,16 +774,14 @@ DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
     const auto previous = previous_controller_poll.load(std::memory_order_acquire);
     const auto result = previous(user, state);
     const auto forwarded_error = GetLastError();
-    if (user < XUSER_MAX_COUNT && result == ERROR_SUCCESS && state) {
-        if (const auto owner = host->active.load(); owner && GetForegroundWindow() == owner->window) {
+    if (user < XUSER_MAX_COUNT) {
+        if (const auto owner = host->active.load()) {
             auto& input = owner->menu->input();
             const auto window = reinterpret_cast<std::uint64_t>(owner->window);
-            if (input.visible()) {
-                // Raw samples from the original still reach the book through
-                // poll_controller. Game-owned polls see neutral gameplay input.
-                state->Gamepad = {};
-            } else {
-                state->Gamepad.wButtons = input.game_controller_forward(window, user, state->Gamepad.wButtons);
+            if (result == ERROR_SUCCESS && state) {
+                input.filter_game_controller(window, user, *state, GetForegroundWindow() == owner->window);
+            } else if (result == ERROR_DEVICE_NOT_CONNECTED) {
+                input.game_controller_disconnected(window, user);
             }
         }
     }

@@ -341,6 +341,35 @@ void check_game_controller_chord()
         "a disconnected controller prevented a different controller from opening");
 }
 
+void check_game_controller_packets()
+{
+    constexpr std::uint64_t window = 0x1234;
+    AlmanacWindowInput input(window);
+    input.set_renderer_ready(true);
+    require(input.set_keyboard_idle_focus(window, true), "packet fixture window did not focus");
+    const XINPUT_STATE held{8, {XINPUT_GAMEPAD_A, 10, 20, 1000, -2000, 3000, -4000}};
+    const auto read = [&](DWORD user = 0, bool foreground = true) {
+        auto state = held;
+        input.filter_game_controller(window, user, state, foreground);
+        return state;
+    };
+    require(read().dwPacketNumber == 8 && read().Gamepad.sThumbLX == 1000,
+            "ordinary game polling changed the native packet");
+    require(input.set_open(window, true), "packet fixture could not open the book");
+    const auto neutral = read();
+    require(neutral.dwPacketNumber == 9 && !neutral.Gamepad.wButtons
+        && !neutral.Gamepad.bLeftTrigger && !neutral.Gamepad.bRightTrigger
+        && !neutral.Gamepad.sThumbLX && !neutral.Gamepad.sThumbLY
+        && !neutral.Gamepad.sThumbRX && !neutral.Gamepad.sThumbRY && read().dwPacketNumber == 9,
+        "game could ignore a neutral packet or see a gameplay control while the book is open");
+    require(read(1, false).dwPacketNumber == 8 && read(1, false).Gamepad.sThumbLX == 1000,
+            "another foreground window caused a game input change");
+    require(input.set_open(window, false) && read().dwPacketNumber == 10 && read().Gamepad.sThumbLX == 1000,
+            "the still-held stick did not return in a new packet after closing");
+    input.game_controller_disconnected(window, 0);
+    require(read().dwPacketNumber == 8, "a reconnected controller inherited the previous packet sequence");
+}
+
 void check_admission()
 {
     auto api = std::make_shared<Api>();
@@ -452,6 +481,7 @@ try {
     check_typed_window_sink();
     check_idle_focus_and_opener();
     check_game_controller_chord();
+    check_game_controller_packets();
     check_admission();
     check_foreign_thread_retirement();
     check_window_thread_handoff();

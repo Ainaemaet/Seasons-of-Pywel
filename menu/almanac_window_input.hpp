@@ -6,6 +6,8 @@
 
 #include <mutex>
 
+struct _XINPUT_STATE;
+
 namespace pywel::menu {
 
 // One state for the owned game window. Input callbacks and the render thread
@@ -26,7 +28,9 @@ public:
     bool pointer(std::uint64_t window, float x, float y, int button, bool down, float wheel) noexcept;
     bool text(std::uint64_t window, char32_t character) noexcept;
     std::uint16_t game_controller(std::uint64_t window, std::uint32_t user, std::uint16_t buttons) noexcept;
-    std::uint16_t game_controller_forward(std::uint64_t window, std::uint32_t user, std::uint16_t buttons) const noexcept;
+    void filter_game_controller(std::uint64_t window, std::uint32_t user,
+                                _XINPUT_STATE& state, bool foreground) noexcept;
+    void game_controller_disconnected(std::uint64_t window, std::uint32_t user) noexcept;
     void game_controller_lost(std::uint64_t window, std::optional<std::uint32_t> user = std::nullopt) noexcept;
     bool set_controller_source(std::uint64_t window, std::optional<AlmanacControllerIdentity> source) noexcept;
     std::optional<ObservedAlmanacControllerPoll> controller_poll(
@@ -52,6 +56,12 @@ private:
     std::array<std::uint16_t, windows_gamepad_slot + 1> game_controller_buttons_{};
     std::optional<std::uint32_t> game_controller_user_;
     std::uint16_t captured_game_buttons_ = 0;
+    struct GamePacket {
+        std::array<std::byte, 12> controls{};
+        std::uint32_t number = 0;
+        bool renumbered = false;
+    };
+    std::array<GamePacket, windows_gamepad_slot> game_packets_{};
 };
 
 }  // namespace pywel::menu
