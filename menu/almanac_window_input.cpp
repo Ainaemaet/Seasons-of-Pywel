@@ -42,6 +42,28 @@ std::uint16_t AlmanacWindowInput::controller(std::uint64_t window, std::uint16_t
     return gamepad_.route(window, buttons);
 }
 
+bool AlmanacWindowInput::pointer(
+    std::uint64_t window, float x, float y, int button, bool down, float wheel) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return input_.pointer(window, x, y, button, down, wheel);
+}
+
+bool AlmanacWindowInput::text(std::uint64_t window, char32_t character) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    if (character >= U'0' && character <= U'9') {
+        return input_.text(window, static_cast<AlmanacKey>(
+            static_cast<unsigned>(AlmanacKey::zero) + character - U'0'), character);
+    }
+    switch (character) {
+    case U'.': return input_.text(window, AlmanacKey::decimal, character);
+    case U'-': return input_.text(window, AlmanacKey::minus, character);
+    case U'+': return input_.text(window, AlmanacKey::plus, character);
+    default: return false;
+    }
+}
+
 void AlmanacWindowInput::disconnect_controller(std::uint64_t window) noexcept
 {
     const std::lock_guard lock{mutex_};
@@ -58,7 +80,12 @@ std::uint16_t AlmanacWindowInput::game_controller(
     const auto previous = game_controller_buttons_[user];
     game_controller_buttons_[user] = buttons;
     if (game_controller_user_) {
-        return *game_controller_user_ == user ? gamepad_.route(window, buttons) : buttons;
+        if (*game_controller_user_ != user) {
+            return buttons;
+        }
+        const auto forwarded = gamepad_.route(window, buttons);
+        captured_game_buttons_ = static_cast<std::uint16_t>(buttons & ~forwarded);
+        return forwarded;
     }
 
     // The controller issuing the first deliberate opener becomes the menu
@@ -72,10 +99,19 @@ std::uint16_t AlmanacWindowInput::game_controller(
     const auto forwarded = gamepad_.route(window, buttons);
     if (forwarded != buttons) {
         game_controller_user_ = user;
+        captured_game_buttons_ = static_cast<std::uint16_t>(buttons & ~forwarded);
     } else {
         gamepad_.disconnect(window);
     }
     return forwarded;
+}
+
+std::uint16_t AlmanacWindowInput::game_controller_forward(
+    std::uint64_t window, std::uint32_t user, std::uint16_t buttons) const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return window && window == window_ && game_controller_user_ == user
+        ? static_cast<std::uint16_t>(buttons & ~captured_game_buttons_) : buttons;
 }
 
 void AlmanacWindowInput::game_controller_lost(
@@ -93,6 +129,7 @@ void AlmanacWindowInput::game_controller_lost(
     if (game_controller_user_ && (!user || user == game_controller_user_)) {
         gamepad_.disconnect(window);
         game_controller_user_.reset();
+        captured_game_buttons_ = 0;
     }
 }
 
@@ -148,6 +185,12 @@ bool AlmanacWindowInput::keyboard_capture_pending() const noexcept
 {
     const std::lock_guard lock{mutex_};
     return input_.keyboard_capture_pending();
+}
+
+bool AlmanacWindowInput::pointer_capture_pending() const noexcept
+{
+    const std::lock_guard lock{mutex_};
+    return input_.pointer_capture_pending();
 }
 
 bool AlmanacWindowInput::set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept

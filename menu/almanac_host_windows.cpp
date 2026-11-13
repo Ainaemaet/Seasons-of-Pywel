@@ -220,6 +220,8 @@ struct Owner {
     bool retired = false;
     std::unique_ptr<AlmanacWindowSource> input;
     ULONGLONG retry_input_after = 0;
+    ULONGLONG poll_controller_after = 0;
+    DWORD controller_user = XUSER_MAX_COUNT;
 };
 
 enum class WrapperCall { present, resize };
@@ -448,6 +450,57 @@ bool WINAPI native_create(void* wrapper)
     return result.native_result;
 }
 
+void poll_controller(Owner& owner) noexcept
+{
+    auto& input = owner.menu->input();
+    const auto window = reinterpret_cast<std::uint64_t>(owner.window);
+    if (GetForegroundWindow() != owner.window) {
+        input.game_controller_lost(window);
+        owner.controller_user = XUSER_MAX_COUNT;
+        owner.poll_controller_after = 0;
+        return;
+    }
+    const auto poll = previous_controller_poll.load(std::memory_order_acquire);
+    const auto now = GetTickCount64();
+    if (!poll || now < owner.poll_controller_after) {
+        return;
+    }
+    const auto sample = [&](DWORD user) {
+        XINPUT_STATE state{};
+        if (poll(user, &state) != ERROR_SUCCESS) {
+            return false;
+        }
+        owner.controller_user = user;
+        const auto buttons = state.Gamepad.wButtons;
+        if (input.game_controller(window, user, buttons) != buttons) {
+            log_runtime(RuntimeEvent::controller_captured, "controller input captured by Almanac");
+        }
+        return true;
+    };
+
+    // As in the retained authored controller reader, keep the working slot
+    // and back off scans when there is no device. Poll the original API once
+    // per frame independently of the game's chosen controller backend.
+    const auto error = GetLastError();
+    const DWORD previous = owner.controller_user;
+    if (previous < XUSER_MAX_COUNT && sample(previous)) {
+        SetLastError(error);
+        return;
+    }
+    if (previous < XUSER_MAX_COUNT) {
+        input.game_controller_lost(window, previous);
+        owner.controller_user = XUSER_MAX_COUNT;
+    }
+    for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+        if (user != previous && sample(user)) {
+            SetLastError(error);
+            return;
+        }
+    }
+    owner.poll_controller_after = now + 1000;
+    SetLastError(error);
+}
+
 void WINAPI native_present(void* wrapper, const void* fence)
 {
     const auto original = almanac_native_originals().present;
@@ -463,6 +516,7 @@ void WINAPI native_present(void* wrapper, const void* fence)
     const std::unique_lock lock{owner->lifetime, std::try_to_lock};
     if (lock.owns_lock() && !owner->retired && owner->menu->input().renderer_ready()) {
         request_input(*owner);
+        poll_controller(*owner);
         owner->menu->maintain();
     }
 }
@@ -578,17 +632,10 @@ DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
         if (const auto owner = host->active.load()) {
             auto& input = owner->menu->input();
             const auto window = reinterpret_cast<std::uint64_t>(owner->window);
-            if (GetForegroundWindow() != owner->window || !input.renderer_ready()) {
-                input.game_controller_lost(window);
-            } else if (result == ERROR_DEVICE_NOT_CONNECTED) {
-                input.game_controller_lost(window, user);
-            } else if (result == ERROR_SUCCESS && state) {
-                // The qualified call passes its own stack XINPUT_STATE.
-                const auto original_buttons = state->Gamepad.wButtons;
-                state->Gamepad.wButtons = input.game_controller(window, user, original_buttons);
-                if (state->Gamepad.wButtons != original_buttons) {
-                    log_runtime(RuntimeEvent::controller_captured, "controller input captured by Almanac");
-                }
+            if (GetForegroundWindow() == owner->window && input.renderer_ready()
+                && result == ERROR_SUCCESS && state) {
+                // Preserve game reads before the menu has captured a button.
+                state->Gamepad.wButtons = input.game_controller_forward(window, user, state->Gamepad.wButtons);
             }
         }
     }
@@ -618,7 +665,12 @@ bool install_controller_input() noexcept
 
     const auto native = GetProcAddress(system, "XInputGetState");
     const auto slot = host->image + controller_slot;
-    if (!native || read_member<FARPROC>(slot, 0) != native) {
+    if (!native) {
+        return false;
+    }
+    previous_controller_poll.store(reinterpret_cast<ControllerPoll>(reinterpret_cast<void*>(native)),
+                                   std::memory_order_release);
+    if (read_member<FARPROC>(slot, 0) != native) {
         return false;
     }
     const WindowsImageDispatchEntry entry{slot, reinterpret_cast<void*>(native),
@@ -628,7 +680,6 @@ bool install_controller_input() noexcept
     if (!dispatch) {
         return false;
     }
-    previous_controller_poll.store(reinterpret_cast<ControllerPoll>(entry.original), std::memory_order_release);
     const bool installed = dispatch->install();
     if (installed || dispatch->needs_restore()) {
         host->controller_dispatch = std::move(dispatch);
@@ -673,7 +724,8 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
         if (install_controller_input()) {
             log_runtime(RuntimeEvent::controller_slot, "game XInput slot attached");
         } else {
-            log_runtime(RuntimeEvent::controller_refused, "game XInput slot refused");
+            log_runtime(RuntimeEvent::controller_refused, previous_controller_poll.load(std::memory_order_acquire)
+                ? "controller polling active; game button mask unavailable" : "system controller polling unavailable");
         }
     }
     return state;

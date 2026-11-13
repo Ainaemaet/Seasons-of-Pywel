@@ -141,7 +141,10 @@ struct AlmanacWindowSource::State {
                 state->try_remove();
             }
             if (consumed) {
-                return 0;
+                if (message == WM_INPUT && GET_RAWINPUT_CODE_WPARAM(word) == RIM_INPUT) {
+                    return DefWindowProcW(window, message, word, long_word);
+                }
+                return message == WM_SETCURSOR ? TRUE : 0;
             }
         }
         return state->api->forward(copied);

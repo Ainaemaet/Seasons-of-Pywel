@@ -121,6 +121,12 @@ struct FocusApi final : AlmanacWindowFocusApi {
     bool focused(HWND target) noexcept override { return target == window && active; }
     bool keyboard_idle() noexcept override { return idle; }
     bool opener_modifiers() noexcept override { return modifiers; }
+    bool client_point(HWND target, POINT point, bool, float& x, float& y) noexcept override
+    {
+        x = static_cast<float>(point.x) / 480.0f;
+        y = static_cast<float>(point.y) / 270.0f;
+        return target == window;
+    }
 };
 
 LPARAM key_flags(unsigned scan, bool release = false, bool repeat = false)
@@ -177,8 +183,25 @@ void check_typed_window_sink()
     ImGui::NewFrame();
     require(io.KeyCtrl, "the window source did not deliver its captured modifier into ImGui");
     ImGui::EndFrame();
+    require(api->send(WM_MOUSEMOVE, 0, MAKELPARAM(120, 60)) == 0
+        && api->send(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(120, 60)) == 0,
+        "the Almanac did not capture mouse motion and click");
+    input->apply(io);
+    ImGui::NewFrame();
+    require(io.MouseDrawCursor && io.MousePos.x == 240 && io.MousePos.y == 120 && io.MouseDown[0],
+        "the menu pointer was not scaled from the client to the swap chain");
+    ImGui::EndFrame();
+    require(api->send(WM_LBUTTONUP, 0, MAKELPARAM(120, 60)) == 0, "the game received the captured mouse release");
+    input->apply(io);
+    ImGui::NewFrame();
+    require(!io.MouseDown[0], "mouse release did not reach the Almanac");
+    ImGui::EndFrame();
     require(api->send(WM_CHAR, '1', key_flags(0x02)) == 77,
             "unqualified character origin was consumed");
+    require(api->send(WM_KEYDOWN, '1', key_flags(0x02)) == 0
+        && api->send(WM_CHAR, '1', key_flags(0x02)) == 0
+        && api->send(WM_KEYUP, '1', key_flags(0x02, true)) == 0,
+        "captured numeric text did not reach the Almanac");
     require(api->send(WM_SYSKEYUP, VK_CONTROL, key_flags(0x1d, true)) == 0 && sink->drained(),
             "a system-key release lost the owner of an ordinary press");
     input->controller(window, 0);

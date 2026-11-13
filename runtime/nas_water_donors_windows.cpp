@@ -52,6 +52,8 @@ constinit std::atomic<Cycle> cycle{Cycle::idle};
 Removal pending_removal = Removal::none;
 bool enable_changes = false;
 constinit std::atomic<WaterChoice> choice{WaterChoice::unchanged};
+enum class FreezePreparation { queue, source, donor, stage, submission };
+constinit std::atomic<FreezePreparation> freeze_preparation{FreezePreparation::queue};
 SRWLOCK scene_lock = SRWLOCK_INIT;
 
 struct CaptureWindow {
@@ -544,11 +546,28 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
     pending_removal = Removal::none;
 
     if (cycle == Cycle::idle) {
-        const auto source = mode == WaterChoice::solid ? ready_source(phase) : std::nullopt;
-        if (!source || stage.prepare(stage_api, phase, source->scene, *source->lease, donor, family,
-                                     read_bytes, nullptr) != NativeNasWaterStage::State::staged) {
+        if (mode != WaterChoice::solid) {
             return;
         }
+        const auto source = ready_source(phase);
+        if (!source) {
+            freeze_preparation.store(FreezePreparation::source, std::memory_order_relaxed);
+            return;
+        }
+        if (!donor.Ready(phase, family)) {
+            freeze_preparation.store(FreezePreparation::donor, std::memory_order_relaxed);
+            return;
+        }
+        freeze_preparation.store(FreezePreparation::stage, std::memory_order_relaxed);
+        const auto prepared = stage.prepare(stage_api, phase, source->scene, *source->lease, donor, family,
+                                            read_bytes, nullptr);
+        if (prepared == NativeNasWaterStage::State::refused) {
+            cycle = Cycle::stopped;
+        }
+        if (prepared != NativeNasWaterStage::State::staged) {
+            return;
+        }
+        freeze_preparation.store(FreezePreparation::submission, std::memory_order_relaxed);
         const auto witness = stage.observe_collection(phase, read_bytes, nullptr);
         if (!witness.cell || choice.load(std::memory_order_acquire) != WaterChoice::solid) {
             return;
@@ -851,7 +870,17 @@ const char* nas_water_profile_status() noexcept
         return "Live water changes are unavailable in this session.";
     }
     switch (cycle.load(std::memory_order_acquire)) {
-    case Cycle::idle: return "Nas River test. Save Solid at the authored height to freeze the river.";
+    case Cycle::idle:
+        if (choice.load(std::memory_order_acquire) == WaterChoice::solid) {
+            switch (freeze_preparation.load(std::memory_order_relaxed)) {
+            case FreezePreparation::queue: return "Solid requested. Waiting for the game's water update.";
+            case FreezePreparation::source: return "Solid requested. Waiting for the target Nas River stretch to load.";
+            case FreezePreparation::donor: return "Nas River found. Waiting for the ice resource.";
+            case FreezePreparation::stage: return "Nas River found. Waiting to prepare the ice surface.";
+            case FreezePreparation::submission: return "Ice surface prepared. Waiting for game registration.";
+            }
+        }
+        return "Nas River test. Save Solid at the authored height to freeze the river.";
     case Cycle::registering_ice: return "Waiting for the Nas River ice surface and collision.";
     case Cycle::canceling_ice: return "Canceling ice and preserving the original river.";
     case Cycle::retiring_original: return "Waiting for the original river surface to retire.";

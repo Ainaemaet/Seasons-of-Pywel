@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 namespace pywel::menu {
 
@@ -18,6 +19,7 @@ public:
 
 private:
     void days_input(const char* label, unsigned& days);
+    void draw_calendar_draft(HMODULE profile_module);
     void load_saved_profile(HMODULE profile_module);
     void draw_calendar_preview();
     void load_water_draft(HMODULE profile_module);
@@ -238,14 +240,25 @@ inline void FieldAlmanacView::draw_water_draft(HMODULE profile_module)
         water_notice = "Water draft edited.";
     }
     if (fixed_height) {
-        constexpr float limit = static_cast<float>(pywel::max_water_level_offset);
-        float offset = static_cast<float>(draft_offset);
-        if (ImGui::SliderFloat("Height offset (world units)", &offset, -limit, limit, "%+.2f",
-                               ImGuiSliderFlags_AlwaysClamp) && std::isfinite(offset)) {
-            draft_offset = std::clamp(offset, -limit, limit);
-            water_notice = "Water draft edited.";
+        // Presets from the project-authored WaterHeightMenu191. Keep custom
+        // values loaded from a profile visible until a new choice is made.
+        constexpr std::array presets{-3.0, -2.0, -1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 2.0, 3.0};
+        char current[32]{};
+        std::snprintf(current, sizeof(current), "%+.9g", draft_offset);
+        if (ImGui::BeginCombo("Height offset (world units)", current)) {
+            for (const double preset : presets) {
+                char label[16]{};
+                std::snprintf(label, sizeof(label), "%+.2g", preset);
+                if (ImGui::Selectable(label, preset == draft_offset)) {
+                    draft_offset = preset;
+                    water_notice = "Water draft edited.";
+                }
+                if (preset == draft_offset) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
         }
-        ImGui::Text("Draft inland height %+.2f world units", draft_offset);
     } else {
         ImGui::TextUnformatted("Draft inland height uses the authored water level.");
     }
@@ -272,8 +285,15 @@ inline void FieldAlmanacView::draw_water_draft(HMODULE profile_module)
         water_save.save(profile_module, WaterPreferences{draft_ice, fixed_height ? std::optional{draft_offset}
                                                                                : std::nullopt});
     }
+    if (ImGui::Button("Reset water draft")) {
+        draft_ice.reset();
+        fixed_height = false;
+        draft_offset = 0;
+        water_notice = "Water draft reset.";
+    }
     almanac_detail::show_save_status(water_save.status());
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+    ImGui::TextWrapped("Live test at Nas River supports Solid and Off at authored height. Other choices are saved for later.");
     ImGui::TextWrapped("%s", nas_water_profile_status());
 #else
     ImGui::TextWrapped("Water choices are saved for future use. Live water changes are pending.");
@@ -283,16 +303,11 @@ inline void FieldAlmanacView::draw_water_draft(HMODULE profile_module)
     }
 }
 
-inline void FieldAlmanacView::draw(HMODULE profile_module)
+inline void FieldAlmanacView::draw_calendar_draft(HMODULE profile_module)
 {
     using almanac_detail::day_labels;
     using almanac_detail::mode_names;
     using almanac_detail::season_names;
-
-    const almanac_detail::AlmanacStyle style;
-    ImGui::TextColored(ImVec4(0.84f, 0.71f, 0.51f, 1.0f), "PYWEL CLIMATE");
-    ImGui::TextUnformatted("Field Almanac");
-    ImGui::Separator();
 
     int mode = draft.fixed_season ? static_cast<int>(*draft.fixed_season) + 1 : 0;
     if (ImGui::Combo("Season mode", &mode, mode_names.data(), static_cast<int>(mode_names.size()))) {
@@ -330,21 +345,33 @@ inline void FieldAlmanacView::draw(HMODULE profile_module)
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset draft")) {
+    if (ImGui::Button("Reset calendar draft")) {
         draft = {};
         preview_day = 1;
-        draft_ice.reset();
-        fixed_height = false;
-        draft_offset = 0.0;
-        water_notice = "Water draft reset.";
         notice = "Draft reset.";
     }
     almanac_detail::show_save_status(calendar_save.status());
     if (*notice) {
         ImGui::TextWrapped("%s", notice);
     }
-    draw_water_draft(profile_module);
     draw_calendar_preview();
+}
+
+inline void FieldAlmanacView::draw(HMODULE profile_module)
+{
+    const almanac_detail::AlmanacStyle style;
+    ImGui::TextColored(ImVec4(0.84f, 0.71f, 0.51f, 1.0f), "Field Almanac");
+    if (ImGui::BeginTabBar("Almanac sections")) {
+        if (ImGui::BeginTabItem("Calendar")) {
+            draw_calendar_draft(profile_module);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Water")) {
+            draw_water_draft(profile_module);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
 }
 
 }  // namespace pywel::menu

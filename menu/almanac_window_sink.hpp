@@ -13,6 +13,7 @@ public:
     virtual bool focused(HWND window) noexcept = 0;
     virtual bool keyboard_idle() noexcept = 0;
     virtual bool opener_modifiers() noexcept = 0;
+    virtual bool client_point(HWND window, POINT point, bool screen, float& x, float& y) noexcept = 0;
 };
 
 std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api();

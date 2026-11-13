@@ -1,6 +1,7 @@
 #include "almanac_window_sink.hpp"
 
 #include <array>
+#include <windowsx.h>
 
 namespace pywel::menu {
 namespace {
@@ -16,6 +17,18 @@ public:
     {
         return (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000)
             && !(GetKeyState(VK_MENU) & 0x8000);
+    }
+
+    bool client_point(HWND window, POINT point, bool screen, float& x, float& y) noexcept override
+    {
+        RECT rect{};
+        if ((screen && !ScreenToClient(window, &point)) || !GetClientRect(window, &rect)
+            || rect.right <= 0 || rect.bottom <= 0) {
+            return false;
+        }
+        x = static_cast<float>(point.x) / static_cast<float>(rect.right);
+        y = static_cast<float>(point.y) / static_cast<float>(rect.bottom);
+        return true;
     }
 
     bool keyboard_idle() noexcept override
@@ -97,6 +110,42 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
         opener_scan_ = event->scan;
         return true;
     }
+    if (message.message == WM_CHAR && focused && !stopped_) {
+        return input_->text(window, static_cast<char32_t>(message.word));
+    }
+    if (message.message == WM_SETCURSOR && focused && !stopped_ && LOWORD(message.long_word) == HTCLIENT
+        && input_->visible()) {
+        SetCursor(nullptr);
+        return true;
+    }
+    switch (message.message) {
+    case WM_MOUSEMOVE:
+    case WM_MOUSEWHEEL:
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_LBUTTONUP:
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP: {
+        POINT point{GET_X_LPARAM(message.long_word), GET_Y_LPARAM(message.long_word)};
+        const bool wheel = message.message == WM_MOUSEWHEEL;
+        float x = 0, y = 0;
+        if (!api_->client_point(window_, point, wheel, x, y)) {
+            return false;
+        }
+        const int button = message.message >= WM_LBUTTONDOWN && message.message <= WM_MBUTTONDBLCLK
+            ? static_cast<int>((message.message - WM_LBUTTONDOWN) / 3) : -1;
+        const bool down = button >= 0 && (message.message - WM_LBUTTONDOWN) % 3 != 1;
+        return input_->pointer(window, x, y, button, down,
+                               wheel ? static_cast<float>(GET_WHEEL_DELTA_WPARAM(message.word)) / WHEEL_DELTA : 0);
+    }
+    case WM_INPUT:
+        if (focused && !stopped_ && input_->visible()) {
+            RAWINPUTHEADER raw{};
+            UINT bytes = sizeof(raw);
+            return GetRawInputData(reinterpret_cast<HRAWINPUT>(message.long_word), RID_HEADER, &raw, &bytes,
+                                   sizeof(raw)) == sizeof(raw) && raw.dwType == RIM_TYPEMOUSE;
+        }
+        break;
+    default: break;
+    }
     return consumed;
 }
 
@@ -112,7 +161,7 @@ void AlmanacWindowInputSink::stop() noexcept
 bool AlmanacWindowInputSink::drained() const noexcept
 {
     const std::lock_guard lock{mutex_};
-    return !opener_scan_ && (!input_ || !input_->keyboard_capture_pending());
+    return !opener_scan_ && (!input_ || (!input_->keyboard_capture_pending() && !input_->pointer_capture_pending()));
 }
 
 }  // namespace pywel::menu

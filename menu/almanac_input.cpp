@@ -45,9 +45,15 @@ bool AlmanacInput::keyboard_capture_pending() const noexcept
     return std::find(routes_.begin(), routes_.begin() + first_pad, Route::menu) != routes_.begin() + first_pad;
 }
 
+bool AlmanacInput::pointer_capture_pending() const noexcept
+{
+    return std::ranges::find(pointer_buttons_, Route::menu) != pointer_buttons_.end();
+}
+
 void AlmanacInput::reset_ui() noexcept
 {
     event_count_ = 0;
+    pointer_count_ = 0;
     overflow_ = false;
     reset_ = true;
     focus_menu_ = visible();
@@ -108,6 +114,9 @@ bool AlmanacInput::set_focus(std::uint64_t window, bool focused, std::span<const
             return false;
         }
         focused_ = focused;
+        if (!focused) {
+            pointer_buttons_ = {};
+        }
         reset_ui();
     }
     return true;
@@ -176,11 +185,39 @@ bool AlmanacInput::text(std::uint64_t window, AlmanacKey source, char32_t charac
     return true;
 }
 
+bool AlmanacInput::pointer(std::uint64_t window, float x, float y, int button, bool down, float wheel) noexcept
+{
+    if (!matches(window) || button >= static_cast<int>(pointer_buttons_.size())) {
+        return false;
+    }
+    bool consumed = visible();
+    if (button >= 0) {
+        auto& owner = pointer_buttons_[static_cast<std::size_t>(button)];
+        if (down && owner == Route::up) {
+            owner = consumed ? Route::menu : Route::game;
+        }
+        consumed = (down ? owner : std::exchange(owner, Route::up)) == Route::menu;
+    }
+    if (consumed && visible()) {
+        const PointerEvent event{x, y, wheel, button, down};
+        if (button < 0 && wheel == 0 && pointer_count_ && pointer_events_[pointer_count_ - 1].button < 0
+            && pointer_events_[pointer_count_ - 1].wheel == 0) {
+            pointer_events_[pointer_count_ - 1] = event;
+        } else if (pointer_count_ < pointer_events_.size()) {
+            pointer_events_[pointer_count_++] = event;
+        } else {
+            reset_ui();
+        }
+    }
+    return consumed;
+}
+
 bool AlmanacInput::apply(ImGuiIO& io) noexcept
 {
     if (std::exchange(reset_, false)) {
         io.ClearEventsQueue();
         io.ClearInputKeys();
+        io.ClearInputMouse();
         io.AddFocusEvent(visible());
         if (visible()) {
             for (const auto modifier : {AlmanacKey::shift, AlmanacKey::control}) {
@@ -202,6 +239,18 @@ bool AlmanacInput::apply(ImGuiIO& io) noexcept
             io.AddKeyEvent(key_map[static_cast<std::size_t>(event.key)], event.down);
         }
     }
+    io.MouseDrawCursor = visible();
+    for (std::size_t i = 0; i < pointer_count_; ++i) {
+        const auto& event = pointer_events_[i];
+        io.AddMousePosEvent(event.x * io.DisplaySize.x, event.y * io.DisplaySize.y);
+        if (event.button >= 0) {
+            io.AddMouseButtonEvent(event.button, event.down);
+        }
+        if (event.wheel != 0) {
+            io.AddMouseWheelEvent(0, event.wheel);
+        }
+    }
+    pointer_count_ = 0;
     event_count_ = 0;
     overflow_ = false;
     return std::exchange(focus_menu_, false);

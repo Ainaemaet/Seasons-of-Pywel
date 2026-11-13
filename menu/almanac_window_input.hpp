@@ -22,7 +22,10 @@ public:
     bool keyboard(std::uint64_t window, const AlmanacKeyboardEvent& event) noexcept;
     std::uint16_t controller(std::uint64_t window, std::uint16_t buttons) noexcept;
     void disconnect_controller(std::uint64_t window) noexcept;
+    bool pointer(std::uint64_t window, float x, float y, int button, bool down, float wheel) noexcept;
+    bool text(std::uint64_t window, char32_t character) noexcept;
     std::uint16_t game_controller(std::uint64_t window, std::uint32_t user, std::uint16_t buttons) noexcept;
+    std::uint16_t game_controller_forward(std::uint64_t window, std::uint32_t user, std::uint16_t buttons) const noexcept;
     void game_controller_lost(std::uint64_t window, std::optional<std::uint32_t> user = std::nullopt) noexcept;
     bool set_controller_source(std::uint64_t window, std::optional<AlmanacControllerIdentity> source) noexcept;
     std::optional<ObservedAlmanacControllerPoll> controller_poll(
@@ -30,6 +33,7 @@ public:
     bool visible() const noexcept;
     bool renderer_ready() const noexcept;
     bool keyboard_capture_pending() const noexcept;
+    bool pointer_capture_pending() const noexcept;
     // The window source must first observe that every keyboard key is up.
     bool set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept;
     bool apply(ImGuiIO& io) noexcept;
@@ -43,6 +47,7 @@ private:
     std::optional<AlmanacControllerIdentity> controller_source_;
     std::array<std::uint16_t, 4> game_controller_buttons_{};
     std::optional<std::uint32_t> game_controller_user_;
+    std::uint16_t captured_game_buttons_ = 0;
 };
 
 }  // namespace pywel::menu

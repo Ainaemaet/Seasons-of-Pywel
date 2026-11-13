@@ -34,11 +34,13 @@ public:
     bool visible() const noexcept;
     bool renderer_ready() const noexcept;
     bool keyboard_capture_pending() const noexcept;
+    bool pointer_capture_pending() const noexcept;
 
     // True means the corresponding event belongs to the Almanac. Repeats
     // and releases stay with the same owner as the original press.
     bool key(std::uint64_t window, AlmanacKey key, bool down) noexcept;
     bool text(std::uint64_t window, AlmanacKey source, char32_t character) noexcept;
+    bool pointer(std::uint64_t window, float x, float y, int button, bool down, float wheel) noexcept;
 
     // Apply before NewFrame on the private context. True requests UI focus.
     bool apply(ImGuiIO& io) noexcept;
@@ -62,6 +64,10 @@ private:
     std::array<Route, keys> routes_{};
     std::array<Event, 64> events_{};
     std::size_t event_count_ = 0;
+    struct PointerEvent { float x, y, wheel; int button; bool down; };
+    std::array<PointerEvent, 64> pointer_events_{};
+    std::array<Route, 3> pointer_buttons_{};
+    std::size_t pointer_count_ = 0;
     bool ready_ = false;
     bool focused_ = false;
     bool open_ = false;
