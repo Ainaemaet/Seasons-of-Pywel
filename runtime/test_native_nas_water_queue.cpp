@@ -64,6 +64,12 @@ struct Memory {
 
 void verify_lineage()
 {
+    NativeNasWaterDonors startup;
+    startup.close();
+    need(!startup.enter_drain(thread, first.lineage), "an empty startup drain has nothing to release");
+    need(startup.observe_queue(first).has_value(), "a drain before any owned World must allow the first owner");
+    startup.close();
+    need(!startup.observe_queue(first), "an unqualified drain with a retained owner must close admission");
     Memory memory;
     memory.put(image + 0x6ea5c78, thread);
     memory.put(tls + 0xfa3d0, std::uint32_t{1});

@@ -3,6 +3,7 @@
 #include "almanac_window_input.hpp"
 #include "almanac_window_source.hpp"
 
+#include <bitset>
 #include <mutex>
 
 namespace pywel::menu {
@@ -13,6 +14,8 @@ public:
     virtual bool focused(HWND window) noexcept = 0;
     virtual bool keyboard_idle() noexcept = 0;
     virtual bool opener_modifiers() noexcept = 0;
+    virtual void menu_cursor(bool visible) noexcept = 0;
+    virtual UINT raw_input_type(LPARAM packet) noexcept = 0;
     virtual bool client_point(HWND window, POINT point, bool screen, float& x, float& y) noexcept = 0;
 };
 
@@ -39,6 +42,8 @@ private:
     bool stopped_ = false;
     bool armed_ = false;
     std::uint16_t opener_scan_ = 0;
+    std::bitset<512> extra_keys_;
+    bool cursor_visible_ = false;
 };
 
 }  // namespace pywel::menu

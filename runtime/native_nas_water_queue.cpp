@@ -202,16 +202,12 @@ const water_pami::Owner* NativeNasWaterDonors::ice_donor(const water_pami::Phase
 
 bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept
 {
-    if (closed_) {
+    if (closed_ || !owner_) {
         return false;
     }
     closed_ = true;
     if (interval_ != Interval::none || !thread) {
         return false;
-    }
-    if (!owner_) {
-        // An empty drain still identifies the lineage that just retired.
-        owner_ = NativeNasWaterOwner{0, thread, lineage};
     }
     if (owner_->thread != thread || owner_->lineage != lineage) {
         return false;
@@ -232,7 +228,11 @@ water_pami::Phase NativeNasWaterDonors::draining_phase() const noexcept
 
 void NativeNasWaterDonors::close() noexcept
 {
-    closed_ = true;
+    // A drain can precede the first qualified World during startup. With
+    // no admitted owner there are no retained native references to quarantine.
+    if (owner_) {
+        closed_ = true;
+    }
 }
 
 bool NativeNasWaterDonors::release()

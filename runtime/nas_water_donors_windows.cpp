@@ -54,6 +54,9 @@ bool enable_changes = false;
 constinit std::atomic<WaterChoice> choice{WaterChoice::unchanged};
 constinit std::atomic<WaterChoice> applied_choice{WaterChoice::unchanged};
 enum class FreezePreparation { queue, source, donor, stage, submission };
+enum class QueueProgress { waiting, foreign_thread, no_world, owner_refused, world_changed, entered };
+constinit std::atomic<QueueProgress> queue_progress{QueueProgress::waiting};
+constinit std::atomic<bool> has_admitted_owner{false};
 constinit std::atomic<FreezePreparation> freeze_preparation{FreezePreparation::queue};
 SRWLOCK scene_lock = SRWLOCK_INIT;
 
@@ -733,15 +736,23 @@ void queue_entry(void* manager)
     const auto error = GetLastError();
     Callback callback;
     const auto thread = GetCurrentThreadId();
-    const bool eligible = installed.load(std::memory_order_acquire) && callback_depth == 1
-        && caller == image + nas_water_queue_return && is_main(thread)
-        && !foreign_shutdown.load(std::memory_order_acquire);
+    const bool native_update = installed.load(std::memory_order_acquire) && callback_depth == 1
+        && caller == image + nas_water_queue_return && !foreign_shutdown.load(std::memory_order_acquire);
+    const bool eligible = native_update && is_main(thread);
     const auto before = eligible ? current_lineage(thread) : std::nullopt;
+    if (native_update && !before) {
+        queue_progress.store(eligible ? QueueProgress::no_world : QueueProgress::foreign_thread,
+                             std::memory_order_relaxed);
+    }
     const auto owner = reinterpret_cast<std::uintptr_t>(manager);
     std::optional<CaptureWindow> window;
     if (before) {
+        // Publish before exposing any capture window or native reference.
+        has_admitted_owner.store(true, std::memory_order_release);
         if (const auto phase = donors.observe_queue({owner, thread, *before})) {
             window = CaptureWindow{*phase, *before};
+        } else {
+            queue_progress.store(QueueProgress::owner_refused, std::memory_order_relaxed);
         }
     }
     if (eligible) {
@@ -756,6 +767,7 @@ void queue_entry(void* manager)
         const auto* resources = current_nas_water_resources();
         if (after && resources && !foreign_shutdown.load(std::memory_order_acquire)
             && donors.enter_queue({owner, thread, window->lineage}, {owner, thread, *after})) {
+            queue_progress.store(QueueProgress::entered, std::memory_order_relaxed);
             const NativeNasWaterOwner current{owner, thread, *after};
             const OwnerScope scope(current);
             refresh_scene(*window);
@@ -787,6 +799,7 @@ void queue_entry(void* manager)
                 // Preserve any explicitly owned partial reference for the native drain.
             }
         } else {
+            queue_progress.store(QueueProgress::world_changed, std::memory_order_relaxed);
             set_capture_window(std::nullopt);
         }
     }
@@ -801,7 +814,8 @@ std::uintptr_t drain_entry(void* queue)
     const auto thread = GetCurrentThreadId();
     bool entered = false;
     bool scene_released = false;
-    if (installed.load(std::memory_order_acquire) && caller == image + nas_water_drain_return) {
+    if (installed.load(std::memory_order_acquire) && caller == image + nas_water_drain_return
+        && has_admitted_owner.load(std::memory_order_acquire)) {
         set_capture_window(std::nullopt);
         if (!is_main(thread) || inside) {
             foreign_shutdown.store(true, std::memory_order_release);
@@ -891,7 +905,19 @@ const char* nas_water_profile_status() noexcept
     case Cycle::idle:
         if (nas_water_ice_mode(static_cast<int>(choice.load(std::memory_order_acquire)))) {
             switch (freeze_preparation.load(std::memory_order_relaxed)) {
-            case FreezePreparation::queue: return "Ice requested. Waiting for the game's water update.";
+            case FreezePreparation::queue:
+                if (foreign_shutdown.load(std::memory_order_acquire)) {
+                    return "Ice paused. The water World is shutting down.";
+                }
+                switch (queue_progress.load(std::memory_order_relaxed)) {
+                case QueueProgress::foreign_thread: return "Ice pending. Water updated outside the verified game thread.";
+                case QueueProgress::no_world: return "Ice pending. The water update had no verified World.";
+                case QueueProgress::owner_refused: return "Ice pending. The water update owner could not be verified.";
+                case QueueProgress::world_changed: return "Ice pending. The water World changed during the update.";
+                case QueueProgress::entered: return "Water update reached. Preparing the Nas River ice resource.";
+                case QueueProgress::waiting: return "Ice requested. Waiting for the game's water update.";
+                }
+                break;
             case FreezePreparation::source: return "Ice requested. Waiting for the target Nas River stretch to load.";
             case FreezePreparation::donor: return "Nas River found. Waiting for the ice resource.";
             case FreezePreparation::stage: return "Nas River found. Waiting to prepare the ice surface.";

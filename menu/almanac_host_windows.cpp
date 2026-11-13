@@ -5,6 +5,7 @@
 #include "image_dispatch_slots_windows.hpp"
 
 #include <Xinput.h>
+#include <MinHook.h>
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,6 @@ namespace pywel::menu {
 namespace {
 
 constexpr std::uint32_t controller_call = 0x30d6c87;
-constexpr std::uint32_t controller_return = 0x30d6c8d;
 constexpr std::uint32_t controller_slot = 0x5597cd0;
 constexpr std::uint32_t resize_return = 0x40f5bb3;
 constexpr std::uint32_t resize_call = 0x40f5bb0;
@@ -43,6 +43,7 @@ struct Host {
     std::atomic<std::shared_ptr<Owner>> active{};
     std::atomic_flag creating{};
     std::unique_ptr<WindowsImageDispatchSlots> controller_dispatch{};
+    std::unique_ptr<WindowsImageDispatchSlots> window_dispatch{};
     std::atomic<unsigned> logged{};
 };
 using ControllerPoll = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
@@ -59,7 +60,7 @@ enum class RuntimeEvent : unsigned {
     controller_slot, controller_refused, creation, binding_refused, renderer_refused,
     renderer_ready, keyboard_attached, controller_sample, controller_captured, keyboard_opened,
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
-    visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable
+    visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured
 };
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
@@ -232,6 +233,8 @@ struct Owner {
     DWORD controller_user = XUSER_MAX_COUNT;
     ULONGLONG poll_windows_gamepad_after = 0;
     bool windows_gamepad = false;
+    bool cursor_requested = false;
+    ULONGLONG steam_retry_after = 0;
 };
 
 enum class WrapperCall { present, resize };
@@ -586,6 +589,8 @@ void poll_controller(Owner& owner) noexcept
     SetLastError(error);
 }
 
+void try_install_steam_capture() noexcept;
+
 void WINAPI native_present(void* wrapper, const void* fence)
 {
     const auto original = almanac_native_originals().present;
@@ -599,10 +604,21 @@ void WINAPI native_present(void* wrapper, const void* fence)
         original(wrapper, fence);
     }
     const std::unique_lock lock{owner->lifetime, std::try_to_lock};
-    if (lock.owns_lock() && !owner->retired && owner->menu->input().renderer_ready()) {
-        request_input(*owner);
-        poll_controller(*owner);
-        owner->menu->maintain();
+    if (lock.owns_lock() && !owner->retired) {
+        if (owner->menu->input().renderer_ready()) {
+            request_input(*owner);
+            poll_controller(*owner);
+            const auto now = GetTickCount64();
+            if (now >= owner->steam_retry_after) {
+                owner->steam_retry_after = now + 1000;
+                try_install_steam_capture();
+            }
+            owner->menu->maintain();
+        }
+        const bool visible = owner->menu->input().visible();
+        if (owner->input && visible != owner->cursor_requested && owner->input->refresh_cursor()) {
+            owner->cursor_requested = visible;
+        }
     }
 }
 
@@ -755,17 +771,18 @@ HRESULT STDMETHODCALLTYPE sdk_color_space(IDXGISwapChain4* receiver, DXGI_COLOR_
 
 DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
 {
-    const auto* const caller = _ReturnAddress();
     const auto previous = previous_controller_poll.load(std::memory_order_acquire);
     const auto result = previous(user, state);
     const auto forwarded_error = GetLastError();
-    if (user < XUSER_MAX_COUNT && call_return(caller) == controller_return) {
-        if (const auto owner = host->active.load()) {
+    if (user < XUSER_MAX_COUNT && result == ERROR_SUCCESS && state) {
+        if (const auto owner = host->active.load(); owner && GetForegroundWindow() == owner->window) {
             auto& input = owner->menu->input();
             const auto window = reinterpret_cast<std::uint64_t>(owner->window);
-            if (GetForegroundWindow() == owner->window && input.renderer_ready()
-                && result == ERROR_SUCCESS && state) {
-                // Preserve game reads before the menu has captured a button.
+            if (input.visible()) {
+                // Raw samples from the original still reach the book through
+                // poll_controller. Game-owned polls see neutral gameplay input.
+                state->Gamepad = {};
+            } else {
                 state->Gamepad.wButtons = input.game_controller_forward(window, user, state->Gamepad.wButtons);
             }
         }
@@ -773,6 +790,158 @@ DWORD WINAPI controller_poll_entry(DWORD user, XINPUT_STATE* state)
     SetLastError(forwarded_error);
     return result;
 }
+
+bool captures_game_window() noexcept
+{
+    const auto owner = host->active.load();
+    return owner && GetForegroundWindow() == owner->window && owner->menu->input().visible();
+}
+
+SHORT WINAPI game_async_key_state(int key)
+{
+    return captures_game_window() ? 0 : GetAsyncKeyState(key);
+}
+
+BOOL WINAPI game_set_cursor_pos(int x, int y)
+{
+    return captures_game_window() ? TRUE : SetCursorPos(x, y);
+}
+
+BOOL WINAPI game_clip_cursor(const RECT* rect)
+{
+    return rect && captures_game_window() ? TRUE : ClipCursor(rect);
+}
+
+HCURSOR WINAPI game_set_cursor(HCURSOR cursor)
+{
+    return SetCursor(captures_game_window() ? LoadCursor(nullptr, IDC_ARROW) : cursor);
+}
+
+bool install_window_capture() noexcept
+{
+    const auto user = GetModuleHandleW(L"user32.dll");
+    if (!user) return false;
+    // Main-image import slots decoded by name from the pinned executable.
+    // The plugin's own Win32 calls still use its separate import table.
+    const std::array entries{
+        WindowsImageDispatchEntry{host->image + 0x5597970, reinterpret_cast<void*>(GetAsyncKeyState),
+            reinterpret_cast<void*>(game_async_key_state), reinterpret_cast<std::uint64_t>(user)},
+        WindowsImageDispatchEntry{host->image + 0x55976e0, reinterpret_cast<void*>(SetCursorPos),
+            reinterpret_cast<void*>(game_set_cursor_pos), reinterpret_cast<std::uint64_t>(user)},
+        WindowsImageDispatchEntry{host->image + 0x55976f0, reinterpret_cast<void*>(ClipCursor),
+            reinterpret_cast<void*>(game_clip_cursor), reinterpret_cast<std::uint64_t>(user)},
+        WindowsImageDispatchEntry{host->image + 0x55976a0, reinterpret_cast<void*>(SetCursor),
+            reinterpret_cast<void*>(game_set_cursor), reinterpret_cast<std::uint64_t>(user)},
+    };
+    auto dispatch = std::unique_ptr<WindowsImageDispatchSlots>{
+        new (std::nothrow) WindowsImageDispatchSlots(host->image, entries)};
+    if (!dispatch) return false;
+    const bool installed = dispatch->install();
+    if (installed || dispatch->needs_restore()) host->window_dispatch = std::move(dispatch);
+    return installed;
+}
+
+#ifndef PYWEL_ALMANAC_HOST_REPLAY
+// SteamInput006 digital and analog return ABI from the project's retained
+// controller implementation at 837eaeb8fc55463e4ba0e5e7a98dbf4c787f7d06.
+#pragma pack(push, 1)
+struct SteamDigitalAction { bool state, active; };
+struct SteamAnalogAction { int mode; float x, y; bool active; };
+#pragma pack(pop)
+static_assert(sizeof(SteamDigitalAction) == 2 && sizeof(SteamAnalogAction) == 13);
+using SteamDigitalPoll = SteamDigitalAction (*)(void*, std::uint64_t, std::uint64_t);
+using SteamAnalogPoll = SteamAnalogAction (*)(void*, std::uint64_t, std::uint64_t);
+std::atomic<SteamDigitalPoll> steam_digital_poll{nullptr};
+std::atomic<SteamAnalogPoll> steam_analog_poll{nullptr};
+std::atomic<bool> steam_capture_active{false};
+bool steam_capture_attempted = false; // serialized by the active window owner
+
+SteamDigitalAction steam_digital_action(void* input, std::uint64_t controller, std::uint64_t action)
+{
+    auto state = steam_digital_poll.load(std::memory_order_acquire)(input, controller, action);
+    const auto error = GetLastError();
+    if (steam_capture_active.load(std::memory_order_acquire) && captures_game_window()) {
+        state.state = false;
+        log_runtime(RuntimeEvent::steam_captured, "Steam Input gameplay actions held while the book was open");
+    }
+    SetLastError(error);
+    return state;
+}
+
+SteamAnalogAction steam_analog_action(void* input, std::uint64_t controller, std::uint64_t action)
+{
+    auto state = steam_analog_poll.load(std::memory_order_acquire)(input, controller, action);
+    const auto error = GetLastError();
+    if (steam_capture_active.load(std::memory_order_acquire) && captures_game_window()) {
+        state.x = state.y = 0;
+        log_runtime(RuntimeEvent::steam_captured, "Steam Input gameplay actions held while the book was open");
+    }
+    SetLastError(error);
+    return state;
+}
+
+HMODULE steam_method_image(const void* location, DWORD protection) noexcept
+{
+    MEMORY_BASIC_INFORMATION info{};
+    if (!location || VirtualQuery(location, &info, sizeof(info)) != sizeof(info)
+        || info.State != MEM_COMMIT || info.Type != MEM_IMAGE || info.Protect != protection) return nullptr;
+    return static_cast<HMODULE>(info.AllocationBase);
+}
+
+void try_install_steam_capture() noexcept
+{
+    if (steam_capture_attempted) return;
+    const auto error = GetLastError();
+    struct RestoreError { DWORD value; ~RestoreError() { SetLastError(value); } } restore{error};
+
+    std::array<wchar_t, 1024> path{};
+    const auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    constexpr wchar_t name[] = L"steam_api64.dll";
+    auto* slash = count && count < path.size() ? std::wcsrchr(path.data(), L'\\') : nullptr;
+    if (!slash || static_cast<std::size_t>(slash + 1 - path.data()) > path.size() - std::size(name)) return;
+    std::ranges::copy(name, slash + 1);
+    const auto steam = GetModuleHandleW(path.data());
+    if (!steam) return;
+    const auto symbol = GetProcAddress(steam, "SteamAPI_SteamInput_v006");
+    if (steam_method_image(reinterpret_cast<void*>(symbol), PAGE_EXECUTE_READ) != steam) return;
+    using SteamInput = void* (*)();
+    auto* const instance = reinterpret_cast<SteamInput>(reinterpret_cast<void*>(symbol))();
+    if (!instance) return;
+
+    const auto table = read_member<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(instance), 0);
+    const auto client = GetModuleHandleW(L"steamclient64.dll");
+    const auto owner = steam_method_image(reinterpret_cast<void*>(table), PAGE_READONLY);
+    if (!owner || (owner != steam && owner != client)) return;
+    constexpr std::size_t digital_slot = 17 * sizeof(void*);
+    constexpr std::size_t analog_slot = 21 * sizeof(void*);
+    auto* const digital = read_member<void*>(table, digital_slot);
+    auto* const analog = read_member<void*>(table, analog_slot);
+    if (digital == analog || steam_method_image(digital, PAGE_EXECUTE_READ) != owner
+        || steam_method_image(analog, PAGE_EXECUTE_READ) != owner) return;
+
+    steam_capture_attempted = true;
+    void* digital_original = nullptr;
+    void* analog_original = nullptr;
+    if (MH_CreateHook(digital, reinterpret_cast<void*>(steam_digital_action), &digital_original) != MH_OK) return;
+    if (MH_CreateHook(analog, reinterpret_cast<void*>(steam_analog_action), &analog_original) != MH_OK) {
+        MH_RemoveHook(digital);
+        return;
+    }
+    steam_digital_poll.store(reinterpret_cast<SteamDigitalPoll>(digital_original), std::memory_order_release);
+    steam_analog_poll.store(reinterpret_cast<SteamAnalogPoll>(analog_original), std::memory_order_release);
+    if (MH_EnableHook(digital) != MH_OK) return;
+    if (MH_EnableHook(analog) != MH_OK) {
+        // Keep any published trampoline alive until the game exits.
+        MH_DisableHook(digital);
+        return;
+    }
+    steam_capture_active.store(true, std::memory_order_release);
+    log_runtime(RuntimeEvent::steam_capture, "Steam Input gameplay action capture attached");
+}
+
+#else
+void try_install_steam_capture() noexcept {}
+#endif
 
 bool install_controller_input() noexcept
 {
@@ -863,6 +1032,11 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
         delete host;
         host = nullptr;
     } else if (state == AlmanacNativeHookState::installed) {
+        if (install_window_capture()) {
+            log_runtime(RuntimeEvent::window_capture, "game keyboard polling and cursor imports attached");
+        } else {
+            log_runtime(RuntimeEvent::window_capture_refused, "game keyboard polling and cursor imports refused");
+        }
         if (install_controller_input()) {
             log_runtime(RuntimeEvent::controller_slot, "game XInput slot attached");
         } else {

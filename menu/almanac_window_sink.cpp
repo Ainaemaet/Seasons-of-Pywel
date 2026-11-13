@@ -31,6 +31,38 @@ public:
         return true;
     }
 
+    void menu_cursor(bool visible) noexcept override
+    {
+        if (visible && !show_calls_) {
+            have_clip_ = GetClipCursor(&clip_) != FALSE;
+            if (have_clip_) ClipCursor(nullptr);
+            do {
+                ++show_calls_;
+            } while (ShowCursor(TRUE) < 0 && show_calls_ < 32);
+        }
+        if (visible) {
+            SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        } else if (show_calls_) {
+            while (show_calls_ > 0) {
+                ShowCursor(FALSE);
+                --show_calls_;
+            }
+            if (have_clip_ && GetForegroundWindow() == cursor_window_) {
+                ClipCursor(&clip_);
+            }
+            have_clip_ = false;
+        }
+        cursor_window_ = visible ? GetForegroundWindow() : nullptr;
+    }
+
+    UINT raw_input_type(LPARAM packet) noexcept override
+    {
+        RAWINPUTHEADER raw{};
+        UINT bytes = sizeof(raw);
+        return GetRawInputData(reinterpret_cast<HRAWINPUT>(packet), RID_HEADER, &raw, &bytes,
+                               sizeof(raw)) == sizeof(raw) ? raw.dwType : UINT_MAX;
+    }
+
     bool keyboard_idle() noexcept override
     {
         std::array<BYTE, 256> keys{};
@@ -44,14 +76,19 @@ public:
         }
         return true;
     }
+
+private:
+    RECT clip_{};
+    HWND cursor_window_ = nullptr;
+    int show_calls_ = 0;
+    bool have_clip_ = false;
 };
 
 }  // namespace
 
 std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api()
 {
-    static const auto api = std::make_shared<NativeFocusApi>();
-    return api;
+    return std::make_shared<NativeFocusApi>();
 }
 
 AlmanacWindowInputSink::AlmanacWindowInputSink(
@@ -67,14 +104,24 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
         return false;
     }
     const auto window = reinterpret_cast<std::uint64_t>(window_);
-    const bool focus_lost = message.message == WM_KILLFOCUS
+    const bool focus_lost = message.message == WM_NCDESTROY || message.message == WM_KILLFOCUS
         || (message.message == WM_ACTIVATEAPP && message.word == FALSE);
     const bool focused = !focus_lost && api_->focused(window_);
     if (!focused) {
         armed_ = false;
+        extra_keys_.reset();
         input_->set_keyboard_idle_focus(window, false);
     }
 
+    const auto sync_cursor = [&] {
+        const bool visible = focused && !stopped_ && input_->visible();
+        if (visible != cursor_visible_ || (visible && message.message == WM_SETCURSOR)) {
+            api_->menu_cursor(visible);
+            cursor_visible_ = visible;
+        }
+        return visible;
+    };
+    const bool visible = sync_cursor();
     auto event = decode_almanac_key_message(message.message, message.word,
                                             static_cast<std::uint32_t>(message.long_word));
     // A system-key release may complete a press captured as an ordinary key.
@@ -99,8 +146,9 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
         opener_scan_ = 0;
         if (message.message == WM_KEYUP && was_armed && focused && !stopped_) {
             const bool opening = !input_->visible();
-            if (input_->set_open(window, opening) && opening && opened_) {
-                opened_();
+            if (input_->set_open(window, opening)) {
+                sync_cursor();
+                if (opening && opened_) opened_();
             }
         }
         return true;
@@ -114,12 +162,19 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
         opener_scan_ = event->scan;
         return true;
     }
-    if (message.message == WM_CHAR && focused && !stopped_) {
-        return input_->text(window, static_cast<char32_t>(message.word));
+    if (event && !event->key) {
+        const auto scan = event->scan;
+        if (event->down && !event->repeat && visible) extra_keys_.set(scan);
+        if (extra_keys_.test(scan)) {
+            if (!event->down) extra_keys_.reset(scan);
+            return true;
+        }
     }
-    if (message.message == WM_SETCURSOR && focused && !stopped_ && LOWORD(message.long_word) == HTCLIENT
-        && input_->visible()) {
-        SetCursor(nullptr);
+    if (message.message == WM_CHAR && visible) {
+        input_->text(window, static_cast<char32_t>(message.word));
+        return true;
+    }
+    if (message.message == WM_SETCURSOR && LOWORD(message.long_word) == HTCLIENT && visible) {
         return true;
     }
     switch (message.message) {
@@ -141,11 +196,9 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
                                wheel ? static_cast<float>(GET_WHEEL_DELTA_WPARAM(message.word)) / WHEEL_DELTA : 0);
     }
     case WM_INPUT:
-        if (focused && !stopped_ && input_->visible()) {
-            RAWINPUTHEADER raw{};
-            UINT bytes = sizeof(raw);
-            return GetRawInputData(reinterpret_cast<HRAWINPUT>(message.long_word), RID_HEADER, &raw, &bytes,
-                                   sizeof(raw)) == sizeof(raw) && raw.dwType == RIM_TYPEMOUSE;
+        if (visible) {
+            const auto type = api_->raw_input_type(message.long_word);
+            return type == RIM_TYPEMOUSE || type == RIM_TYPEKEYBOARD;
         }
         break;
     default: break;
@@ -165,7 +218,8 @@ void AlmanacWindowInputSink::stop() noexcept
 bool AlmanacWindowInputSink::drained() const noexcept
 {
     const std::lock_guard lock{mutex_};
-    return !opener_scan_ && (!input_ || (!input_->keyboard_capture_pending() && !input_->pointer_capture_pending()));
+    return !opener_scan_ && extra_keys_.none() && !cursor_visible_
+        && (!input_ || (!input_->keyboard_capture_pending() && !input_->pointer_capture_pending()));
 }
 
 }  // namespace pywel::menu

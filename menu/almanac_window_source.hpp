@@ -87,6 +87,7 @@ public:
     ~AlmanacWindowSource();
     void retire() noexcept;
     bool attached() const noexcept;
+    bool refresh_cursor() noexcept;
 
 private:
     struct State;

@@ -128,10 +128,12 @@ struct AlmanacWindowSource::State {
         const bool retirement = state->retiring.load() && message == state->retire_message && word == state->ticket
             && long_word == reinterpret_cast<LPARAM>(state);
         if (message == WM_NCDESTROY) {
+            state->sink->message(copied);
             state->stop();
             state->try_remove(true);
         } else if (message == state->retire_message) {
             if (retirement) {
+                state->sink->message({window, WM_SETCURSOR, 0, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)});
                 state->try_remove();
                 return 0;
             }
@@ -210,11 +212,17 @@ void AlmanacWindowSource::retire() noexcept
     state_->stop();
     const auto owner = state_->api->thread(state_->window);
     if (owner.process == state_->process && owner.thread == state_->window_thread) {
+        state_->sink->message({state_->window, WM_SETCURSOR, 0, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)});
         state_->try_remove();
     } else {
         state_->api->post({state_->window, state_->retire_message, static_cast<WPARAM>(state_->ticket),
                            reinterpret_cast<LPARAM>(state_.get())});
     }
+}
+
+bool AlmanacWindowSource::refresh_cursor() noexcept
+{
+    return attached() && state_->api->post({state_->window, WM_SETCURSOR, 0, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)});
 }
 
 bool AlmanacWindowSource::attached() const noexcept

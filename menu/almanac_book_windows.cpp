@@ -52,7 +52,7 @@ enum class Text { title, heading, body, caption };
 enum class Action {
     calendar, water, close_book, season, first_season, preview, changeover,
     spring_days, summer_days, autumn_days, winter_days, ice, height, offset,
-    save, load, reset, export_profile,
+    save, load, reset, export_profile, book_size,
 };
 
 struct Control {
@@ -215,6 +215,7 @@ struct AlmanacBook::View {
     D2D1_POINT_2F pointer{-100, -100};
     bool using_pointer = false, controller = false, loaded = false, close = false, shift = false;
     float scale = 1, origin_x = 0, origin_y = 0;
+    std::size_t book_size = 1;
     HWND window = nullptr;
 
     AlmanacProfileSave& save() noexcept { return page == Page::calendar ? calendar_save : water_save; }
@@ -331,6 +332,7 @@ struct AlmanacBook::View {
         case Action::calendar: select_page(Page::calendar); return;
         case Action::water: select_page(Page::water); return;
         case Action::close_book: close = true; return;
+        case Action::book_size: book_size = (book_size + 1) % 3; return;
         case Action::save:
             notice = {};
             if (page == Page::calendar) calendar_save.save(module, calendar);
@@ -651,6 +653,8 @@ struct AlmanacBook::View {
         button(canvas, {box(680, 574, 130, 42), Action::load, 0, false, ready}, L"Load saved");
         button(canvas, {box(822, 574, 125, 42), Action::reset}, L"Reset draft");
         button(canvas, {box(959, 574, 139, 42), Action::export_profile}, L"Copy profile");
+        constexpr std::array sizes{L"Size  Small", L"Size  Medium", L"Size  Large"};
+        button(canvas, {box(42, 609, 145, 37), Action::book_size}, sizes[book_size]);
         if (selected >= count || !controls[selected].enabled) {
             selected = page == Page::calendar ? 0 : 1;
         }
@@ -684,9 +688,11 @@ struct BookRectangle {
     float left, top, width, height, scale;
 };
 
-BookRectangle center_book(float width, float height) noexcept
+BookRectangle center_book(float width, float height, std::size_t size) noexcept
 {
-    const float scale = std::min(width * .94f / book_width, height * .94f / book_height);
+    constexpr std::array fractions{.69f, .81f, .94f};
+    const auto fraction = fractions[size];
+    const float scale = fraction * std::min(width / book_width, height / book_height);
     const float w = book_width * scale, h = book_height * scale;
     return {(width - w) / 2, (height - h) / 2, w, h, scale};
 }
@@ -927,7 +933,7 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint
 
     auto& view = *view_;
     const float w = static_cast<float>(frame.width), h = static_cast<float>(frame.height);
-    const auto rect = center_book(w, h);
+    auto rect = center_book(w, h, view.book_size);
     auto input = input_.take_frame();
     for (std::size_t i = 0; i < input.pointer_count; ++i) {
         input.pointer[i].x *= w;
@@ -948,6 +954,11 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint
         }
         view.layout(nullptr);
         view.input(module, input);
+        const auto resized = center_book(w, h, view.book_size);
+        if (rect.scale != resized.scale) {
+            view.pointer = {-100, -100};
+            rect = resized;
+        }
     } catch (...) {
         view.notice = L"Could not read or copy the profile.";
     }
@@ -961,11 +972,6 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint
     drawing.BeginDraw();
     const Canvas canvas(drawing, *render.brush.Get(), render.fonts);
     view.layout(&canvas);
-    if (view.using_pointer) {
-        const auto p = view.pointer;
-        canvas.line(p.x, p.y, p.x + 10, p.y + 14, focus, 2);
-        canvas.line(p.x, p.y, p.x + 1, p.y + 16, focus, 2);
-    }
     if (!check_book(drawing.EndDraw(), "rasterize book") || !render.record(frame, rect, *encoding)) {
         return AlmanacRecordResult::failed;
     }
@@ -1004,7 +1010,7 @@ int replay_almanac_book(const wchar_t* path)
         view.input(nullptr, frame);
     };
     view.layout(nullptr);
-    if (view.count != 34 || view.page != Page::calendar) return 1;
+    if (view.count != 35 || view.page != Page::calendar) return 1;
     click(459, 210, 459);
     click(1060, 210, 1060);
     if (view.calendar.fixed_season != Season::winter) return 2;
@@ -1044,7 +1050,14 @@ int replay_almanac_book(const wchar_t* path)
 
     ComPtr<IWICImagingFactory> wic;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return 11;
-    const auto rect = center_book(2560.0f, 1440.0f);
+    click(90, 627, 90);
+    if (view.book_size != 2) return 17;
+    click(90, 627, 90);
+    if (view.book_size != 0) return 18;
+    view.book_size = 1;
+    const auto rect = center_book(2560.0f, 1440.0f, view.book_size);
+    if (rect.width >= center_book(2560.0f, 1440.0f, 2).width
+        || rect.width <= center_book(2560.0f, 1440.0f, 0).width) return 19;
     if (std::abs(rect.left * 2 + rect.width - 2560.0f) > .01f
         || std::abs(rect.top * 2 + rect.height - 1440.0f) > .01f
         || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) != 1u

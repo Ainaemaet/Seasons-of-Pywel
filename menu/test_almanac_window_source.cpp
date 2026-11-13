@@ -120,6 +120,9 @@ struct FocusApi final : AlmanacWindowFocusApi {
     bool active = true;
     bool idle = true;
     bool modifiers = true;
+    bool cursor = false;
+    void menu_cursor(bool visible) noexcept override { cursor = visible; }
+    UINT raw_input_type(LPARAM packet) noexcept override { return static_cast<UINT>(packet); }
     bool focused(HWND target) noexcept override { return target == window && active; }
     bool keyboard_idle() noexcept override { return idle; }
     bool opener_modifiers() noexcept override { return modifiers; }
@@ -170,8 +173,14 @@ void check_typed_window_sink()
             && api->send(WM_KEYDOWN, 'L', key_flags(0x26, false, true)) == 0,
             "the opener repeated or passed its captured press");
     focus->idle = true;
-    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible() && keyboard_opens == 1,
-            "Ctrl+Shift+L release did not open the focused Almanac");
+    require(api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible() && keyboard_opens == 1 && focus->cursor,
+            "Ctrl+Shift+L release did not open the focused Almanac and show its cursor");
+    require(sink->message({api->window, WM_INPUT, RIM_INPUT, RIM_TYPEKEYBOARD})
+        && sink->message({api->window, WM_INPUT, RIM_INPUT, RIM_TYPEMOUSE}),
+        "raw game keyboard or mouse input reached gameplay while the book was open");
+    require(api->send(WM_KEYDOWN, 'W', key_flags(0x11)) == 0
+        && api->send(WM_KEYUP, 'W', key_flags(0x11, true)) == 0,
+        "movement key reached gameplay while the book was open");
     focus->idle = false;
     require(api->send(WM_KEYDOWN, VK_CONTROL, key_flags(0x1d)) == 0 && !sink->drained(),
             "a typed keyboard press did not reach the synchronized input");
@@ -220,19 +229,19 @@ void check_typed_window_sink()
     require(!io.MouseDown[0], "mouse release did not reach the Almanac");
     ImGui::EndFrame();
 #endif
-    require(api->send(WM_CHAR, '1', key_flags(0x02)) == 77,
-            "unqualified character origin was consumed");
+    require(api->send(WM_CHAR, '1', key_flags(0x02)) == 0,
+            "a character leaked to gameplay while the book was open");
     require(api->send(WM_KEYDOWN, '1', key_flags(0x02)) == 0
         && api->send(WM_CHAR, '1', key_flags(0x02)) == 0
         && api->send(WM_KEYUP, '1', key_flags(0x02, true)) == 0,
         "captured numeric text did not reach the Almanac");
-    require(api->send(WM_SYSKEYUP, VK_CONTROL, key_flags(0x1d, true)) == 0 && sink->drained(),
+    require(api->send(WM_SYSKEYUP, VK_CONTROL, key_flags(0x1d, true)) == 0 && !input->keyboard_capture_pending(),
             "a system-key release lost the owner of an ordinary press");
     input->controller(window, 0);
     require(input->controller(window, XINPUT_GAMEPAD_A) == 0, "controller fixture did not capture A");
     focus->active = false;
     api->send(WM_KILLFOCUS);
-    require(!input->visible(), "focus loss left menu capture active");
+    require(!input->visible() && !focus->cursor, "focus loss left menu capture or cursor active");
     focus->active = true;
     focus->idle = true;
     api->send(WM_SETFOCUS);
