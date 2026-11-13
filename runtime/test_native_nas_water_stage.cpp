@@ -41,7 +41,9 @@ constexpr water_scene_graph::TiledTransform authored_transform{
 constexpr Phase phase{0x240000, 3, 17, true};
 constexpr Phase next_phase{phase.manager, phase.generation + 1, phase.thread, true};
 constexpr char solid_path[] = "pywel/water/v1/0123456789abcdef/surface.pami";
-constexpr Family family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 3};
+constexpr Family solid_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 3};
+constexpr Family thick_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 2};
+Family family = solid_family;
 
 void need(bool condition, const char* message)
 {
@@ -336,7 +338,7 @@ std::uintptr_t donor_destroy(void* donor, std::uint32_t flags)
 }
 
 bool admit(Action, const Phase& observed) { return current(observed); }
-bool published(const Family& candidate) { return candidate.mode == 3 && std::strcmp(candidate.parent, solid_path) == 0; }
+bool published(const Family& candidate) { return candidate.mode == family.mode && std::strcmp(candidate.parent, solid_path) == 0; }
 
 bool completion_observer(const NativeNasWaterRegistration::Target& target)
 {
@@ -1164,10 +1166,23 @@ int main(int argc, char** argv)
     }
     need(argc == 2, "pinned executable argument");
     verify_pinned_image(argv[1]);
-    verify_registration();
-    verify_solid_readiness();
-    verify_guarded_removal();
-    verify_retirement();
-    verify_precommit_rollback();
+    for (const auto& variant : {solid_family, thick_family}) {
+        family = variant;
+        {
+            Fixture state;
+            initialize(state);
+            const auto other = family.mode == 2 ? solid_family : thick_family;
+            need(prepare() == State::staged && state.stage.firm_mode() == variant.mode,
+                 "stage keeps the selected Firm family");
+            need(!state.stage.submit(phase, other, read_range, nullptr) && !state.creates,
+                 "a different Firm mode cannot submit the staged graph");
+            finish();
+        }
+        verify_registration();
+        verify_solid_readiness();
+        verify_guarded_removal();
+        verify_retirement();
+        verify_precommit_rollback();
+    }
     std::puts("Nas River native freeze, thaw, guarded retirement, and rollback replay passed");
 }

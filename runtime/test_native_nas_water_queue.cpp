@@ -26,6 +26,8 @@ constexpr Family liquid{"pywel/water/v1/0123456789abcdef/surface.pami",
                         "pywel/water/v1/0123456789abcdef/river.pam", 0};
 constexpr Family solid{"pywel/water/v1/1123456789abcdef/surface.pami",
                        "pywel/water/v1/1123456789abcdef/river.pam", 3};
+constexpr Family thick{"pywel/water/v1/2123456789abcdef/surface.pami",
+                       "pywel/water/v1/2123456789abcdef/river.pam", 2};
 
 void need(bool value, const char* label)
 {
@@ -92,9 +94,9 @@ void verify_lineage()
 struct Fixture {
     NativeNasWaterDonors donors;
     NativeNasWaterOwner current = first;
-    std::array<void*, 2> refs{};
-    std::array<const char*, 2> paths{};
-    std::array<std::uintptr_t, 2> path_slots{};
+    std::array<void*, 3> refs{};
+    std::array<const char*, 3> paths{};
+    std::array<std::uintptr_t, 3> path_slots{};
     unsigned ctors = 0, loads = 0, releases = 0;
     bool allow = true;
     Phase last_phase{};
@@ -176,7 +178,7 @@ bool admit(Action action, const Phase& phase)
 
 bool published(const Family& family)
 {
-    const auto& expected = family.mode == 0 ? liquid : solid;
+    const auto& expected = family.mode == 0 ? liquid : (family.mode == 2 ? thick : solid);
     return family.mode == expected.mode && family.role == expected.role
         && std::strcmp(family.parent, expected.parent) == 0 && std::strcmp(family.child, expected.child) == 0;
 }
@@ -184,7 +186,7 @@ bool published(const Family& family)
 constexpr Api api{construct, path, destroy_path, assign, load, destroy, read, admit, published,
                   reference_type, image + 0x6096520, image + 0x610edb8, image + 0x601c330};
 
-void verify_donors()
+void verify_donors(const Family& ice)
 {
     Fixture state;
     fixture = &state;
@@ -194,12 +196,12 @@ void verify_donors()
     need(observed && observed->thread == thread && observed->manager == first.manager,
          "publish a generation before forwarding the native queue");
     need(!donors.admits(Action::Construct, *observed, first), "observation grants no PAMI calls");
-    donors.prepare(api, liquid, solid);
+    donors.prepare(api, liquid, ice);
     need(state.ctors == 0, "no calls outside queue");
     need(donors.enter_queue(first, first) && !donors.enter_queue(first, first), "serialized queue entry");
-    donors.prepare(api, liquid, solid);
+    donors.prepare(api, liquid, ice);
     need(state.ctors == 2 && state.loads == 2, "both exact resources loaded once");
-    donors.prepare(api, liquid, solid);
+    donors.prepare(api, liquid, ice);
     need(state.ctors == 2 && state.loads == 2, "no duplicate load");
     const auto initial = state.last_phase;
     need(initial.Same(*observed), "post-forward mutation interval uses the same generation");
@@ -211,7 +213,7 @@ void verify_donors()
     need(!donors.enter_guarded(first, stale) && !donors.enter_guarded(next, initial),
          "guarded interval requires the observed queue generation and owner");
     need(donors.enter_guarded(first, initial) && !donors.enter_guarded(first, initial)
-         && donors.solid_donor(initial) && donors.admits(Action::Inspect, initial, first),
+         && donors.firm_donor(initial, ice.mode) && !donors.firm_donor(initial, 1) && donors.admits(Action::Inspect, initial, first),
          "guarded interval admits donor inspection only");
     need(!donors.admits(Action::Release, initial, first) && !donors.admits(Action::Load, initial, first),
          "guarded readiness cannot prepare or release donors");
@@ -227,7 +229,7 @@ void verify_donors()
     need(!donors.enter_queue(first, first), "same address lifetime remains closed");
     state.current = next;
     need(donors.enter_queue(next, next), "fresh lineage after forwarded drain");
-    donors.prepare(api, liquid, solid);
+    donors.prepare(api, liquid, ice);
     need(state.ctors == 4 && state.loads == 4 && state.last_phase.generation == initial.generation + 1,
          "fresh generation creates new references");
     donors.leave();
@@ -237,6 +239,27 @@ void verify_donors()
     donors.leave();
     donors.drain_forwarded();
     need(!donors.enter_queue(first, first), "failed release cannot rearm");
+}
+
+void verify_both_firm_donors()
+{
+    Fixture state;
+    fixture = &state;
+    auto& donors = state.donors;
+    const auto phase = donors.observe_queue(first);
+    need(phase && donors.enter_queue(first, first), "enter the native donor queue");
+    donors.prepare(api, liquid, solid);
+    donors.prepare(api, liquid, thick);
+    donors.prepare(api, liquid, solid);
+    need(state.ctors == 3 && state.loads == 3, "one liquid and two distinct Firm loads");
+    const auto* solid_owner = donors.firm_donor(*phase, solid.mode);
+    const auto* thick_owner = donors.firm_donor(*phase, thick.mode);
+    need(solid_owner && thick_owner && solid_owner != thick_owner
+        && solid_owner->Requested() && thick_owner->Requested(),
+        "changing the request cannot overwrite the prior donor");
+    donors.leave();
+    need(donors.enter_drain(thread, first.lineage) && donors.release() && state.releases == 3,
+        "all retained variants release in the original drain");
 }
 
 void verify_disk(const char* name)
@@ -261,7 +284,9 @@ int main(int argc, char** argv)
         return 2;
     }
     verify_lineage();
-    verify_donors();
+    verify_donors(solid);
+    verify_donors(thick);
+    verify_both_firm_donors();
     verify_disk(argv[1]);
     std::puts("Verified native queue and drain code, typed World lineage, paired donors and teardown.");
 }

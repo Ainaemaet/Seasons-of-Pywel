@@ -1,5 +1,6 @@
 #include "native_nas_water_stage.hpp"
 
+#include "nas_water_assets.hpp"
 #include "native_water_scene_walk.hpp"
 
 #include <algorithm>
@@ -326,11 +327,12 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
     const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader provider, void* context)
 {
     if (state_ != State::waiting) {
-        return phase_.Same(phase) ? state_ : State::refused;
+        return phase_.Same(phase) && (state_ == State::refused || firm_mode_ == family.mode)
+            ? state_ : State::refused;
     }
     if (operation || !api.current || !api.source_current || !api.quiescent
         || !api.begin || !api.end || !api.bind || !api.current(phase)
-        || family.mode != 3 || family.role != water_pami::Role::WaterSurface || !donor.Ready(phase, family)) {
+        || !nas_water_firm_mode(family.mode) || family.role != water_pami::Role::WaterSurface || !donor.Ready(phase, family)) {
         return State::waiting;
     }
     const Read read{provider, context};
@@ -404,6 +406,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
                 keeper_members_ = std::move(keeper_after);
                 solid_members_ = std::move(solid_after);
                 solid_binding_ = expected;
+                firm_mode_ = family.mode;
             }
             return bound_verified;
         };
@@ -423,7 +426,8 @@ bool NativeNasWaterStage::submit(
     const Phase& phase, const water_pami::Family& family, NativeRangeReader provider, void* context)
 {
     if (operation || state_ != State::staged || !phase_.Same(phase) || !api_.create || !api_.uuid
-        || !api_.current(phase) || !family.parent || family.mode != 3 || family.role != water_pami::Role::WaterSurface) {
+        || !api_.current(phase) || !family.parent || firm_mode_ != family.mode
+        || family.role != water_pami::Role::WaterSurface) {
         return false;
     }
     const Operation op{api_, {provider, context}, &original_, nullptr, &solid_members_, nullptr, &solid_, solid_mesh_,
@@ -453,7 +457,7 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::solid_readiness(
     const NativeNasWaterResourcePair pair{solid_binding_.parent, solid_binding_.child};
     const auto donor_current = [&] {
         water_pami::Evidence expected;
-        return family.mode == 3 && family.role == water_pami::Role::WaterSurface
+        return family.mode == firm_mode_ && family.role == water_pami::Role::WaterSurface
             && donor.Ready(phase, family, &expected) && pair == NativeNasWaterResourcePair{expected.parent, expected.child};
     };
     if (!donor_current()) {
@@ -738,6 +742,7 @@ bool NativeNasWaterStage::release(const Phase& phase, NativeRangeReader read, vo
     solid_members_ = {};
     liquid_members_ = {};
     solid_binding_ = {};
+    firm_mode_ = -1;
     solid_mesh_ = liquid_mesh_ = 0;
     original_retired_ = liquid_prepare_attempted_ = liquid_prepared_ = solid_retired_ = false;
     state_ = State::waiting;

@@ -177,15 +177,14 @@ bool NativeNasWaterDonors::enter_guarded(
 }
 
 void NativeNasWaterDonors::prepare(const water_pami::Api& api,
-                                   const water_pami::Family& liquid, const water_pami::Family& solid)
+                                   const water_pami::Family& liquid, const water_pami::Family& ice)
 {
-    if (interval_ != Interval::queue || closed_ || liquid.mode != 0 || solid.mode != 3) {
+    if (interval_ != Interval::queue || closed_ || liquid.mode != 0 || !nas_water_firm_mode(ice.mode)) {
         return;
     }
-    const std::array families{&liquid, &solid};
-    for (std::size_t i = 0; i < donors_.size(); ++i) {
-        auto& donor = donors_[i];
-        const auto& family = *families[i];
+    for (const auto* selected : {&liquid, &ice}) {
+        const auto& family = *selected;
+        auto& donor = donors_[static_cast<std::size_t>(family.mode)];
         if (!donor.Owned() && !donor.Init(api, phase_, family)) {
             continue;
         }
@@ -195,10 +194,10 @@ void NativeNasWaterDonors::prepare(const water_pami::Api& api,
     }
 }
 
-const water_pami::Owner* NativeNasWaterDonors::solid_donor(const water_pami::Phase& phase) const noexcept
+const water_pami::Owner* NativeNasWaterDonors::firm_donor(const water_pami::Phase& phase, int mode) const noexcept
 {
-    return (interval_ == Interval::queue || interval_ == Interval::guarded) && !closed_ && phase_.Same(phase)
-        ? &donors_[1] : nullptr;
+    return nas_water_firm_mode(mode) && (interval_ == Interval::queue || interval_ == Interval::guarded)
+        && !closed_ && phase_.Same(phase) ? &donors_[static_cast<std::size_t>(mode)] : nullptr;
 }
 
 bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept

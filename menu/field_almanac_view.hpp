@@ -293,7 +293,7 @@ inline void FieldAlmanacView::draw_water_draft(HMODULE profile_module)
     }
     almanac_detail::show_save_status(water_save.status());
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
-    ImGui::TextWrapped("Live test at Nas River supports Solid and Off at authored height. Other choices are saved for later.");
+    ImGui::TextWrapped("Live test at Nas River supports Thick, Solid, and Off at authored height. Other choices are saved for later.");
     ImGui::TextWrapped("%s", nas_water_profile_status());
 #else
     ImGui::TextWrapped("Water choices are saved for future use. Live water changes are pending.");

@@ -33,6 +33,11 @@ struct NasWaterResourceFamily {
 // Ordered by the retained water modes: Off, Thin, Thick, Solid.
 using NasWaterResourceFamilies = std::array<NasWaterResourceFamily, 4>;
 
+constexpr bool nas_water_firm_mode(int mode) noexcept
+{
+    return mode == 2 || mode == 3;
+}
+
 // All families share the admitted native PAM, PAMLOD, HKX and placement.
 // Thin retains fluid physics. Thick and Solid use the same Firm meshinfo.
 std::optional<NasWaterResourceFamilies> prepare_nas_water_resource_families(

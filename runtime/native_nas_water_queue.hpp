@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nas_water_assets.hpp"
 #include "native_bytes.hpp"
 #include "native_water_pami_reference.hpp"
 
@@ -48,8 +49,8 @@ public:
     std::optional<water_pami::Phase> observe_queue(const NativeNasWaterOwner& owner) noexcept;
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     bool enter_guarded(const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept;
-    void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& solid);
-    const water_pami::Owner* solid_donor(const water_pami::Phase& phase) const noexcept;
+    void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& ice);
+    const water_pami::Owner* firm_donor(const water_pami::Phase& phase, int mode) const noexcept;
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
     const NativeNasWaterOwner* draining_owner() const noexcept;
     water_pami::Phase draining_phase() const noexcept;
@@ -66,7 +67,7 @@ private:
     Interval interval_ = Interval::none;
     std::optional<NativeNasWaterOwner> owner_;
     water_pami::Phase phase_{};
-    std::array<water_pami::Owner, 2> donors_;
+    std::array<water_pami::Owner, std::tuple_size_v<NasWaterResourceFamilies>> donors_;
     bool closed_ = false;
     bool released_ = false;
     bool forwarded_ = false;

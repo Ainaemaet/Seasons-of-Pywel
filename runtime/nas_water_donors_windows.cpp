@@ -47,7 +47,7 @@ NativeNasWaterRetirement::Api retirement_api{};
 enum class Cycle { idle, registering_ice, canceling_ice, retiring_original, frozen,
                    registering_liquid, retiring_ice, thawed, canceled, stopped };
 enum class Removal { none, original, solid, rollback };
-enum class WaterChoice { unchanged, solid, off };
+enum class WaterChoice : int { unchanged = -1, off = 0, thick = 2, solid = 3 };
 constinit std::atomic<Cycle> cycle{Cycle::idle};
 Removal pending_removal = Removal::none;
 bool enable_changes = false;
@@ -380,7 +380,7 @@ bool removal_eligible(std::uintptr_t scene, std::uintptr_t collection, const wat
 bool removal_guarded(std::uintptr_t scene, std::uintptr_t collection, const water_pami::Phase& phase) noexcept
 {
     return removal_consumer
-        && (pending_removal != Removal::original || choice.load(std::memory_order_acquire) == WaterChoice::solid)
+        && (pending_removal != Removal::original || static_cast<int>(choice.load(std::memory_order_acquire)) == stage.firm_mode())
         && removal_eligible(scene, collection, phase)
         && in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return,
                                        removal_consumer, collection, phase, read_bytes, nullptr);
@@ -541,12 +541,13 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
 {
     using Add = NativeNasWaterRegistration::Add;
     using Gate = NativeNasWaterCollisionGate;
-    const auto mode = choice.load(std::memory_order_acquire);
+    const auto requested = choice.load(std::memory_order_acquire);
+    const auto staged_choice = static_cast<WaterChoice>(family.mode);
     const auto& phase = window.phase;
     pending_removal = Removal::none;
 
     if (cycle == Cycle::idle) {
-        if (mode != WaterChoice::solid) {
+        if (requested != staged_choice) {
             return;
         }
         const auto source = ready_source(phase);
@@ -569,7 +570,7 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
         }
         freeze_preparation.store(FreezePreparation::submission, std::memory_order_relaxed);
         const auto witness = stage.observe_collection(phase, read_bytes, nullptr);
-        if (!witness.cell || choice.load(std::memory_order_acquire) != WaterChoice::solid) {
+        if (!witness.cell || choice.load(std::memory_order_acquire) != staged_choice) {
             return;
         }
         if (stage.submit(phase, family, read_bytes, nullptr) || stage.registration().receipt().factory_attempted) {
@@ -596,7 +597,7 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
         if (!source) {
             break;
         }
-        if (mode != WaterChoice::solid || receipt.add != Add::accepted || !receipt.factory_returned_scene) {
+        if (requested != staged_choice || receipt.add != Add::accepted || !receipt.factory_returned_scene) {
             cycle = Cycle::canceling_ice;
         } else if (stage.prepare_original_retirement(retirement_api, context, *source->lease, donor, family,
                                                      read_bytes, nullptr)) {
@@ -625,7 +626,7 @@ void advance_cycle(const CaptureWindow& window, const water_pami::Owner& donor,
         }
         break;
     case Cycle::frozen:
-        if (mode == WaterChoice::off && stage.prepare_liquid(phase, read_bytes, nullptr)
+        if (requested == WaterChoice::off && stage.prepare_liquid(phase, read_bytes, nullptr)
             && (stage.submit_liquid(phase, read_bytes, nullptr)
                 || stage.liquid_registration().receipt().factory_attempted)) {
             cycle = Cycle::registering_liquid;
@@ -684,9 +685,11 @@ void consume_removal(std::uintptr_t consumer, std::uintptr_t caller)
     const GuardedRemoval guard(consumer);
     const auto source = ready_source(context.phase);
     if (pending_removal == Removal::original && source) {
-        const auto* donor = donors.solid_donor(context.phase);
-        if (donor && stage.submit_original_retirement(context, *source->lease, *donor,
-                *resources->pami_family(3), read_bytes, nullptr)) {
+        const auto mode = stage.firm_mode();
+        const auto* donor = donors.firm_donor(context.phase, mode);
+        const auto* family = resources->pami_family(mode);
+        if (donor && family && stage.submit_original_retirement(context, *source->lease, *donor,
+                *family, read_bytes, nullptr)) {
             cycle = Cycle::retiring_original;
             pending_removal = Removal::none;
         }
@@ -755,14 +758,27 @@ void queue_entry(void* manager)
             const OwnerScope scope(current);
             refresh_scene(*window);
             try {
-                const auto& solid = *resources->pami_family(3);
-                donors.prepare(api, *resources->pami_family(0), solid);
-                if (const auto* donor = donors.solid_donor(window->phase)) {
+                const auto requested = static_cast<int>(choice.load(std::memory_order_acquire));
+                auto mode = stage.firm_mode();
+                if (enable_changes && cycle == Cycle::idle && nas_water_firm_mode(mode) && mode != requested) {
+                    // A change before submission can release the unregistered graph in this queue.
+                    if (!stage.release(window->phase, read_bytes, nullptr)) {
+                        cycle = Cycle::stopped;
+                    }
+                    mode = stage.firm_mode();
+                }
+                if (!nas_water_firm_mode(mode)) {
+                    mode = enable_changes && nas_water_firm_mode(requested)
+                        ? requested : static_cast<int>(WaterChoice::solid);
+                }
+                const auto& ice = *resources->pami_family(mode);
+                donors.prepare(api, *resources->pami_family(0), ice);
+                if (const auto* donor = donors.firm_donor(window->phase, mode)) {
                     if (enable_changes) {
-                        advance_cycle(*window, *donor, solid);
+                        advance_cycle(*window, *donor, ice);
                     } else if (const auto source = ready_source(window->phase); source && stage_api.current) {
                         stage.prepare(stage_api, window->phase, source->scene, *source->lease,
-                                      *donor, solid, read_bytes, nullptr);
+                                      *donor, ice, read_bytes, nullptr);
                     }
                 }
             } catch (...) {
@@ -871,16 +887,16 @@ const char* nas_water_profile_status() noexcept
     }
     switch (cycle.load(std::memory_order_acquire)) {
     case Cycle::idle:
-        if (choice.load(std::memory_order_acquire) == WaterChoice::solid) {
+        if (nas_water_firm_mode(static_cast<int>(choice.load(std::memory_order_acquire)))) {
             switch (freeze_preparation.load(std::memory_order_relaxed)) {
-            case FreezePreparation::queue: return "Solid requested. Waiting for the game's water update.";
-            case FreezePreparation::source: return "Solid requested. Waiting for the target Nas River stretch to load.";
+            case FreezePreparation::queue: return "Ice requested. Waiting for the game's water update.";
+            case FreezePreparation::source: return "Ice requested. Waiting for the target Nas River stretch to load.";
             case FreezePreparation::donor: return "Nas River found. Waiting for the ice resource.";
             case FreezePreparation::stage: return "Nas River found. Waiting to prepare the ice surface.";
             case FreezePreparation::submission: return "Ice surface prepared. Waiting for game registration.";
             }
         }
-        return "Nas River test. Save Solid at the authored height to freeze the river.";
+        return "Nas River test. Save Thick or Solid at the authored height to freeze the river.";
     case Cycle::registering_ice: return "Waiting for the Nas River ice surface and collision.";
     case Cycle::canceling_ice: return "Canceling ice and preserving the original river.";
     case Cycle::retiring_original: return "Waiting for the original river surface to retire.";
@@ -900,6 +916,8 @@ void request_nas_water_profile(const WaterPreferences& preferences) noexcept
     if (preferences.fixed_level_offset.value_or(0) == 0) {
         if (preferences.fixed_ice == IceCover::solid) {
             next = WaterChoice::solid;
+        } else if (preferences.fixed_ice == IceCover::thick) {
+            next = WaterChoice::thick;
         } else if (preferences.fixed_ice == IceCover::open) {
             next = WaterChoice::off;
         }

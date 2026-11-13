@@ -79,6 +79,7 @@ public:
         const NativeNasWaterRetirement::Context& context, water_scene_graph::Current pre_world,
         NativeRangeReader read, void* opaque);
     bool owned() const noexcept;
+    int firm_mode() const noexcept { return firm_mode_; }
 
 private:
     NativeNasWaterCollisionEvidence original_readiness(
@@ -101,6 +102,7 @@ private:
     bool original_retired_ = false, liquid_prepare_attempted_ = false, liquid_prepared_ = false, solid_retired_ = false;
     bool shutdown_released_ = false;
     State state_ = State::waiting;
+    int firm_mode_ = -1;
 };
 
 }  // namespace pywel
