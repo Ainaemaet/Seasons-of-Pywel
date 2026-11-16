@@ -130,9 +130,12 @@ std::optional<NasWaterResourceFamilies> prepare_nas_water_resource_families(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab)
 {
+    const auto prefab_fingerprint = fingerprint(prefab);
+    const bool known_prefab = (prefab.size() == 1877 && prefab_fingerprint == 0x7ab384714fba539f)
+        || (prefab.size() == 1836 && prefab_fingerprint == 0x4704ffc7714c4aa5);
     if (pami.size() != 951 || fingerprint(pami) != 0x05f587f0d403e113
         || meshinfo.size() != 3983 || fingerprint(meshinfo) != 0xc31139d8186d025f
-        || prefab.size() != 1877 || fingerprint(prefab) != 0x7ab384714fba539f) {
+        || !known_prefab) {
         return std::nullopt;
     }
 

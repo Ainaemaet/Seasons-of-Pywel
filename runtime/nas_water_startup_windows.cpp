@@ -61,27 +61,31 @@ struct ArchiveWindow {
     std::string_view sha256;
 };
 
-// Physical base archive locations from the pinned 2.04.08 indexes.
-constexpr ArchiveWindow object_index{
-    L"0000\\0.pamt", 0, 5292535,
-    "b8a286f9f8b0b59f42bb464159426feebfc351d321fd9ca8eace4dcd40637482",
+struct ArchiveProfile {
+    ArchiveWindow objects;
+    ArchiveWindow levels;
+    ArchiveWindow pami;
+    ArchiveWindow meshinfo;
+    ArchiveWindow prefab;
 };
-constexpr ArchiveWindow level_index{
-    L"0015\\0.pamt", 0, 8764729,
-    "b33189f66bb395b4ce634a0cc6380a7c24a7a27f9ecd9f126d83f542857830c1",
+
+constexpr std::array archive_profiles{
+    ArchiveProfile{  // Steam 26480954
+        {L"0000\\0.pamt", 0, 5292535, "b8a286f9f8b0b59f42bb464159426feebfc351d321fd9ca8eace4dcd40637482"},
+        {L"0015\\0.pamt", 0, 8764729, "b33189f66bb395b4ce634a0cc6380a7c24a7a27f9ecd9f126d83f542857830c1"},
+        {L"0015\\2.paz", 525020224, 951, "3c3a8335089ea09bfd306496de80bdf7ffe1f485d9647b1060280e1223b213de"},
+        {L"0015\\0.paz", 9277632, 3983, "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3"},
+        {L"0000\\14.paz", 917114080, 1877, "67a9b6a7955e8d2c6c9969b79ac8d682d3ea15f661c47947debc4540ab2d95a8"},
+    },
+    ArchiveProfile{  // Steam 26636972
+        {L"0000\\0.pamt", 0, 5295641, "e7ec57e388721b792fc3399c55cdddbd0ea3d962ae409dedc0fd0031151361d7"},
+        {L"0015\\0.pamt", 0, 8767454, "3778bb208323d0f7f5639093c62183cecf11a44cb3f15d245fb3e698bb8d0a65"},
+        {L"0015\\2.paz", 525019440, 951, "3c3a8335089ea09bfd306496de80bdf7ffe1f485d9647b1060280e1223b213de"},
+        {L"0015\\0.paz", 9138320, 3983, "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3"},
+        {L"0000\\14.paz", 917040368, 1836, "79d6fd4d5b255b8663c8e553af70970fd041e5218b602928eafc7ccbbfcc02aa"},
+    },
 };
-constexpr ArchiveWindow packed_pami{
-    L"0015\\2.paz", 525020224, 951,
-    "3c3a8335089ea09bfd306496de80bdf7ffe1f485d9647b1060280e1223b213de",
-};
-constexpr ArchiveWindow meshinfo_window{
-    L"0015\\0.paz", 9277632, 3983,
-    "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3",
-};
-constexpr ArchiveWindow prefab_window{
-    L"0000\\14.paz", 917114080, 1877,
-    "67a9b6a7955e8d2c6c9969b79ac8d682d3ea15f661c47947debc4540ab2d95a8",
-};
+
 constexpr std::string_view decoded_pami_sha =
     "39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3";
 
@@ -175,14 +179,20 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
 {
     ArchiveHash hash;
     if (!game_root.is_absolute()
-        || BCryptOpenAlgorithmProvider(&hash.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0
-        || !read_window(game_root, object_index, hash) || !read_window(game_root, level_index, hash)) {
+        || BCryptOpenAlgorithmProvider(&hash.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
         return std::nullopt;
     }
 
-    auto pami = read_window(game_root, packed_pami, hash);
-    auto meshinfo = read_window(game_root, meshinfo_window, hash);
-    auto prefab = read_window(game_root, prefab_window, hash);
+    const auto profile = std::ranges::find_if(archive_profiles, [&](const ArchiveProfile& entry) {
+        return read_window(game_root, entry.objects, hash) && read_window(game_root, entry.levels, hash);
+    });
+    if (profile == archive_profiles.end()) {
+        return std::nullopt;
+    }
+
+    auto pami = read_window(game_root, profile->pami, hash);
+    auto meshinfo = read_window(game_root, profile->meshinfo, hash);
+    auto prefab = read_window(game_root, profile->prefab, hash);
     if (!pami || !meshinfo || !prefab) {
         return std::nullopt;
     }
