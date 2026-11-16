@@ -2048,7 +2048,8 @@ void check_owned_host()
 #ifdef PYWEL_ALMANAC_HOST_REPLAY
 namespace pywel::menu {
 
-AlmanacNativeHookState install_almanac_native_hooks(HMODULE, AlmanacNativeEntries callbacks) noexcept
+AlmanacNativeHookState install_almanac_native_hooks(
+    HMODULE, AlmanacNativeEntries callbacks, AlmanacGameBuild) noexcept
 {
     replay->wrappers = callbacks;
     return AlmanacNativeHookState::installed;

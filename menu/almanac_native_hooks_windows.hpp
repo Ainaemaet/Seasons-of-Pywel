@@ -2,6 +2,7 @@
 
 #include "almanac_frame_source_windows.hpp"
 #include "almanac_native_bridge_windows.hpp"
+#include "almanac_game_build.hpp"
 
 #include <string_view>
 
@@ -24,7 +25,8 @@ enum class AlmanacNativeHookState { idle, installing, refused, pass_through, ins
 // Every detour must forward to its retained original in pass_through.
 // A failed publication can leave a subset of the entries redirected.
 AlmanacNativeHookState install_almanac_native_hooks(
-    HMODULE plugin, AlmanacNativeEntries callbacks) noexcept;
+    HMODULE plugin, AlmanacNativeEntries callbacks,
+    AlmanacGameBuild build = AlmanacGameBuild::steam_26480954) noexcept;
 AlmanacNativeHookState almanac_native_hook_state() noexcept;
 AlmanacNativeEntries almanac_native_originals() noexcept;
 

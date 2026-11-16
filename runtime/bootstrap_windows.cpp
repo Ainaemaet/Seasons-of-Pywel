@@ -256,6 +256,32 @@ constexpr DiskDigest almanac_capture_profile{
 };
 
 
+constexpr std::streamoff updated_almanac_image_size = 335440280;
+constexpr std::array updated_almanac_windows{
+    DiskWindow{0x619f2e0, 152, 0x619fee0},  // swap-chain wrapper dispatch table
+    DiskWindow{0x6139e00, 64, 0x613aa00},  // typed direct queue dispatch table
+    DiskWindow{0x3c259d0, 38, 0x3c265d0},  // base Present dispatch and CPU counter
+    DiskWindow{0x3c25a00, 37, 0x3c26600},  // post-Present index update
+    DiskWindow{0x3bf95b0, 116, 0x3bfa1b0},  // typed queue Signal wrapper
+    DiskWindow{0x4172290, 608, 0x4172e90},  // ordinary resize and buffer reacquisition
+    DiskWindow{0x4172770, 979, 0x4173370},  // creation entry through the native chain query
+    DiskWindow{0x4172b43, 1017, 0x4173743},  // creation completion and native bool return
+    DiskWindow{0x619f3f8, 16, 0x619fff8},  // IID used for the native chain query
+    DiskWindow{0x4172070, 36, 0x4172c70},  // destructor and direct teardown call
+    DiskWindow{0x4172f40, 588, 0x4173b40},  // complete direct teardown wrapper
+    DiskWindow{0x3c4e44c, 25, 0x3c4f04c},  // owner and mode-one dispatch
+    DiskWindow{0x4173190, 607, 0x4173d90},  // Present, Signal and wrapper tail
+    DiskWindow{0x313f527, 72, 0x3140127},  // XInput state call and returned packet comparison
+};
+constexpr DiskDigest updated_almanac_header{
+    0xb1, 0xdc, 0xc4, 0x8a, 0xf8, 0xeb, 0x86, 0xf3, 0x21, 0xb3, 0xa5, 0x4f, 0x37, 0xc7, 0xc2, 0xed,
+    0xde, 0x0f, 0x85, 0x69, 0xfc, 0x89, 0xca, 0xaa, 0x22, 0x59, 0x99, 0xa8, 0x52, 0x25, 0xbd, 0xa8,
+};
+constexpr DiskDigest updated_almanac_profile{
+    0xb6, 0x46, 0x0d, 0x51, 0xd6, 0x76, 0xc0, 0x12, 0x4d, 0x88, 0x60, 0xb8, 0x92, 0xa6, 0x71, 0x72,
+    0x76, 0x64, 0x59, 0x57, 0x6a, 0x3e, 0x1b, 0xb1, 0x0a, 0x6b, 0x62, 0x07, 0x40, 0x6b, 0x6f, 0x7a,
+};
+
 // Relocation-free code and name windows from the locally audited 9.7.4 proxy.
 // Windows can rewrite PE32+ ImageBase in the mapped header. Actual addresses
 // are based on the mapped allocation, so exclude only that eight-byte field.
@@ -319,6 +345,24 @@ constexpr std::array deferred_wrappers{
     DeferredWrapper{0x1fd0d, "GetSystemTimeAsFileTime"},
     DeferredWrapper{0x1fd5b, "InterlockedCompareExchange"},
     DeferredWrapper{0x1fe6c, "Sleep"},
+};
+
+// Ultimate ASI Loader 10.0.2, from the current installation. The trigger's
+// tail jump into the plugin dispatcher does not leave a return frame.
+constexpr std::array updated_loader_route_windows{
+    DiskWindow{0, 0x158, 0},
+    DiskWindow{0, 0x2a0, 0x160},  // exclude the relocatable PE ImageBase
+    DiskWindow{0, 53, 0x282e6},   // InitializeASI resolution and call
+    DiskWindow{0, 10, 0x3114e},   // dispatcher to plugin load
+    DiskWindow{0, 0x30, 0x3170b}, // deferred trigger claim and call
+    DiskWindow{0, 62, 0x327d3},   // trigger tail jump into the dispatcher
+    DiskWindow{0, 32, 0x2c890},   // GetCommandLineW wrapper
+    DiskWindow{0, 14, 0x112848},  // InitializeASI
+    DiskWindow{0, 16, 0x122db0},  // GetCommandLineW
+};
+constexpr DiskDigest updated_loader_route_profile{
+    0xe1, 0x16, 0x45, 0xe3, 0x2b, 0x30, 0xcf, 0xfd, 0xda, 0x06, 0xa0, 0x81, 0x2b, 0x5f, 0xac, 0xc1,
+    0x88, 0xf9, 0xc0, 0x61, 0x7e, 0x2c, 0x67, 0x53, 0x09, 0x0a, 0x42, 0x1d, 0xef, 0x54, 0x93, 0x94,
 };
 
 struct Hasher {
@@ -388,7 +432,7 @@ std::size_t read_current_image(void* module, std::uint64_t address, std::span<st
 
 LoadedImageStatus inspect_mapped_image(
     std::span<const DiskWindow> windows, const DiskDigest& profile, std::uint64_t image_base,
-    NativeRangeReader read, void* context)
+    NativeRangeReader read, void* context, const DiskDigest& expected_header = loaded_header_profile)
 {
     if (image_base != pinned_image_base) {
         return LoadedImageStatus::different_base;
@@ -399,7 +443,7 @@ LoadedImageStatus inspect_mapped_image(
     const auto read_window = [=](const DiskWindow& window, std::span<std::uint8_t> destination) {
         return read(context, image_base + window.rva, destination) == destination.size();
     };
-    const auto header = check_windows(loaded_header_window, loaded_header_profile, read_window);
+    const auto header = check_windows(loaded_header_window, expected_header, read_window);
     const auto result = header == HostStatus::matching_disk_profile
         ? check_windows(windows, profile, read_window) : header;
     switch (result) {
@@ -519,14 +563,38 @@ std::optional<NativeSelectedActorRetentionRoute> inspect_current_water_selected_
 }
 #endif
 
-LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context)
+bool matches_updated_almanac_file(const std::filesystem::path& image)
 {
+    if (_wcsicmp(image.filename().c_str(), L"CrimsonDesert.exe") != 0) {
+        return false;
+    }
+    std::ifstream file(image, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != updated_almanac_image_size) {
+        return false;
+    }
+    const auto read = [&file](const DiskWindow& window, std::span<std::uint8_t> destination) {
+        return file.seekg(window.offset)
+            && file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(destination.size()));
+    };
+    return check_windows(loaded_header_window, updated_almanac_header, read) == HostStatus::matching_disk_profile
+        && check_windows(updated_almanac_windows, updated_almanac_profile, read) == HostStatus::matching_disk_profile;
+}
+
+LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context,
+                                       AlmanacGameBuild build)
+{
+    if (build == AlmanacGameBuild::steam_26636972) {
+        return inspect_mapped_image(updated_almanac_windows, updated_almanac_profile, image_base,
+                                    read, context, updated_almanac_header);
+    }
     return inspect_mapped_image(almanac_capture_windows, almanac_capture_profile, image_base, read, context);
 }
 
-LoadedImageStatus inspect_current_almanac_image()
+LoadedImageStatus inspect_current_almanac_image(AlmanacGameBuild build)
 {
-    return inspect_current_image(almanac_capture_windows, almanac_capture_profile);
+    const auto module = GetModuleHandleW(nullptr);
+    return module ? inspect_almanac_image(reinterpret_cast<std::uintptr_t>(module), read_current_image, module, build)
+                  : LoadedImageStatus::unavailable_range;
 }
 
 const char* describe_host(HostStatus status) noexcept
@@ -596,13 +664,27 @@ StartupStatus inspect_startup(
 StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<void* const> frames,
                                        NativeRangeReader read, void* context)
 {
-    constexpr auto image_end = loader_route_windows.back().rva + loader_route_windows.back().bytes;
+    constexpr auto image_end = updated_loader_route_windows.back().rva + updated_loader_route_windows.back().bytes;
     if (!read || loader_base == 0 || loader_base > (std::numeric_limits<std::uint64_t>::max)() - image_end) {
         return {"proxy image unavailable"};
     }
     const auto at = [&](std::size_t index, std::uint32_t rva) {
         return reinterpret_cast<std::uintptr_t>(frames[index]) == loader_base + rva;
     };
+    const auto read_window = [&](const DiskWindow& window, std::span<std::uint8_t> bytes) {
+        return read(context, loader_base + window.rva, bytes) == bytes.size();
+    };
+    if (!frames.empty() && at(0, 0x2831a)) {
+        if (frames.size() < 4 || !at(1, 0x31157) || !at(2, 0x31733) || !at(3, 0x2c8a5)) {
+            return {"updated proxy deferred chain differs"};
+        }
+        switch (check_windows(updated_loader_route_windows, updated_loader_route_profile, read_window)) {
+        case HostStatus::matching_disk_profile: return {"GetCommandLineW", 4};
+        case HostStatus::different_profile: return {"updated proxy fingerprint differs"};
+        case HostStatus::crypto_error: return {"proxy SHA-256 unavailable"};
+        default: return {"updated proxy window unreadable"};
+        }
+    }
     if (frames.empty() || !at(0, 0x218a1)) {
         return {"initializer return differs"};
     }
@@ -632,9 +714,6 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
     if (wrapper == deferred_wrappers.end()) {
         return {"wrapper return differs"};
     }
-    const auto read_window = [&](const DiskWindow& window, std::span<std::uint8_t> bytes) {
-        return read(context, loader_base + window.rva, bytes) == bytes.size();
-    };
     switch (check_windows(loader_route_windows, loader_route_profile, read_window)) {
     case HostStatus::matching_disk_profile: return {wrapper->name, wrapper_frame + 1};
     case HostStatus::different_profile: return {"proxy fingerprint differs"};
@@ -644,16 +723,23 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
 }
 
 bool matches_almanac_startup(const StartupLoaderRoute& route, std::span<void* const> frames,
-                             std::uint64_t game_base) noexcept
+                             std::uint64_t game_base, AlmanacGameBuild build) noexcept
 {
-    constexpr std::uint64_t observed_game_return = 0x87e48e1;
-    return game_base && game_base <= UINT64_MAX - observed_game_return && route.description == "GetCommandLineW"
-        && route.origin_frame != 0 && frames.size() > route.origin_frame
-        && reinterpret_cast<std::uintptr_t>(frames[route.origin_frame]) == game_base + observed_game_return;
+    if (game_base != pinned_image_base || route.description != "GetCommandLineW"
+        || !route.origin_frame || frames.size() <= route.origin_frame) {
+        return false;
+    }
+    const auto caller = reinterpret_cast<std::uintptr_t>(frames[route.origin_frame]);
+    if (build == AlmanacGameBuild::steam_26636972) {
+        // The update uses several GetCommandLineW thunks in its entry-point
+        // section. The witnessed proxy route identifies the deferred call.
+        return caller >= game_base + 0x7ac4000 && caller < game_base + 0x14045064;
+    }
+    return caller == game_base + 0x87e48e1;
 }
 
 std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller,
-                                             bool* qualified_almanac_startup)
+                                             bool* qualified_almanac_startup, AlmanacGameBuild build)
 {
     std::ostringstream report;
     report << "loader route=";
@@ -675,7 +761,14 @@ std::string describe_current_startup_witness(std::span<void* const> frames, cons
 
     const auto game = GetModuleHandleW(nullptr);
     if (qualified_almanac_startup) {
-        *qualified_almanac_startup = matches_almanac_startup(route, frames, reinterpret_cast<std::uint64_t>(game));
+        *qualified_almanac_startup = matches_almanac_startup(route, frames, reinterpret_cast<std::uint64_t>(game), build);
+        if (*qualified_almanac_startup && build == AlmanacGameBuild::steam_26636972) {
+            MEMORY_BASIC_INFORMATION origin{};
+            *qualified_almanac_startup = VirtualQuery(frames[route.origin_frame], &origin, sizeof(origin))
+                == sizeof(origin) && origin.AllocationBase == game && origin.State == MEM_COMMIT
+                && origin.Type == MEM_IMAGE && !(origin.Protect & PAGE_GUARD)
+                && (origin.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+        }
     }
     const auto append_frame = [&](const void* frame) {
         MEMORY_BASIC_INFORMATION info{};
@@ -719,7 +812,8 @@ std::string describe_current_startup_witness(std::span<void* const> frames, cons
 
 std::string describe_startup(const StartupStatus& status)
 {
-    std::string message = describe_host(status.host);
+    std::string message = status.updated_almanac_profile
+        ? "Steam 26636972 Almanac disk profile matched" : describe_host(status.host);
     switch (status.calendar) {
     case StartupCalendarStatus::not_checked:
         break;

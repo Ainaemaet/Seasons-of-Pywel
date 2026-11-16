@@ -36,6 +36,7 @@ struct Host {
     std::uintptr_t image;
     AlmanacGeometryBytecode shaders;
     UINT attach_message;
+    AlmanacGameBuild build;
     std::uint64_t next_ticket = 1;  // creation lock
     // Only the published owner changes these, while holding its lifetime lock.
     HHOOK input_hook = nullptr;
@@ -112,7 +113,17 @@ std::uint32_t call_return(const void* address) noexcept
     if (!host || value < host->image || value - host->image > UINT32_MAX) {
         return 0;
     }
-    return static_cast<std::uint32_t>(value - host->image);
+    const auto rva = static_cast<std::uint32_t>(value - host->image);
+    if (host->build == AlmanacGameBuild::steam_26480954) {
+        return rva;
+    }
+    constexpr std::array render_returns{resize_return, 0x40f6460u, 0x40f6b0eu};
+    for (const auto known : render_returns) {
+        if (rva == known + almanac_render_shift(host->build)) {
+            return known;
+        }
+    }
+    return 0;
 }
 
 std::size_t read_current(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -821,14 +832,15 @@ bool install_window_capture() noexcept
     if (!user) return false;
     // Main-image import slots decoded by name from the pinned executable.
     // The plugin's own Win32 calls still use its separate import table.
+    const auto imports = host->image + almanac_input_import_shift(host->build);
     const std::array entries{
-        WindowsImageDispatchEntry{host->image + 0x5597970, reinterpret_cast<void*>(GetAsyncKeyState),
+        WindowsImageDispatchEntry{imports + 0x5597970, reinterpret_cast<void*>(GetAsyncKeyState),
             reinterpret_cast<void*>(game_async_key_state), reinterpret_cast<std::uint64_t>(user)},
-        WindowsImageDispatchEntry{host->image + 0x55976e0, reinterpret_cast<void*>(SetCursorPos),
+        WindowsImageDispatchEntry{imports + 0x55976e0, reinterpret_cast<void*>(SetCursorPos),
             reinterpret_cast<void*>(game_set_cursor_pos), reinterpret_cast<std::uint64_t>(user)},
-        WindowsImageDispatchEntry{host->image + 0x55976f0, reinterpret_cast<void*>(ClipCursor),
+        WindowsImageDispatchEntry{imports + 0x55976f0, reinterpret_cast<void*>(ClipCursor),
             reinterpret_cast<void*>(game_clip_cursor), reinterpret_cast<std::uint64_t>(user)},
-        WindowsImageDispatchEntry{host->image + 0x55976a0, reinterpret_cast<void*>(SetCursor),
+        WindowsImageDispatchEntry{imports + 0x55976a0, reinterpret_cast<void*>(SetCursor),
             reinterpret_cast<void*>(game_set_cursor), reinterpret_cast<std::uint64_t>(user)},
     };
     auto dispatch = std::unique_ptr<WindowsImageDispatchSlots>{
@@ -943,9 +955,13 @@ void try_install_steam_capture() noexcept {}
 
 bool install_controller_input() noexcept
 {
-    constexpr std::array<std::uint8_t, 6> expected{0xff, 0x15, 0x43, 0x10, 0x4c, 0x02};
-    std::array<std::uint8_t, expected.size()> call{};
-    if (read_current(nullptr, host->image + controller_call, call) != call.size() || call != expected) {
+    const bool updated = host->build == AlmanacGameBuild::steam_26636972;
+    const auto call_rva = updated ? 0x3140137u : controller_call;
+    constexpr std::array<std::uint8_t, 6> original_call{0xff, 0x15, 0x43, 0x10, 0x4c, 0x02};
+    constexpr std::array<std::uint8_t, 6> updated_call{0xff, 0x15, 0x93, 0x3b, 0x4d, 0x02};
+    const auto& expected = updated ? updated_call : original_call;
+    std::array<std::uint8_t, original_call.size()> call{};
+    if (read_current(nullptr, host->image + call_rva, call) != call.size() || call != expected) {
         return false;
     }
     const auto system = GetModuleHandleW(L"XInput1_4.dll");
@@ -962,7 +978,7 @@ bool install_controller_input() noexcept
     }
 
     const auto native = GetProcAddress(system, "XInputGetState");
-    const auto slot = host->image + controller_slot;
+    const auto slot = host->image + controller_slot + almanac_input_import_shift(host->build);
     if (!native) {
         return false;
     }
@@ -1003,7 +1019,7 @@ void report_almanac_draw_failure(const char* step, std::int32_t result) noexcept
     log_runtime(RuntimeEvent::draw_failure, line);
 }
 
-AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
+AlmanacNativeHookState start_native_almanac(HMODULE plugin, AlmanacGameBuild build) noexcept
 {
     if (!plugin || host) {
         return almanac_native_hook_state();
@@ -1021,11 +1037,12 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin) noexcept
     if (!attach_message) {
         return AlmanacNativeHookState::refused;
     }
-    host = new (std::nothrow) Host{plugin, base, code, attach_message};
+    host = new (std::nothrow) Host{plugin, base, code, attach_message, build};
     if (!host) {
         return AlmanacNativeHookState::refused;
     }
-    const auto state = install_almanac_native_hooks(plugin, {native_create, native_present, native_resize, native_teardown});
+    const auto state = install_almanac_native_hooks(
+        plugin, {native_create, native_present, native_resize, native_teardown}, build);
     if (state == AlmanacNativeHookState::refused) {
         delete host;
         host = nullptr;

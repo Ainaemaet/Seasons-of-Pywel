@@ -50,7 +50,8 @@ void WINAPI teardown_original(void* receiver)
 
 namespace pywel::menu {
 
-AlmanacNativeHookState install_almanac_native_hooks(HMODULE plugin, AlmanacNativeEntries callbacks) noexcept
+AlmanacNativeHookState install_almanac_native_hooks(
+    HMODULE plugin, AlmanacNativeEntries callbacks, AlmanacGameBuild) noexcept
 {
     ++installs;
     valid &= plugin == GetModuleHandleW(nullptr) && callbacks.create && callbacks.present

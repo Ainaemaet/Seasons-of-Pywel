@@ -49,6 +49,8 @@ bool empty(AlmanacNativeEntries entries) noexcept
 }
 
 constexpr std::array<std::uintptr_t, 4> rvas{0x40f5fb0, 0x40f69d0, 0x40f5ad0, 0x40f6780};
+constexpr std::array<std::uintptr_t, 4> updated_rvas{0x4173370, 0x4173d90, 0x4172e90, 0x4173b40};
+pywel::AlmanacGameBuild expected_build = pywel::AlmanacGameBuild::steam_26480954;
 
 HRESULT STDMETHODCALLTYPE create_sdk(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**) { return E_FAIL; }
@@ -126,8 +128,9 @@ bool check_dxgi()
 
 }  // namespace
 
-LoadedImageStatus pywel::inspect_current_almanac_image()
+LoadedImageStatus pywel::inspect_current_almanac_image(AlmanacGameBuild build)
 {
+    valid &= build == expected_build;
     return scenario == Scenario::wrong_image
         ? LoadedImageStatus::different_profile : LoadedImageStatus::matching_profile;
 }
@@ -165,7 +168,8 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
         *original = entry;
         return MH_OK;
     }
-    valid &= entry == target(rvas[index]) && callback == callbacks[index];
+    const auto& expected = expected_build == pywel::AlmanacGameBuild::steam_26636972 ? updated_rvas : rvas;
+    valid &= entry == target(expected[index]) && callback == callbacks[index];
     *original = originals[index];
     return MH_OK;
 }
@@ -173,7 +177,8 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
 extern "C" MH_STATUS WINAPI MH_QueueEnableHook(void* entry)
 {
     const auto index = queues++;
-    valid &= creates == rvas.size() && index < rvas.size() && entry == target(rvas[index]);
+    const auto& expected = expected_build == pywel::AlmanacGameBuild::steam_26636972 ? updated_rvas : rvas;
+    valid &= creates == expected.size() && index < expected.size() && entry == target(expected[index]);
     if (scenario == Scenario::staging_failure && index == 3) {
         return MH_ERROR_NOT_CREATED;
     }
@@ -242,6 +247,8 @@ int main(int argc, char** argv)
         scenario = Scenario::sdk_success;
     } else if (mode == "sdk-failure") {
         scenario = Scenario::sdk_failure;
+    } else if (mode == "updated") {
+        expected_build = pywel::AlmanacGameBuild::steam_26636972;
     } else if (mode != "success") {
         return 2;
     }
@@ -250,9 +257,9 @@ int main(int argc, char** argv)
     const AlmanacNativeEntries callbacks{create_callback,
         scenario == Scenario::incomplete_callbacks ? nullptr : present_callback, resize_callback, teardown_callback};
     valid &= almanac_native_hook_state() == State::idle && empty(almanac_native_originals());
-    const auto state = install_almanac_native_hooks(module, callbacks);
+    const auto state = install_almanac_native_hooks(module, callbacks, expected_build);
     valid &= state == almanac_native_hook_state()
-        && install_almanac_native_hooks(module, callbacks) == state;
+        && install_almanac_native_hooks(module, callbacks, expected_build) == state;
     const auto originals = almanac_native_originals();
     if (scenario == Scenario::wrong_image || scenario == Scenario::incomplete_callbacks) {
         valid &= state == State::refused && initializes == 0 && creates == 0

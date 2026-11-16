@@ -84,23 +84,35 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
             if (status.climate_capture == pywel::HostStatus::matching_disk_profile) {
                 status.climate_image = pywel::inspect_current_climate_image();
             }
-            if (status.host == pywel::HostStatus::matching_disk_profile) {
+            const bool original_build = status.host == pywel::HostStatus::matching_disk_profile;
+            if (original_build) {
                 status.field_image = pywel::inspect_current_field_image();
+            }
+#ifdef PYWEL_NATIVE_ALMANAC
+            status.updated_almanac_profile = !original_build && pywel::matches_updated_almanac_file(host);
+#endif
+            if (original_build || status.updated_almanac_profile) {
+                const auto build = original_build ? pywel::AlmanacGameBuild::steam_26480954
+                                                  : pywel::AlmanacGameBuild::steam_26636972;
                 std::array<void*, 16> stack{};
                 const auto count = CaptureStackBackTrace(0, static_cast<DWORD>(stack.size()), stack.data(), nullptr);
                 const auto captured = std::span(stack).first(count);
                 bool qualified_almanac_startup = false;
                 status.startup_witness = pywel::describe_current_startup_witness(
-                    captured, _ReturnAddress(), &qualified_almanac_startup);
+                    captured, _ReturnAddress(), &qualified_almanac_startup, build);
 #ifdef PYWEL_NAS_WATER_READER
-                status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
-                    ? pywel::start_nas_water_reader(host.parent_path().parent_path())
-                    : "deferred startup route differs";
+                if (original_build) {
+                    status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
+                        ? pywel::start_nas_water_reader(host.parent_path().parent_path())
+                        : "deferred startup route differs";
+                } else {
+                    status.nas_water_status = "game update requires water requalification";
+                }
 #endif
 #ifdef PYWEL_NATIVE_ALMANAC
                 using pywel::menu::AlmanacNativeHookState;
                 if (qualified_almanac_startup) {
-                    const auto result = pywel::menu::start_native_almanac(self);
+                    const auto result = pywel::menu::start_native_almanac(self, build);
                     status.almanac_status = result == AlmanacNativeHookState::installed ? "waiting for direct swap chain"
                         : result == AlmanacNativeHookState::pass_through ? "hooks forwarding only" : "hooks refused";
                 } else {

@@ -94,10 +94,10 @@ bool belongs_to_plugin(HMODULE plugin, const void* callback) noexcept
         reinterpret_cast<LPCWSTR>(callback), &owner) && owner == plugin;
 }
 
-bool matching_image() noexcept
+bool matching_image(AlmanacGameBuild build) noexcept
 {
     try {
-        return inspect_current_almanac_image() == LoadedImageStatus::matching_profile;
+        return inspect_current_almanac_image(build) == LoadedImageStatus::matching_profile;
     } catch (...) {
         return false;
     }
@@ -146,7 +146,8 @@ AlmanacNativeEntries almanac_native_originals() noexcept
     return {};
 }
 
-AlmanacNativeHookState install_almanac_native_hooks(HMODULE plugin, AlmanacNativeEntries callbacks) noexcept
+AlmanacNativeHookState install_almanac_native_hooks(
+    HMODULE plugin, AlmanacNativeEntries callbacks, AlmanacGameBuild build) noexcept
 {
     auto expected = AlmanacNativeHookState::idle;
     if (!hook_state.compare_exchange_strong(expected, AlmanacNativeHookState::installing)) {
@@ -156,7 +157,7 @@ AlmanacNativeHookState install_almanac_native_hooks(HMODULE plugin, AlmanacNativ
     const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     const std::array detours{reinterpret_cast<void*>(callbacks.create), reinterpret_cast<void*>(callbacks.present),
         reinterpret_cast<void*>(callbacks.resize), reinterpret_cast<void*>(callbacks.teardown)};
-    if (!plugin || !image || !matching_image()) {
+    if (!plugin || !image || !matching_image(build)) {
         return refuse();
     }
     for (auto* callback : detours) {
@@ -176,7 +177,7 @@ AlmanacNativeHookState install_almanac_native_hooks(HMODULE plugin, AlmanacNativ
         return refuse();
     };
     for (std::size_t index = 0; index < entries.size(); ++index) {
-        entries[index] = reinterpret_cast<void*>(image + wrapper_rvas[index]);
+        entries[index] = reinterpret_cast<void*>(image + wrapper_rvas[index] + almanac_render_shift(build));
         if (MH_CreateHook(entries[index], detours[index], &trampolines[index]) != MH_OK || !trampolines[index]) {
             return discard();
         }
