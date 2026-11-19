@@ -32,6 +32,7 @@ struct Read {
 struct CleanupScope {
     water_retirement::Journal& journal;
     water_retirement::Scope scope;
+    std::uintptr_t caller;
     CleanupScope* previous;
 };
 
@@ -44,7 +45,9 @@ struct CleanupScopeGuard {
 
 }  // namespace
 
-bool matches_nas_water_retirement_image(std::uintptr_t image, NativeRangeReader provider, void* opaque) noexcept
+bool matches_nas_water_retirement_image(
+    std::uintptr_t image, NativeRangeReader provider, void* opaque,
+    const NativeNasWaterRetirementSites& sites) noexcept
 {
     const Read read{provider, opaque};
     constexpr std::array<std::uint8_t, 16> owner_remove{
@@ -53,24 +56,24 @@ bool matches_nas_water_retirement_image(std::uintptr_t image, NativeRangeReader 
     constexpr std::array<std::uint8_t, 16> destroy{
         0x44,0x89,0x4c,0x24,0x20,0x44,0x89,0x44,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,
     };
-    constexpr std::array<std::uint8_t, 16> cold{
-        0x40,0x53,0x48,0x83,0xec,0x40,0x49,0x89,0xc9,0x48,0x8d,0x44,0x24,0x30,0x48,0x89,
-    };
-    constexpr std::array<std::uint8_t, 16> summer{
-        0x48,0x89,0x5c,0x24,8,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,
-    };
     constexpr std::array<std::uint8_t, 6> cleanup_call{0xff,0x90,0xb8,3,0,0};
-    constexpr std::array<std::uint8_t, 5> cold_jump{0xe9,0x6b,0xe7,0xf0,0x0c};
-    constexpr std::array<std::uint8_t, 5> summer_jump{0xe9,0xfb,0x81,0xf6,0x0c};
+    const auto jump = [](std::uintptr_t entry, std::uintptr_t body) {
+        const auto relative = static_cast<std::uint32_t>(body - entry - 5);
+        return std::array<std::uint8_t, 5>{0xe9, static_cast<std::uint8_t>(relative),
+            static_cast<std::uint8_t>(relative >> 8), static_cast<std::uint8_t>(relative >> 16),
+            static_cast<std::uint8_t>(relative >> 24)};
+    };
     return range(image, 0x13cc4000)
-        && read.matches(image + nas_water_owner_remove_rva, owner_remove)
-        && read.matches(image + nas_water_destroy_rva, destroy)
-        && read.matches(image + nas_water_cold_cleanup_rva, cold)
-        && read.matches(image + nas_water_summer_cleanup_rva, summer)
-        && read.matches(image + water_cold_tokens::CleanupCallerRva - cleanup_call.size(), cleanup_call)
-        && read.matches(image + water_cold_tokens::ColdVtableRva + 0x3b8, image + 0x3a04150)
-        && read.matches(image + water_cold_tokens::SummerVtableRva + 0x3b8, image + 0x3a30ff0)
-        && read.matches(image + 0x3a04150, cold_jump) && read.matches(image + 0x3a30ff0, summer_jump);
+        && read.matches(image + sites.owner_remove, owner_remove)
+        && read.matches(image + sites.destroy, destroy)
+        && (!sites.destroy_world_slot || read.matches(image + sites.destroy_world_slot, image + sites.destroy))
+        && read.matches(image + sites.cold_body, sites.cold_prefix)
+        && read.matches(image + sites.summer_body, sites.summer_prefix)
+        && read.matches(image + sites.cleanup_return - cleanup_call.size(), cleanup_call)
+        && read.matches(image + sites.cold_table + 0x3b8, image + sites.cold_entry)
+        && read.matches(image + sites.summer_table + 0x3b8, image + sites.summer_entry)
+        && read.matches(image + sites.cold_entry, jump(sites.cold_entry, sites.cold_body))
+        && read.matches(image + sites.summer_entry, jump(sites.summer_entry, sites.summer_body));
 }
 
 bool copy_nas_water_destroy_tokens(
@@ -95,10 +98,14 @@ bool NativeNasWaterRetirement::prepare(
     const Api& api, const Context& context, const water_scene_lease::Lease& source,
     const water_scene_graph::Owner& collection, NativeRangeReader provider, void* opaque)
 {
+    const auto& sites = api.journal.cleanupCallerRva == nas_water_26776744_retirement.cleanup_return
+        ? nas_water_26776744_retirement : nas_water_retained_retirement;
     if (origin() != Origin::none || removal_.attempted() || !context.phase.Same(context.phase)
         || context.observerThread != context.phase.thread || context.epoch != context.phase.generation
         || api.journal.coldLayout != water_cold_tokens::Layout::SingleToken20405
-        || api.journal.cleanupCallerRva != water_cold_tokens::CleanupCallerRva) {
+        || api.journal.cleanupCallerRva != sites.cleanup_return
+        || api.journal.coldVt != api.removal.image + sites.cold_table
+        || api.journal.summerVt != api.removal.image + sites.summer_table) {
         return false;
     }
     const Read read{provider, opaque};
@@ -120,7 +127,10 @@ bool NativeNasWaterRetirement::prepare(
             || !journal_.Arm(api.journal, lineage, graph, limits)) {
             return false;
         }
+        cleanup_return_.store(sites.cleanup_return, std::memory_order_relaxed);
         tracked_scene_.store(scene, std::memory_order_release);
+    } else if (cleanup_return_.load(std::memory_order_relaxed) != sites.cleanup_return) {
+        return false;
     }
     return removal_.owned() || removal_.prepare(api.removal, context.phase, source, collection, provider, opaque);
 }
@@ -153,7 +163,7 @@ NativeNasWaterRetirement::Result NativeNasWaterRetirement::forward_owner(
             return original(opaque);
         }
         origin_.store(removal_.attempted() ? Origin::requested : Origin::native, std::memory_order_release);
-        CleanupScope nested{journal_, scope, active_cleanup};
+        CleanupScope nested{journal_, scope, cleanup_return_.load(std::memory_order_relaxed), active_cleanup};
         const CleanupScopeGuard guard(nested);
         return original(opaque);
     });
@@ -167,10 +177,10 @@ bool NativeNasWaterRetirement::observing_cleanup() noexcept
 void NativeNasWaterRetirement::collect_cleanup(
     const Context& context, std::uintptr_t attachment, std::uintptr_t return_rva)
 {
-    if (return_rva != water_cold_tokens::CleanupCallerRva) {
-        return;
-    }
     for (auto* entry = active_cleanup; entry; entry = entry->previous) {
+        if (return_rva != entry->caller) {
+            continue;
+        }
         try {
             if (entry->journal.Contains(entry->scope, attachment)) {
                 entry->journal.Collect(entry->scope, context, attachment, return_rva);

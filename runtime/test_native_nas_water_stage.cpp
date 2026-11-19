@@ -82,6 +82,7 @@ struct Fixture {
     bool current = true, source_current = true, quiescent = true, ready = true;
     bool alias = false, wrong_binding = false, lose_phase = false;
     std::uint32_t registration_add_return = nas_water_add_return;
+    const NativeNasWaterRetirementSites* retirement_sites = &nas_water_retained_retirement;
     bool wrong_add_caller = false, corrupt_copy = false, reject_add = false, skip_add = false;
     bool completion_current = true, skip_completion = false, wrong_uuid = false;
     bool move_token_during_transform = false, transform_loses_phase = false, transform_available = true;
@@ -504,29 +505,38 @@ void finish()
 void verify_pinned_image(const char* filename, bool updated)
 {
     std::ifstream exe(filename, std::ios::binary);
+    struct DiskImage {
+        std::ifstream& file;
+        std::uint32_t cleanup_adjustment;
+    } disk{exe, updated ? 0x506000u : 0x50d200u};
     const auto read_disk = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
-        auto& file = *static_cast<std::ifstream*>(context);
+        auto& image_file = *static_cast<DiskImage*>(context);
+        auto& file = image_file.file;
         file.clear();
         const auto rva = at - image;
-        const auto adjustment = rva == nas_water_cold_cleanup_rva || rva == nas_water_summer_cleanup_rva
-            ? 0x50d200 : 0xc00;
+        const auto adjustment = rva >= 0x10000000 ? image_file.cleanup_adjustment : 0xc00;
         file.seekg(static_cast<std::streamoff>(rva - adjustment));
         return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
     };
     const auto& registration = updated ? nas_water_26776744_registration : nas_water_retained_registration;
     const auto& foreign = updated ? nas_water_retained_registration : nas_water_26776744_registration;
-    need(matches_nas_water_registration_image(image, read_disk, &exe, registration),
+    need(matches_nas_water_registration_image(image, read_disk, &disk, registration),
          "pinned create, UUID, Add, completion and caller bytes");
-    need(!matches_nas_water_registration_image(image, read_disk, &exe, foreign),
+    need(!matches_nas_water_registration_image(image, read_disk, &disk, foreign),
          "other game's registration sites are refused");
+    const auto& cleanup = updated ? nas_water_26776744_retirement : nas_water_retained_retirement;
+    const auto& foreign_cleanup = updated ? nas_water_retained_retirement : nas_water_26776744_retirement;
+    need(matches_nas_water_retirement_image(image, read_disk, &disk, cleanup),
+         "pinned concrete cleanup and destruction call chain");
+    need(!matches_nas_water_retirement_image(image, read_disk, &disk, foreign_cleanup),
+         "other game's cleanup sites are refused");
     if (updated) {
-        // Only registration has been ported. The remaining transaction cases
-        // below replay the retained collision and retirement contracts in memory.
+        // The other transaction cases still use retained Scene and collision
+        // contracts in memory. Registration and cleanup are verified on disk.
         return;
     }
-    need(matches_nas_water_get_transform(image, read_disk, &exe), "pinned native world transform entry bytes");
-    need(matches_nas_water_removal_image(image, read_disk, &exe), "pinned guarded removal, queue receiver, and owner getter slot");
-    need(matches_nas_water_retirement_image(image, read_disk, &exe), "pinned concrete cleanup and destruction call chain");
+    need(matches_nas_water_get_transform(image, read_disk, &disk), "pinned native world transform entry bytes");
+    need(matches_nas_water_removal_image(image, read_disk, &disk), "pinned guarded removal, queue receiver, and owner getter slot");
 }
 
 void verify_registration(std::uint32_t add_return)
@@ -798,11 +808,14 @@ NativeNasWaterRetirement::Result terminal_owner(void* opaque)
     const std::array attachments{state.get<std::uintptr_t>(target_mesh + 0x240),
                                  state.get<std::uintptr_t>(target_mesh + 0x248)};
     state.put(target_mesh + 0x240, std::uintptr_t{0});
-    NativeNasWaterRetirement::collect_cleanup(observed, attachments.front(), water_cold_tokens::CleanupCallerRva + 1);
-    need(!state.active_retirement->status().observed, "wrong cleanup caller cannot publish tokens");
+    const auto caller = state.retirement_sites->cleanup_return;
+    const auto other = caller == nas_water_retained_retirement.cleanup_return
+        ? nas_water_26776744_retirement.cleanup_return : nas_water_retained_retirement.cleanup_return;
+    NativeNasWaterRetirement::collect_cleanup(observed, attachments.front(), other);
+    need(!state.active_retirement->status().observed, "another build's cleanup caller cannot publish tokens");
     for (const auto attachment : attachments) {
         if (attachment) {
-            NativeNasWaterRetirement::collect_cleanup(observed, attachment, water_cold_tokens::CleanupCallerRva);
+            NativeNasWaterRetirement::collect_cleanup(observed, attachment, caller);
         }
     }
     const auto journal = state.active_retirement->status();
@@ -896,12 +909,13 @@ void verify_guarded_removal()
 
 NativeNasWaterRetirement::Api retirement_api()
 {
+    const auto& sites = *f->retirement_sites;
     return {
         {image, request, removal_weak, removal_ready, removal_owner, remove_scene,
          current, removal_eligible, removal_guarded},
-        {read, retirement_current, scene_type, mesh_type, image + nas_water_cold_vtable_rva,
-         image + nas_water_summer_vtable_rva, nullptr, retirement_current,
-         water_cold_tokens::Layout::SingleToken20405, water_cold_tokens::CleanupCallerRva},
+        {read, retirement_current, scene_type, mesh_type, image + sites.cold_table,
+         image + sites.summer_table, nullptr, retirement_current,
+         water_cold_tokens::Layout::SingleToken20405, sites.cleanup_return},
     };
 }
 
@@ -1091,18 +1105,19 @@ void verify_precommit_rollback()
     }
 }
 
-void verify_retirement()
+void verify_retirement(const NativeNasWaterRetirementSites& sites)
 {
     for (const bool requested : {false, true}) {
         Fixture state;
+        state.retirement_sites = &sites;
         initialize(state);
         prepare_original_removal_fields(state);
         state.put(mesh + 0x240, cold);
         state.put(mesh + 0x248, summer);
-        state.put(cold, image + nas_water_cold_vtable_rva);
+        state.put(cold, image + sites.cold_table);
         state.put(cold + 0x1b0, cold_token);
         state.put(cold + 0x1b8, std::uint64_t{0x3f8000003f800000});
-        state.put(summer, image + nas_water_summer_vtable_rva);
+        state.put(summer, image + sites.summer_table);
         state.put(summer + 0x1b8, summer_tokens);
         state.put(summer + 0x1c0, std::uint32_t{2});
         state.put(summer_tokens, summer_token);
@@ -1113,7 +1128,13 @@ void verify_retirement()
         water_scene_graph::Owner level;
         const water_scene_graph::OwnerApi owner_api{request, current, image + 0x60eaba0};
         need(level.Acquire(owner_api, phase, state.lease, read), "retain retirement collection");
-        need(retirement.prepare(retirement_api(), retirement_phase, state.lease, level, read_range, nullptr)
+        const auto selected = retirement_api();
+        auto mixed = selected;
+        mixed.journal.summerVt = image + (sites.cleanup_return == nas_water_retained_retirement.cleanup_return
+            ? nas_water_26776744_retirement.summer_table : nas_water_retained_retirement.summer_table);
+        need(!retirement.prepare(mixed, retirement_phase, state.lease, level, read_range, nullptr),
+             "mixed cleanup profile cannot arm retirement");
+        need(retirement.prepare(selected, retirement_phase, state.lease, level, read_range, nullptr)
             && retirement.tracks(original_scene) && retirement.status().armed, "journal armed before requesting removal");
         const std::array tokens{cold_token, summer_token, summer_token + 1};
         retirement.destroyed(retirement_phase, retirement_phase, retirement_phase.world, tokens);
@@ -1244,7 +1265,8 @@ int main(int argc, char** argv)
             verify_firm_readiness();
         }
         verify_guarded_removal();
-        verify_retirement();
+        verify_retirement(nas_water_retained_retirement);
+        verify_retirement(nas_water_26776744_retirement);
         verify_precommit_rollback();
     }
     std::puts("Nas River native freeze, thaw, guarded retirement, and rollback replay passed");

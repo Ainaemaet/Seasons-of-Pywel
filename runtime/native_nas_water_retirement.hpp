@@ -3,6 +3,8 @@
 #include "native_nas_water_removal.hpp"
 #include "native_water_retirement_journal.hpp"
 
+#include <array>
+
 namespace pywel {
 
 inline constexpr std::uintptr_t nas_water_owner_remove_rva = 0x3de6500;
@@ -11,7 +13,34 @@ inline constexpr std::uintptr_t nas_water_cold_cleanup_rva = 0x109128c0;
 inline constexpr std::uintptr_t nas_water_summer_cleanup_rva = 0x109991f0;
 inline constexpr std::size_t nas_water_retirement_token_limit = 4096;
 
-bool matches_nas_water_retirement_image(std::uintptr_t image, NativeRangeReader read, void* context) noexcept;
+struct NativeNasWaterRetirementSites {
+    std::uintptr_t owner_remove, destroy, destroy_world_slot;
+    std::uintptr_t cold_table, summer_table;
+    std::uintptr_t cold_entry, summer_entry, cold_body, summer_body, cleanup_return;
+    std::array<std::uint8_t, 16> cold_prefix, summer_prefix;
+};
+
+inline constexpr NativeNasWaterRetirementSites nas_water_retained_retirement{
+    nas_water_owner_remove_rva, nas_water_destroy_rva, 0,
+    water_cold_tokens::ColdVtableRva, water_cold_tokens::SummerVtableRva,
+    0x3a04150, 0x3a30ff0, nas_water_cold_cleanup_rva, nas_water_summer_cleanup_rva,
+    water_cold_tokens::CleanupCallerRva,
+    {0x40,0x53,0x48,0x83,0xec,0x40,0x49,0x89,0xc9,0x48,0x8d,0x44,0x24,0x30,0x48,0x89},
+    {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57},
+};
+
+// The pinned 26776744 Mesh selector installs these exact Cold and Summer
+// types. Both cleanup methods preserve the retained token layout.
+inline constexpr NativeNasWaterRetirementSites nas_water_26776744_retirement{
+    0x3e68240, 0x45b84c0, 0x6160d10, 0x61161f0, 0x6116ef8,
+    0x3a82650, 0x3aaf510, 0x1093e400, 0x109e26c0, 0x3a63ea4,
+    {0x40,0x53,0x48,0x83,0xec,0x40,0x49,0x89,0xc9,0x44,0x8b,0x05,0x18,0x04,0xf5,0xfe},
+    {0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x48,0x81,0xec,0x30,0x01,0x00,0x00,0x48},
+};
+
+bool matches_nas_water_retirement_image(
+    std::uintptr_t image, NativeRangeReader read, void* context,
+    const NativeNasWaterRetirementSites& sites = nas_water_retained_retirement) noexcept;
 
 bool copy_nas_water_destroy_tokens(
     std::uintptr_t from, std::span<std::uint64_t> out, NativeRangeReader read, void* context) noexcept;
@@ -54,6 +83,7 @@ private:
     NativeNasWaterRemoval removal_;
     water_retirement::Journal journal_;
     std::atomic<std::uintptr_t> tracked_scene_{0};
+    std::atomic<std::uintptr_t> cleanup_return_{0};
     std::atomic<Origin> origin_{Origin::none};
 };
 
