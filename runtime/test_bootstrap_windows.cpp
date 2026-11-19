@@ -411,6 +411,36 @@ void verify_updated_loader_witness(const std::filesystem::path& file)
     frames.back() = reinterpret_cast<void*>(pinned_base + 0x13998000);
     require(!pywel::matches_almanac_startup(route, frames, pinned_base, AlmanacGameBuild::steam_26776744),
             "current build's import section was admitted as a startup origin");
+
+    // The player run on 26776744 used the normal directory enumeration path
+    // and the alternate GetCommandLineW deferred wrapper. Neither the plugin
+    // enumeration choice nor the proxy wrapper should disable the Almanac.
+    const auto pointer = [](std::uint32_t rva) { return reinterpret_cast<void*>(pinned_base + rva); };
+    const std::array chains{
+        std::vector{pointer(0x2831a), pointer(0x31157), pointer(0x31733), pointer(0x2c8a5), pointer(0xf34cc4c)},
+        std::vector{pointer(0x2831a), pointer(0x31157), pointer(0x2f4f8), pointer(0xf34cc4c)},
+        std::vector{pointer(0x28b32), pointer(0x28cc6), pointer(0x283d1), pointer(0x31157),
+                    pointer(0x31733), pointer(0x2c8a5), pointer(0xf34cc4c)},
+        std::vector{pointer(0x28b32), pointer(0x28cc6), pointer(0x283d1), pointer(0x31157),
+                    pointer(0x2f4f8), pointer(0xf34cc4c)},
+    };
+    for (auto chain : chains) {
+        const auto found = pywel::inspect_loader_route(pinned_base, chain, read_mapped_fixture, &fixture);
+        require(found.description == "GetCommandLineW" && found.origin_frame == chain.size() - 1
+                && pywel::matches_almanac_startup(found, chain, pinned_base, AlmanacGameBuild::steam_26776744),
+                "a legitimate enumerated plugin or alternate deferred loader route was refused");
+        for (std::size_t index = 0; index < found.origin_frame; ++index) {
+            const auto saved = chain[index];
+            chain[index] = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(saved) + 1);
+            fixture.reads = 0;
+            require(pywel::inspect_loader_route(pinned_base, chain, read_mapped_fixture, &fixture).origin_frame == 0
+                    && fixture.reads == 0, "a changed loader frame was admitted or read");
+            chain[index] = saved;
+        }
+        require(!pywel::matches_almanac_startup(found, std::span(chain).first(found.origin_frame),
+                    pinned_base, AlmanacGameBuild::steam_26776744),
+                "a deferred route without the game origin was admitted");
+    }
     frames[2] = nullptr;
     require(verify().origin_frame == 0, "invalid updated loader return admitted");
     std::cout << "Updated proxy startup route verified with per-range and return-frame refusals\n";

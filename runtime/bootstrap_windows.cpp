@@ -391,22 +391,28 @@ constexpr std::array deferred_wrappers{
     DeferredWrapper{0x1fe6c, "Sleep"},
 };
 
-// Ultimate ASI Loader 10.0.2, from the current installation. The trigger's
-// tail jump into the plugin dispatcher does not leave a return frame.
+// Ultimate ASI Loader 10.0.2, from the current installation. Both the explicit
+// plugin list and ordinary directory enumeration call InitializeASI. Its two
+// GetCommandLineW wrappers use different deferred triggers; one tail-jumps to
+// the dispatcher and leaves no intermediate return frame.
 constexpr std::array updated_loader_route_windows{
     DiskWindow{0, 0x158, 0},
     DiskWindow{0, 0x2a0, 0x160},  // exclude the relocatable PE ImageBase
     DiskWindow{0, 53, 0x282e6},   // InitializeASI resolution and call
     DiskWindow{0, 10, 0x3114e},   // dispatcher to plugin load
     DiskWindow{0, 0x30, 0x3170b}, // deferred trigger claim and call
-    DiskWindow{0, 62, 0x327d3},   // trigger tail jump into the dispatcher
+    DiskWindow{0, 0x121, 0x326f0}, // alternate trigger and dispatcher tail jump
     DiskWindow{0, 32, 0x2c890},   // GetCommandLineW wrapper
     DiskWindow{0, 14, 0x112848},  // InitializeASI
     DiskWindow{0, 16, 0x122db0},  // GetCommandLineW
+    DiskWindow{0, 27, 0x28b19},   // directory plugin InitializeASI call
+    DiskWindow{0, 5, 0x28cc1},    // directory helper to plugin load
+    DiskWindow{0, 5, 0x283cc},    // enumeration to directory helper
+    DiskWindow{0, 0x85, 0x2f480}, // alternate GetCommandLineW deferred wrapper
 };
 constexpr DiskDigest updated_loader_route_profile{
-    0xe1, 0x16, 0x45, 0xe3, 0x2b, 0x30, 0xcf, 0xfd, 0xda, 0x06, 0xa0, 0x81, 0x2b, 0x5f, 0xac, 0xc1,
-    0x88, 0xf9, 0xc0, 0x61, 0x7e, 0x2c, 0x67, 0x53, 0x09, 0x0a, 0x42, 0x1d, 0xef, 0x54, 0x93, 0x94,
+    0x73, 0xe6, 0x25, 0x2c, 0x46, 0x6c, 0x87, 0x6a, 0xef, 0x19, 0x00, 0xbd, 0xa3, 0x69, 0x0d, 0xc1,
+    0x52, 0x29, 0x59, 0xd4, 0x51, 0xb5, 0x80, 0x0d, 0xf8, 0x26, 0xb1, 0xf7, 0x23, 0x7c, 0xcc, 0x0d,
 };
 
 struct Hasher {
@@ -731,12 +737,28 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
     const auto read_window = [&](const DiskWindow& window, std::span<std::uint8_t> bytes) {
         return read(context, loader_base + window.rva, bytes) == bytes.size();
     };
-    if (!frames.empty() && at(0, 0x2831a)) {
-        if (frames.size() < 4 || !at(1, 0x31157) || !at(2, 0x31733) || !at(3, 0x2c8a5)) {
+    if (!frames.empty() && (at(0, 0x2831a) || at(0, 0x28b32))) {
+        std::size_t dispatcher = 1;
+        if (at(0, 0x28b32)) {
+            if (frames.size() < 3 || !at(1, 0x28cc6) || !at(2, 0x283d1)) {
+                return {"updated proxy directory chain differs"};
+            }
+            dispatcher = 3;
+        }
+        if (frames.size() <= dispatcher + 1 || !at(dispatcher, 0x31157)) {
+            return {"updated proxy deferred chain differs"};
+        }
+        std::size_t origin = dispatcher + 2;
+        if (at(dispatcher + 1, 0x31733)) {
+            if (frames.size() <= dispatcher + 2 || !at(dispatcher + 2, 0x2c8a5)) {
+                return {"updated proxy deferred chain differs"};
+            }
+            ++origin;
+        } else if (!at(dispatcher + 1, 0x2f4f8)) {
             return {"updated proxy deferred chain differs"};
         }
         switch (check_windows(updated_loader_route_windows, updated_loader_route_profile, read_window)) {
-        case HostStatus::matching_disk_profile: return {"GetCommandLineW", 4};
+        case HostStatus::matching_disk_profile: return {"GetCommandLineW", origin};
         case HostStatus::different_profile: return {"updated proxy fingerprint differs"};
         case HostStatus::crypto_error: return {"proxy SHA-256 unavailable"};
         default: return {"updated proxy window unreadable"};
