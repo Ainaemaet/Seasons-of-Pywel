@@ -4,6 +4,7 @@
 #include "native_water_scene_lease.hpp"
 
 #include <atomic>
+#include <array>
 #include <mutex>
 #include <optional>
 
@@ -15,7 +16,31 @@ inline constexpr std::uintptr_t nas_water_add_rva = 0x3e42640;
 inline constexpr std::uintptr_t nas_water_add_return = 0x3e400ba;
 inline constexpr std::uintptr_t nas_water_completion_rva = 0x3e42240;
 
-bool matches_nas_water_registration_image(std::uintptr_t image, NativeRangeReader read, void* context) noexcept;
+struct NativeNasWaterRegistrationSites {
+    std::uint32_t create;
+    std::uint32_t uuid;
+    std::uint32_t add;
+    std::uint32_t add_return;
+    std::uint32_t completion;
+    std::array<std::uint8_t, 16> uuid_bytes;
+};
+
+inline constexpr NativeNasWaterRegistrationSites nas_water_retained_registration{
+    nas_water_internal_create_rva, nas_water_uuid_rva, nas_water_add_rva, nas_water_add_return,
+    nas_water_completion_rva,
+    {0xe9,0xcb,0x33,0x58,0x0b,0xe9,0x42,0xa1,0x65,0x00,0x0f,0x8a,0x2a,0xcc,0x81,0x02},
+};
+
+// The new addresses are qualified offline. The live adapter also requires
+// current Scene types, collision and retirement before it can select them.
+inline constexpr NativeNasWaterRegistrationSites nas_water_26776744_registration{
+    0x3ec19b0, 0x2941ee0, 0x3ec43f0, 0x3ec1e6a, 0x3ec3ff0,
+    {0xe9,0xdb,0x03,0x3d,0x0b,0xe9,0xb5,0x80,0x3c,0xfe,0x71,0xc7,0x24,0xe9,0x7d,0x50},
+};
+
+bool matches_nas_water_registration_image(
+    std::uintptr_t image, NativeRangeReader read, void* context,
+    const NativeNasWaterRegistrationSites& sites = nas_water_retained_registration) noexcept;
 
 // The factory route is synchronous and belongs to its queue thread. The
 // completion receipt can be filled by a native worker while Add is forwarding.
@@ -35,6 +60,7 @@ public:
         std::uintptr_t image;
         water_scene_lease::Native request;
         Qualified current;
+        std::uint32_t add_return = nas_water_add_return;
     };
 
     struct Forwarding {

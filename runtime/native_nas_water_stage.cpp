@@ -173,8 +173,9 @@ bool route_begin(std::uintptr_t scene, std::uintptr_t weak, const Phase& phase)
     }
     const auto& op = *operation;
     const auto collection = op.owner->Collection(phase, op.read);
-    return collection && op.registration->begin({op.api.image, op.api.request, route_current},
-                                                {phase, scene, collection, weak});
+    return collection && op.registration->begin(
+        {op.api.image, op.api.request, route_current, op.api.registration_add_return},
+        {phase, scene, collection, weak});
 }
 
 void route_end(std::uintptr_t scene, const Phase&)

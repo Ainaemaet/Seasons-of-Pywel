@@ -49,6 +49,40 @@ constexpr std::array<std::uintptr_t, 9> dmm_rvas{
 constexpr char game_digest[] = "c94ad6c3ea54970a6d2da7a2719753210a7728a91698ed3405dd9125470ed98f";
 constexpr char dmm_digest[] = "e937b39c8ba35584e238df10ab55b26038be1a3eec434cb3c492258570edfcce";
 
+struct ReaderGameProfile {
+    const char* digest;
+    std::uintptr_t base_table;
+    std::uintptr_t package_table;
+    std::uintptr_t map_table;
+    std::array<std::uintptr_t, 14> base;
+    std::array<std::uintptr_t, 14> package;
+};
+
+constexpr std::array reader_game_profiles{
+    ReaderGameProfile{game_digest, base_table_rva, package_table_rva, map_table_rva, base_rvas, package_rvas},
+    ReaderGameProfile{
+        "dfcf5c507d09aa0e09cf9766db866fd1e7cf513b9dd7fdc72a8f121ba2d9a9d5",
+        0x5b3b350, 0x5b3b0e8, 0x5b2b700,
+        {0x15ca420, 0x4c2ba9e, 0x15cac80, 0x15caf70, 0x15cafa0, 0x15cafe0, 0x15cb040,
+         0x15cb0e0, 0x15cb0c0, 0x3a7190, 0x15cb100, 0x15cb110, 0x15ca510, 0x15ca790},
+        {0x15cbbb0, 0x15cbc50, 0x15cbfe0, 0x15cc380, 0x15cc780, 0x15cc840, 0x15cbd40,
+         0x15cb0e0, 0x15cb0c0, 0x15cbd50, 0x15cbd60, 0x15cb110, 0x15cc390, 0x15cc9a0},
+    },
+};
+
+struct ReaderDmmProfile {
+    const char* digest;
+    std::array<std::uintptr_t, reader_slots.size()> methods;
+};
+
+constexpr std::array reader_dmm_profiles{
+    ReaderDmmProfile{dmm_digest, dmm_rvas},
+    ReaderDmmProfile{
+        "ec0929a7d4697249020ae09704fb96aebdce4db4b201049598045224ec4261af",
+        {0x9970, 0x1540, 0x1620, 0x1700, 0x17e0, 0x9920, 0x9a30, 0x18c0, 0x9880},
+    },
+};
+
 struct LastError {
     DWORD value = GetLastError();
     ~LastError() { SetLastError(value); }
@@ -261,13 +295,16 @@ bool install_nas_water_reader(const NasWaterResources& resources)
     }
     const auto game = GetModuleHandleW(nullptr);
     const auto base = reinterpret_cast<std::uintptr_t>(game);
-    if (!matches_module(game, game_digest)
-        || !copy_native(base_methods.data(), reinterpret_cast<const void*>(base + base_table_rva), sizeof(base_methods))
-        || !copy_native(previous.data(), reinterpret_cast<const void*>(base + package_table_rva), sizeof(previous))) {
+    const auto profile = std::ranges::find_if(reader_game_profiles, [game](const auto& candidate) {
+        return matches_module(game, candidate.digest);
+    });
+    if (profile == reader_game_profiles.end()
+        || !copy_native(base_methods.data(), reinterpret_cast<const void*>(base + profile->base_table), sizeof(base_methods))
+        || !copy_native(previous.data(), reinterpret_cast<const void*>(base + profile->package_table), sizeof(previous))) {
         return false;
     }
     for (std::size_t i = 0; i < base_rvas.size(); ++i) {
-        if (reinterpret_cast<std::uintptr_t>(base_methods[i]) != base + base_rvas[i]) {
+        if (reinterpret_cast<std::uintptr_t>(base_methods[i]) != base + profile->base[i]) {
             return false;
         }
     }
@@ -280,28 +317,38 @@ bool install_nas_water_reader(const NasWaterResources& resources)
         reinterpret_cast<void*>(PywelNasWaterReaderSlot13),
     };
     std::uintptr_t dmm_base = 0;
+    const ReaderDmmProfile* dmm_profile = nullptr;
     for (std::size_t i = 0; i < reader_slots.size(); ++i) {
         const auto slot = reader_slots[i];
         const auto method = reinterpret_cast<std::uintptr_t>(previous[slot]);
         auto owner_image = base;
-        if (method != base + package_rvas[slot]) {
+        if (method != base + profile->package[slot]) {
             if (!dmm_base) {
                 const auto dmm = GetModuleHandleW(L"DmmRuntime.asi");
-                if (!dmm || !matches_module(dmm, dmm_digest)) {
+                if (!dmm) {
                     return false;
                 }
+                const auto found = std::ranges::find_if(reader_dmm_profiles, [dmm](const auto& candidate) {
+                    return matches_module(dmm, candidate.digest);
+                });
+                if (found == reader_dmm_profiles.end()) {
+                    return false;
+                }
+                dmm_profile = &*found;
                 dmm_base = reinterpret_cast<std::uintptr_t>(dmm);
             }
-            if (method != dmm_base + dmm_rvas[i]) {
+            if (method != dmm_base + dmm_profile->methods[i]) {
                 return false;
             }
             owner_image = dmm_base;
         }
-        published_slots[i] = {base + package_table_rva + slot * sizeof(void*), previous[slot], hooks[i], owner_image};
+        published_slots[i] = {base + profile->package_table + slot * sizeof(void*), previous[slot], hooks[i], owner_image};
     }
 
-    if (!copy_native(worker_table.data(), reinterpret_cast<const void*>(base + base_table_rva - 8), sizeof(worker_table))
-        || !copy_native(map_table.data(), reinterpret_cast<const void*>(base + map_table_rva - 8), sizeof(map_table))
+    // The copied map RTTI belongs to BasePackageResourceMap on the current
+    // image. prepare_readers supplies every method of our private map.
+    if (!copy_native(worker_table.data(), reinterpret_cast<const void*>(base + profile->base_table - 8), sizeof(worker_table))
+        || !copy_native(map_table.data(), reinterpret_cast<const void*>(base + profile->map_table - 8), sizeof(map_table))
         || !prepare_readers(resources)) {
         return false;
     }

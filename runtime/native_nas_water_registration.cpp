@@ -58,13 +58,12 @@ bool matches(Read read, std::uintptr_t address, const std::array<std::uint8_t, N
 
 }  // namespace
 
-bool matches_nas_water_registration_image(std::uintptr_t image, NativeRangeReader provider, void* context) noexcept
+bool matches_nas_water_registration_image(
+    std::uintptr_t image, NativeRangeReader provider, void* context,
+    const NativeNasWaterRegistrationSites& sites) noexcept
 {
     constexpr std::array<std::uint8_t, 16> create{
         0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x55,
-    };
-    constexpr std::array<std::uint8_t, 16> uuid{
-        0xe9,0xcb,0x33,0x58,0x0b,0xe9,0x42,0xa1,0x65,0x00,0x0f,0x8a,0x2a,0xcc,0x81,0x02,
     };
     constexpr std::array<std::uint8_t, 16> add{
         0x48,0x89,0x4c,0x24,0x08,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,
@@ -72,20 +71,24 @@ bool matches_nas_water_registration_image(std::uintptr_t image, NativeRangeReade
     constexpr std::array<std::uint8_t, 16> completion{
         0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7c,0x24,0x18,0x55,
     };
-    constexpr std::array<std::uint8_t, 5> call{0xe8,0x86,0x25,0,0};
+    const auto relative = sites.add - sites.add_return;
+    const std::array<std::uint8_t, 5> call{0xe8, static_cast<std::uint8_t>(relative),
+        static_cast<std::uint8_t>(relative >> 8), static_cast<std::uint8_t>(relative >> 16),
+        static_cast<std::uint8_t>(relative >> 24)};
     const Read read{provider, context};
     return range(image, 0x13cc4000)
-        && matches(read, image + nas_water_internal_create_rva, create)
-        && matches(read, image + nas_water_uuid_rva, uuid)
-        && matches(read, image + nas_water_add_rva, add)
-        && matches(read, image + nas_water_completion_rva, completion)
-        && matches(read, image + nas_water_add_return - call.size(), call);
+        && matches(read, image + sites.create, create)
+        && matches(read, image + sites.uuid, sites.uuid_bytes)
+        && matches(read, image + sites.add, add)
+        && matches(read, image + sites.completion, completion)
+        && matches(read, image + sites.add_return - call.size(), call);
 }
 
 bool NativeNasWaterRegistration::begin(const RouteApi& api, const Target& target)
 {
     if (active_route || !range(api.image, 0x13cc4000) || !api.request.copy || !api.request.destroy
-        || !api.request.requestVt || !api.request.sceneVt || !api.current || !target.phase.Same(target.phase)
+        || !api.request.requestVt || !api.request.sceneVt || !api.current || !api.add_return
+        || !target.phase.Same(target.phase)
         || !range(target.scene, 0x59) || !range(target.collection, 0x3e) || !range(target.weak_slot, 8)
         || !api.current(target)) {
         return false;
@@ -148,7 +151,7 @@ bool NativeNasWaterRegistration::route(
     std::uintptr_t header = 0;
     const bool candidate = range(address, request_size) && read.at(address + 0x10, header)
         && header == target_.scene + 0x28;
-    const bool exact_call = caller == api_.image + nas_water_add_return
+    const bool exact_call = caller == api_.image + api_.add_return
         && reinterpret_cast<std::uintptr_t>(manager) == target_.phase.manager;
     if (!candidate && !exact_call) {
         native.set_error(error);

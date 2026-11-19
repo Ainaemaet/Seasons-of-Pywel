@@ -81,6 +81,7 @@ struct Fixture {
     std::vector<std::uintptr_t> destroyed;
     bool current = true, source_current = true, quiescent = true, ready = true;
     bool alias = false, wrong_binding = false, lose_phase = false;
+    std::uint32_t registration_add_return = nas_water_add_return;
     bool wrong_add_caller = false, corrupt_copy = false, reject_add = false, skip_add = false;
     bool completion_current = true, skip_completion = false, wrong_uuid = false;
     bool move_token_during_transform = false, transform_loses_phase = false, transform_available = true;
@@ -408,7 +409,9 @@ std::uintptr_t create(void* manager, void* unused, const void* callback, const v
         reinterpret_cast<void*>(unrelated_request), read_range, nullptr) && get_error() == 201,
         "unrelated Add remains pass-through inside private route");
     set_error(200);
-    const auto caller = image + nas_water_add_return + (f->wrong_add_caller ? 1 : 0);
+    const auto foreign_return = f->registration_add_return == nas_water_add_return
+        ? nas_water_26776744_registration.add_return : nas_water_add_return;
+    const auto caller = image + (f->wrong_add_caller ? foreign_return : f->registration_add_return);
     const bool added = NativeNasWaterRegistration::dispatch(forwarding, caller, manager,
         reinterpret_cast<void*>(actual_request), read_range, nullptr);
     const bool should_forward = !f->wrong_add_caller && !f->corrupt_copy;
@@ -418,7 +421,7 @@ std::uintptr_t create(void* manager, void* unused, const void* callback, const v
         && f->get<std::uint32_t>(actual_request + 0x38) == 0xdeadbeef,
         "borrowed caller request remains untouched");
     set_error(200);
-    need(!NativeNasWaterRegistration::dispatch(forwarding, image + nas_water_add_return, manager,
+    need(!NativeNasWaterRegistration::dispatch(forwarding, image + f->registration_add_return, manager,
         reinterpret_cast<void*>(actual_request), read_range, nullptr) && get_error() == 200,
         "the scoped native request can be forwarded at most once");
     // The pinned factory does not branch on the Add result before destruction.
@@ -487,7 +490,9 @@ void initialize(Fixture& state)
 
 State prepare()
 {
-    return f->stage.prepare(api, phase, original_source, f->lease, f->donor, family, read_range, nullptr);
+    auto selected = api;
+    selected.registration_add_return = f->registration_add_return;
+    return f->stage.prepare(selected, phase, original_source, f->lease, f->donor, family, read_range, nullptr);
 }
 
 void finish()
@@ -496,7 +501,7 @@ void finish()
     need(f->lease.Release(phase) && f->donor.Release(phase), "release outer source and donor references");
 }
 
-void verify_pinned_image(const char* filename)
+void verify_pinned_image(const char* filename, bool updated)
 {
     std::ifstream exe(filename, std::ios::binary);
     const auto read_disk = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
@@ -508,17 +513,28 @@ void verify_pinned_image(const char* filename)
         file.seekg(static_cast<std::streamoff>(rva - adjustment));
         return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
     };
-    need(matches_nas_water_registration_image(image, read_disk, &exe), "pinned create, UUID, Add, completion and caller bytes");
+    const auto& registration = updated ? nas_water_26776744_registration : nas_water_retained_registration;
+    const auto& foreign = updated ? nas_water_retained_registration : nas_water_26776744_registration;
+    need(matches_nas_water_registration_image(image, read_disk, &exe, registration),
+         "pinned create, UUID, Add, completion and caller bytes");
+    need(!matches_nas_water_registration_image(image, read_disk, &exe, foreign),
+         "other game's registration sites are refused");
+    if (updated) {
+        // Only registration has been ported. The remaining transaction cases
+        // below replay the retained collision and retirement contracts in memory.
+        return;
+    }
     need(matches_nas_water_get_transform(image, read_disk, &exe), "pinned native world transform entry bytes");
     need(matches_nas_water_removal_image(image, read_disk, &exe), "pinned guarded removal, queue receiver, and owner getter slot");
     need(matches_nas_water_retirement_image(image, read_disk, &exe), "pinned concrete cleanup and destruction call chain");
 }
 
-void verify_registration()
+void verify_registration(std::uint32_t add_return)
 {
     using Add = NativeNasWaterRegistration::Add;
     for (unsigned scenario = 0; scenario < 6; ++scenario) {
         Fixture state;
+        state.registration_add_return = add_return;
         state.wrong_add_caller = scenario == 1;
         state.corrupt_copy = scenario == 2;
         state.reject_add = scenario == 3;
@@ -545,7 +561,7 @@ void verify_registration()
         need(state.copied_add_destroys == copies, "balance every constructed temporary request");
         need(!state.stage.submit(phase, family, read_range, nullptr), "one-shot staged candidate");
         set_error(200);
-        need(NativeNasWaterRegistration::dispatch(forwarding, image + nas_water_add_return,
+        need(NativeNasWaterRegistration::dispatch(forwarding, image + add_return,
             reinterpret_cast<void*>(phase.manager), reinterpret_cast<void*>(actual_request), read_range, nullptr)
             && get_error() == 201, "native Add forwards normally after private route exits");
         if (state.wrong_uuid) {
@@ -1205,8 +1221,9 @@ int main(int argc, char** argv)
         finish();
         need(state.ends == 1 && state.destroyed.size() == 4, "original qualified phase can unwind partial bind");
     }
-    need(argc == 2, "pinned executable argument");
-    verify_pinned_image(argv[1]);
+    const bool updated = argc == 3 && std::string_view(argv[2]) == "26776744";
+    need(argc == 2 || updated, "pinned executable argument with optional build 26776744");
+    verify_pinned_image(argv[1], updated);
     for (const auto& variant : {solid_family, thick_family, thin_family}) {
         family = variant;
         {
@@ -1219,7 +1236,8 @@ int main(int argc, char** argv)
                  "a different Firm mode cannot submit the staged graph");
             finish();
         }
-        verify_registration();
+        verify_registration(nas_water_add_return);
+        verify_registration(nas_water_26776744_registration.add_return);
         if (family.mode == 1) {
             verify_thin_readiness();
         } else {

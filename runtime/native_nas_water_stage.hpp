@@ -33,6 +33,7 @@ public:
         water_scene_graph::Api::CreateInternal create = nullptr;
         water_scene_graph::Api::Uuid uuid = nullptr;
         GetTransform get_transform = nullptr;
+        std::uint32_t registration_add_return = nas_water_add_return;
     };
 
     State prepare(const Api& api, const Phase& phase, const NativeNasWaterScene& source,

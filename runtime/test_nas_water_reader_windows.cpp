@@ -1,0 +1,190 @@
+#include "nas_water_reader_windows.cpp"
+
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+
+namespace {
+
+using namespace pywel;
+
+void need(bool value, const char* message)
+{
+    if (!value) {
+        std::fprintf(stderr, "Failed: %s\n", message);
+        std::exit(1);
+    }
+}
+
+std::vector<std::uint8_t> read(const wchar_t* path)
+{
+    std::ifstream file{std::filesystem::path(path), std::ios::binary};
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+bool tables_match(const wchar_t* path)
+{
+    const auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const auto mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!mapping) {
+        return false;
+    }
+    const auto* view = static_cast<const std::uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+    CloseHandle(mapping);
+    if (!view) {
+        return false;
+    }
+
+    constexpr std::uintptr_t preferred = 0x140000000;
+    const auto& profile = reader_game_profiles.back();
+    std::array<std::uintptr_t, 14> base_disk{}, package_disk{};
+    std::uintptr_t map_type = 0;
+    std::uint32_t descriptor = 0;
+    constexpr char expected_type[] = ".?AVBasePackageResourceMap@pa@@";
+    std::array<char, sizeof(expected_type)> type_name{};
+    const bool copied = copy_native(base_disk.data(), view + profile.base_table, sizeof(base_disk))
+        && copy_native(package_disk.data(), view + profile.package_table, sizeof(package_disk))
+        && copy_native(&map_type, view + profile.map_table - sizeof(map_type), sizeof(map_type))
+        && map_type >= preferred
+        && copy_native(&descriptor, view + map_type - preferred + 12, sizeof(descriptor))
+        && copy_native(type_name.data(), view + descriptor + 16, type_name.size())
+        && std::string_view(type_name.data(), type_name.size()) == std::string_view(expected_type, sizeof(expected_type));
+    UnmapViewOfFile(view);
+    if (!copied) {
+        return false;
+    }
+    for (std::size_t i = 0; i < base_disk.size(); ++i) {
+        if (base_disk[i] != preferred + profile.base[i] || package_disk[i] != preferred + profile.package[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::array<std::uintptr_t, 12> wanted{};
+
+std::uintptr_t forward(std::uintptr_t a, std::uintptr_t b, std::uintptr_t c, std::uintptr_t d,
+                       std::uintptr_t e, std::uintptr_t f, std::uintptr_t g, std::uintptr_t h,
+                       std::uintptr_t i, std::uintptr_t j, std::uintptr_t k, std::uintptr_t l)
+{
+    need(std::array{a, b, c, d, e, f, g, h, i, j, k, l} == wanted, "ABI integer/stack arguments");
+    return 0x123456789abcdef0;
+}
+
+double floats(std::uintptr_t a, double b, std::uintptr_t c, double d, std::uintptr_t e, double f)
+{
+    need(a == 1 && b == 2.25 && c == 3 && d == 4.5 && e == 5 && f == 6.75, "ABI XMM and stack arguments");
+    return 99.25;
+}
+
+void call(void(*method)(), std::uintptr_t a, std::uintptr_t b, std::uintptr_t c, std::uintptr_t d)
+{
+    const auto result = std::bit_cast<decltype(&forward)>(method)(a, b, c, d, 5, 6, 7, 8, 9, 10, 11, 12);
+    need(result == 0x123456789abcdef0, "ABI return");
+}
+
+#pragma section(".pywnas", read)
+__declspec(allocate(".pywnas")) constinit const std::array<decltype(&forward), 9> fixture_slots{
+    forward, forward, forward, forward, forward, forward, forward, forward, forward,
+};
+
+struct FileHandle {
+    std::array<std::uintptr_t, 4> padding{};
+    Worker* worker;
+};
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc != 6) {
+        return 2;
+    }
+    need(tables_match(argv[1]), "exact non-executing native image tables");
+    const auto pami = read(argv[3]);
+    const auto meshinfo = read(argv[4]);
+    const auto prefab = read(argv[5]);
+    const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
+    need(bool(catalog_fixture), "prepared exact catalog");
+    need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
+    need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");
+    previous.fill(reinterpret_cast<void*>(forward));
+    base_methods.fill(reinterpret_cast<void*>(forward));
+
+    const auto& owned = catalog_fixture->entries().front();
+    NativeText input{owned.logical.c_str(), static_cast<std::uint32_t>(owned.logical.size())};
+    NativeText* reference = &input;
+    const auto path = reinterpret_cast<std::uintptr_t>(&reference);
+    wanted = {1, 2, path, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    call(PywelNasWaterReaderSlot2, 1, 2, path, 4);
+    need(!activate_nas_water_reader(), "activation requires installed table");
+
+    const std::array hooks{PywelNasWaterReaderSlot2, PywelNasWaterReaderSlot3, PywelNasWaterReaderSlot4,
+        PywelNasWaterReaderSlot5, PywelNasWaterReaderSlot6, PywelNasWaterReaderSlot10, PywelNasWaterReaderSlot11,
+        PywelNasWaterReaderSlot12, PywelNasWaterReaderSlot13};
+    const auto fixture_image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    for (std::size_t i = 0; i < hooks.size(); ++i) {
+        published_slots[i] = {reinterpret_cast<std::uintptr_t>(&fixture_slots[i]),
+                             reinterpret_cast<void*>(forward), reinterpret_cast<void*>(hooks[i]), fixture_image};
+    }
+    auto foreign = published_slots;
+    foreign.front().original_image += 0x1000;
+    WindowsImageDispatchSlots wrong_owner(fixture_image, foreign);
+    need(!wrong_owner.install() && !wrong_owner.needs_restore(), "reject incorrect prior module");
+
+    WindowsImageDispatchSlots transaction(fixture_image, published_slots);
+    need(transaction.install() && transaction.needs_restore(), "nine-slot owner transaction");
+    installed = true;
+    need(activate_nas_water_reader(), "activate only after complete table install");
+
+    wanted[0] = reinterpret_cast<std::uintptr_t>(&readers[0].worker);
+    SetLastError(8123);
+    call(PywelNasWaterReaderSlot2, 1, 2, path, 4);
+    need(GetLastError() == 8123, "last-error preservation");
+    call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+
+    for (const auto& entry : catalog_fixture->entries()) {
+        input = {entry.logical.c_str(), static_cast<std::uint32_t>(entry.logical.size())};
+        auto* reader = lookup(path);
+        need(reader && reader->map.asset == &entry.resource, "exact resolved asset binding");
+        wanted[0] = entry.resource.native_alias ? 1 : reinterpret_cast<std::uintptr_t>(&reader->worker);
+        wanted[2] = entry.resource.native_alias ? reinterpret_cast<std::uintptr_t>(&reader->map.name_ref) : path;
+        call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+        if (!entry.resource.native_alias) {
+            std::uint64_t count = 0;
+            NativeText* physical = nullptr;
+            need(size_of(&reader->map, nullptr, &count) && count == entry.resource.bytes
+                 && filename(&reader->map, nullptr, &physical) && physical->data == entry.resource.path.c_str()
+                 && !no_identifier(&reader->map, nullptr, &count) && count == UINT64_MAX,
+                 "native loose reader size, path and identifier");
+        }
+    }
+
+    FileHandle handle{{}, &readers[0].worker};
+    const auto handle_value = reinterpret_cast<std::uintptr_t>(&handle);
+    wanted = {reinterpret_cast<std::uintptr_t>(&readers[0].worker), handle_value, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    for (const auto read_slot : {PywelNasWaterReaderSlot3, PywelNasWaterReaderSlot4,
+                                 PywelNasWaterReaderSlot5, PywelNasWaterReaderSlot6}) {
+        call(read_slot, 1, handle_value, 3, 4);
+    }
+    wanted[1] = 2;
+    wanted[2] = reinterpret_cast<std::uintptr_t>(&handle_value);
+    call(PywelNasWaterReaderSlot12, 1, 2, reinterpret_cast<std::uintptr_t>(&handle_value), 4);
+
+    input.length = 1024;
+    wanted = {1, 2, path, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+    previous[10] = reinterpret_cast<void*>(floats);
+    need(std::bit_cast<decltype(&floats)>(&PywelNasWaterReaderSlot10)(1, 2.25, 3, 4.5, 5, 6.75) == 99.25,
+         "forwarded floating point result");
+
+    active.store(false, std::memory_order_release);
+    need(transaction.restore() && !transaction.needs_restore(), "nine-slot restore");
+    std::puts("Verified the pinned native reader tables, all 24 catalog routes, Windows ABI, activation and slot rollback.");
+}

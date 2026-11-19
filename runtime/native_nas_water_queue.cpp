@@ -6,20 +6,8 @@
 namespace pywel {
 namespace {
 
-// The project-authored Build 199 WaterPhysics197 lineage and TLS selection.
 // Only the typed default/fallback World is admitted for this private run.
-constexpr std::uint64_t owner_global = 0x70ddac8;
-constexpr std::uint64_t context_global = 0x70dc2f0;
-constexpr std::uint64_t fallback_global = 0x71ac260;
-constexpr std::uint64_t owner_table = 0x60e16a0;
-constexpr std::uint64_t world_table = 0x60df460;
-constexpr std::uint64_t interface_table = 0x60df198;
-constexpr std::uint64_t main_thread_global = 0x6ea5c78;
 constexpr std::uint64_t queue_offset = 0x10750;
-constexpr std::uint64_t tls_initialized = 0xfa3d0;
-constexpr std::uint64_t tls_context = 0xfa3e0;
-constexpr std::uint64_t tls_depth = tls_context + 0xd4;
-constexpr std::uint64_t tls_world = tls_context + 0x98;
 constexpr std::uint64_t address_limit = 0x00007fffffff0000;
 
 bool address(std::uint64_t value, std::uint64_t bytes) noexcept
@@ -56,27 +44,30 @@ bool valid_owner(const NativeNasWaterOwner& owner) noexcept
 
 std::optional<NativeNasWaterLineage> inspect_nas_water_lineage(
     std::uint64_t image, std::uint32_t thread, std::uint64_t tls,
-    NativeRangeReader read, void* context) noexcept
+    NativeRangeReader read, void* context, const NativeNasWaterLayout& layout) noexcept
 {
     std::uint32_t main = 0;
     if (!read || !thread || !address(image, 0x13cc4000)
-        || !get(read, context, image + main_thread_global, main) || main != thread) {
+        || !get(read, context, image + layout.main_thread_global, main) || main != thread) {
         return std::nullopt;
     }
-    return inspect_nas_water_observer_lineage(image, tls, read, context);
+    return inspect_nas_water_observer_lineage(image, tls, read, context, layout);
 }
 
 std::optional<NativeNasWaterLineage> inspect_nas_water_observer_lineage(
-    std::uint64_t image, std::uint64_t tls, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image, std::uint64_t tls, NativeRangeReader read, void* context,
+    const NativeNasWaterLayout& layout) noexcept
 {
+    const std::uint64_t tls_depth = std::uint64_t{layout.tls_context} + 0xd4;
+    const std::uint64_t tls_world = std::uint64_t{layout.tls_context} + 0x98;
     std::uint32_t initialized = 0, depth = 0;
     if (!read || !address(image, 0x13cc4000) || !address(tls, tls_depth + 4)
-        || !get(read, context, tls + tls_initialized, initialized) || !(initialized & 1)
+        || !get(read, context, tls + layout.tls_initialized, initialized) || !(initialized & 1)
         || !get(read, context, tls + tls_depth, depth)) {
         return std::nullopt;
     }
 
-    const auto lineage = inspect_nas_water_default_lineage(image, read, context);
+    const auto lineage = inspect_nas_water_default_lineage(image, read, context, layout);
     if (!lineage) {
         return std::nullopt;
     }
@@ -90,29 +81,30 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_observer_lineage(
 }
 
 std::optional<NativeNasWaterLineage> inspect_nas_water_default_lineage(
-    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image, NativeRangeReader read, void* context, const NativeNasWaterLayout& layout) noexcept
 {
     if (!read || !address(image, 0x13cc4000)) {
         return std::nullopt;
     }
     NativeNasWaterLineage lineage{};
     std::uint64_t type = 0, native_context = 0, fallback = 0;
-    if (!get(read, context, image + owner_global, lineage.physics_owner)
+    if (!get(read, context, image + layout.owner_global, lineage.physics_owner)
         || !address(lineage.physics_owner, queue_offset + 8)
-        || !get(read, context, lineage.physics_owner, type) || type != image + owner_table
+        || !get(read, context, lineage.physics_owner, type) || type != image + layout.owner_table
         || !get(read, context, lineage.physics_owner + queue_offset, lineage.physics_queue)
         || !address(lineage.physics_queue, 1)
-        || !get(read, context, image + context_global, native_context) || !address(native_context, 0x68)
+        || !get(read, context, image + layout.context_global, native_context) || !address(native_context, 0x68)
         || !get(read, context, native_context + 0x60, lineage.world) || !address(lineage.world, 0x20)
-        || !get(read, context, image + fallback_global, fallback) || fallback != lineage.world
-        || !get(read, context, lineage.world, type) || type != image + world_table
-        || !get(read, context, lineage.world + 0x18, type) || type != image + interface_table) {
+        || !get(read, context, image + layout.fallback_global, fallback) || fallback != lineage.world
+        || !get(read, context, lineage.world, type) || type != image + layout.world_table
+        || !get(read, context, lineage.world + 0x18, type) || type != image + layout.interface_table) {
         return std::nullopt;
     }
     return lineage;
 }
 
-bool matches_nas_water_queue_image(std::uint64_t image, NativeRangeReader read, void* context) noexcept
+bool matches_nas_water_queue_image(
+    std::uint64_t image, NativeRangeReader read, void* context, const NativeNasWaterLayout& layout) noexcept
 {
     constexpr std::array<std::uint8_t, 16> queue{
         0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56,
@@ -120,13 +112,17 @@ bool matches_nas_water_queue_image(std::uint64_t image, NativeRangeReader read, 
     constexpr std::array<std::uint8_t, 16> drain{
         0x48, 0x89, 0x4c, 0x24, 0x08, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41,
     };
-    constexpr std::array<std::uint8_t, 5> queue_call{0xe8, 0xb0, 0x57, 0xd7, 0xff};
-    constexpr std::array<std::uint8_t, 5> drain_call{0xe8, 0xce, 0x00, 0xff, 0xff};
+    const auto call = [](std::uint32_t target, std::uint32_t after) {
+        const auto relative = target - after;
+        return std::array<std::uint8_t, 5>{0xe8,
+            static_cast<std::uint8_t>(relative), static_cast<std::uint8_t>(relative >> 8),
+            static_cast<std::uint8_t>(relative >> 16), static_cast<std::uint8_t>(relative >> 24)};
+    };
     return read && address(image, 0x13cc4000)
-        && matches(read, context, image, nas_water_queue_rva, queue)
-        && matches(read, context, image, nas_water_queue_return - 5, queue_call)
-        && matches(read, context, image, nas_water_drain_rva, drain)
-        && matches(read, context, image, nas_water_drain_return - 5, drain_call);
+        && matches(read, context, image, layout.queue, queue)
+        && matches(read, context, image, layout.queue_return - 5, call(layout.queue, layout.queue_return))
+        && matches(read, context, image, layout.drain, drain)
+        && matches(read, context, image, layout.drain_return - 5, call(layout.drain, layout.drain_return));
 }
 
 std::optional<water_pami::Phase> NativeNasWaterDonors::observe_queue(

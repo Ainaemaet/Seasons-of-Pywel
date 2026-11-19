@@ -62,7 +62,7 @@ struct Memory {
     }
 };
 
-void verify_lineage()
+void verify_lineage(const NativeNasWaterLayout& layout)
 {
     NativeNasWaterDonors startup;
     startup.close();
@@ -71,30 +71,43 @@ void verify_lineage()
     startup.close();
     need(!startup.observe_queue(first), "an unqualified drain with a retained owner must close admission");
     Memory memory;
-    memory.put(image + 0x6ea5c78, thread);
-    memory.put(tls + 0xfa3d0, std::uint32_t{1});
-    memory.put(tls + 0xfa3e0 + 0xd4, std::uint32_t{0});
-    memory.put(image + 0x70ddac8, physics);
-    memory.put(physics, image + 0x60e16a0);
+    memory.put(image + layout.main_thread_global, thread);
+    memory.put(tls + layout.tls_initialized, std::uint32_t{1});
+    memory.put(tls + layout.tls_context + 0xd4, std::uint32_t{0});
+    memory.put(image + layout.owner_global, physics);
+    memory.put(physics, image + layout.owner_table);
     memory.put(physics + 0x10750, queue);
-    memory.put(image + 0x70dc2f0, physics_context);
+    memory.put(image + layout.context_global, physics_context);
     memory.put(physics_context + 0x60, world);
-    memory.put(image + 0x71ac260, world);
-    memory.put(world, image + 0x60df460);
-    memory.put(world + 0x18, image + 0x60df198);
-    auto inspect = [&](auto id) { return inspect_nas_water_lineage(image, id, tls, Memory::read, &memory); };
+    memory.put(image + layout.fallback_global, world);
+    memory.put(world, image + layout.world_table);
+    memory.put(world + 0x18, image + layout.interface_table);
+    auto inspect = [&](auto id) { return inspect_nas_water_lineage(image, id, tls, Memory::read, &memory, layout); };
     need(inspect(thread) == first.lineage, "typed default world");
-    need(inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory) == first.lineage,
+    need(inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory, layout) == first.lineage,
          "native observer can qualify the same World without main-thread mutation rights");
     need(!inspect(thread + 1), "game main thread required");
-    need(inspect_nas_water_default_lineage(image, Memory::read, &memory) == first.lineage,
+    need(inspect_nas_water_default_lineage(image, Memory::read, &memory, layout) == first.lineage,
          "typed default world is independently observable by the Scene initializer");
-    memory.put(tls + 0xfa3e0 + 0xd4, std::uint32_t{1});
-    memory.put(tls + 0xfa3e0 + 0x98, world + 8);
+    const auto& other = layout.owner_global == nas_water_retained_layout.owner_global
+        ? nas_water_26776744_layout : nas_water_retained_layout;
+    need(!inspect_nas_water_lineage(image, thread, tls, Memory::read, &memory, other),
+         "a different executable layout cannot qualify these roots");
+    memory.put(image + layout.fallback_global, world + 8);
+    need(!inspect(thread), "published fallback and context World must agree");
+    memory.put(image + layout.fallback_global, world);
+    memory.put(physics + 0x10750, std::uint64_t{0});
+    need(!inspect(thread), "an uninitialized physics queue cannot admit changes");
+    memory.put(physics + 0x10750, queue);
+    memory.put(tls + layout.tls_initialized, std::uint32_t{0});
+    need(!inspect(thread), "uninitialized TLS cannot select a World");
+    memory.put(tls + layout.tls_initialized, std::uint32_t{1});
+    memory.put(tls + layout.tls_context + 0xd4, std::uint32_t{1});
+    memory.put(tls + layout.tls_context + 0x98, world + 8);
     need(!inspect(thread), "different TLS world refused");
-    need(!inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory),
+    need(!inspect_nas_water_observer_lineage(image, tls, Memory::read, &memory, layout),
          "native observer refuses a worker with a different selected World");
-    memory.put(tls + 0xfa3e0 + 0x98, world);
+    memory.put(tls + layout.tls_context + 0x98, world);
     need(inspect(thread) == first.lineage, "matching TLS world");
     memory.fields.erase(world + 0x18);
     need(!inspect(thread), "missing typed world interface");
@@ -276,7 +289,7 @@ void verify_both_firm_donors()
         "all retained variants release in the original drain");
 }
 
-void verify_disk(const char* name)
+void verify_disk(const char* name, const NativeNasWaterLayout& layout)
 {
     std::ifstream file(name, std::ios::binary);
     auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
@@ -286,7 +299,10 @@ void verify_disk(const char* name)
         return image_file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))
             ? out.size() : 0;
     };
-    need(matches_nas_water_queue_image(image, read, &file), "exact pinned queue and shutdown instructions");
+    need(matches_nas_water_queue_image(image, read, &file, layout), "exact pinned queue and shutdown instructions");
+    const auto& other = layout.owner_global == nas_water_retained_layout.owner_global
+        ? nas_water_26776744_layout : nas_water_retained_layout;
+    need(!matches_nas_water_queue_image(image, read, &file, other), "different build's code sites are refused");
 
 }
 
@@ -294,14 +310,15 @@ void verify_disk(const char* name)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) {
+    if (argc != 2 && (argc != 3 || std::string_view(argv[2]) != "26776744")) {
         return 2;
     }
-    verify_lineage();
+    verify_lineage(nas_water_retained_layout);
+    verify_lineage(nas_water_26776744_layout);
     verify_donors(solid);
     verify_donors(thick);
     verify_donors(thin);
     verify_both_firm_donors();
-    verify_disk(argv[1]);
+    verify_disk(argv[1], argc == 3 ? nas_water_26776744_layout : nas_water_retained_layout);
     std::puts("Verified native queue and drain code, typed World lineage, paired donors and teardown.");
 }
