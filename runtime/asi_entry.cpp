@@ -89,11 +89,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 status.field_image = pywel::inspect_current_field_image();
             }
 #ifdef PYWEL_NATIVE_ALMANAC
-            status.updated_almanac_profile = !original_build && pywel::matches_updated_almanac_file(host);
+            if (!original_build) {
+                status.updated_almanac_profile = pywel::inspect_updated_almanac_file(host);
+            }
 #endif
             if (original_build || status.updated_almanac_profile) {
-                const auto build = original_build ? pywel::AlmanacGameBuild::steam_26480954
-                                                  : pywel::AlmanacGameBuild::steam_26636972;
+                const auto build = status.updated_almanac_profile.value_or(pywel::AlmanacGameBuild::steam_26480954);
                 std::array<void*, 16> stack{};
                 const auto count = CaptureStackBackTrace(0, static_cast<DWORD>(stack.size()), stack.data(), nullptr);
                 const auto captured = std::span(stack).first(count);

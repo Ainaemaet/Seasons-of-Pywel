@@ -63,7 +63,7 @@ struct StartupStatus {
     std::optional<WaterPreferences> water_preferences{};
     std::string_view almanac_status{};
     std::string_view nas_water_status{};
-    bool updated_almanac_profile = false;
+    std::optional<AlmanacGameBuild> updated_almanac_profile{};
 };
 
 HostStatus inspect_game_file(const std::filesystem::path& image);
@@ -78,7 +78,7 @@ LoadedImageStatus inspect_field_image(std::uint64_t image_base, NativeRangeReade
 LoadedImageStatus inspect_current_field_image();
 // Fingerprint of the direct Almanac render routes. The caller still
 // needs a qualified game callback and an exclusive retirement interval.
-bool matches_updated_almanac_file(const std::filesystem::path& image);
+std::optional<AlmanacGameBuild> inspect_updated_almanac_file(const std::filesystem::path& image);
 LoadedImageStatus inspect_almanac_image(std::uint64_t image_base, NativeRangeReader read, void* context,
                                        AlmanacGameBuild build = AlmanacGameBuild::steam_26480954);
 LoadedImageStatus inspect_current_almanac_image(AlmanacGameBuild build = AlmanacGameBuild::steam_26480954);

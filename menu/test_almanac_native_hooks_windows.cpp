@@ -50,6 +50,8 @@ bool empty(AlmanacNativeEntries entries) noexcept
 
 constexpr std::array<std::uintptr_t, 4> rvas{0x40f5fb0, 0x40f69d0, 0x40f5ad0, 0x40f6780};
 constexpr std::array<std::uintptr_t, 4> updated_rvas{0x4173370, 0x4173d90, 0x4172e90, 0x4173b40};
+constexpr std::array<std::uintptr_t, 4> current_rvas{0x4177910, 0x4178330, 0x4177430, 0x41780e0};
+std::array<std::uintptr_t, 4> expected_rvas = rvas;
 pywel::AlmanacGameBuild expected_build = pywel::AlmanacGameBuild::steam_26480954;
 
 HRESULT STDMETHODCALLTYPE create_sdk(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
@@ -168,8 +170,7 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
         *original = entry;
         return MH_OK;
     }
-    const auto& expected = expected_build == pywel::AlmanacGameBuild::steam_26636972 ? updated_rvas : rvas;
-    valid &= entry == target(expected[index]) && callback == callbacks[index];
+    valid &= entry == target(expected_rvas[index]) && callback == callbacks[index];
     *original = originals[index];
     return MH_OK;
 }
@@ -177,8 +178,7 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
 extern "C" MH_STATUS WINAPI MH_QueueEnableHook(void* entry)
 {
     const auto index = queues++;
-    const auto& expected = expected_build == pywel::AlmanacGameBuild::steam_26636972 ? updated_rvas : rvas;
-    valid &= creates == expected.size() && index < expected.size() && entry == target(expected[index]);
+    valid &= creates == expected_rvas.size() && index < expected_rvas.size() && entry == target(expected_rvas[index]);
     if (scenario == Scenario::staging_failure && index == 3) {
         return MH_ERROR_NOT_CREATED;
     }
@@ -249,6 +249,10 @@ int main(int argc, char** argv)
         scenario = Scenario::sdk_failure;
     } else if (mode == "updated") {
         expected_build = pywel::AlmanacGameBuild::steam_26636972;
+        expected_rvas = updated_rvas;
+    } else if (mode == "current") {
+        expected_build = pywel::AlmanacGameBuild::steam_26776744;
+        expected_rvas = current_rvas;
     } else if (mode != "success") {
         return 2;
     }

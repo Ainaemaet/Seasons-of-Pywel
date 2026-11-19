@@ -405,6 +405,12 @@ void verify_updated_loader_witness(const std::filesystem::path& file)
     frames.back() = reinterpret_cast<void*>(pinned_base + 0x4173370);
     require(!pywel::matches_almanac_startup(route, frames, pinned_base, build),
             "render wrapper was admitted as the startup origin");
+    frames.back() = reinterpret_cast<void*>(pinned_base + 0x126a9aa0);
+    require(pywel::matches_almanac_startup(route, frames, pinned_base, AlmanacGameBuild::steam_26776744),
+            "current build's entry-point section was refused");
+    frames.back() = reinterpret_cast<void*>(pinned_base + 0x13998000);
+    require(!pywel::matches_almanac_startup(route, frames, pinned_base, AlmanacGameBuild::steam_26776744),
+            "current build's import section was admitted as a startup origin");
     frames[2] = nullptr;
     require(verify().origin_frame == 0, "invalid updated loader return admitted");
     std::cout << "Updated proxy startup route verified with per-range and return-frame refusals\n";
@@ -415,7 +421,7 @@ void verify_mapped_almanac(const std::filesystem::path& file,
 {
     using pywel::LoadedImageStatus;
     auto fixture = load_mapped_fixture(file);
-    const bool updated = build == pywel::AlmanacGameBuild::steam_26636972;
+    const bool updated = build != pywel::AlmanacGameBuild::steam_26480954;
     const auto verify = [&] {
         fixture.reads = 0;
         return pywel::inspect_almanac_image(pinned_base, read_mapped_fixture, &fixture, build);
@@ -463,12 +469,19 @@ try {
         verify_mapped_almanac(argv[2]);
         return 0;
     }
-    if (argc == 4 && std::wstring_view(argv[1]) == L"--updated-almanac") {
-        require(pywel::matches_updated_almanac_file(argv[2]), "updated Almanac disk profile was refused");
+    if (argc == 4 && (std::wstring_view(argv[1]) == L"--updated-almanac"
+                     || std::wstring_view(argv[1]) == L"--current-almanac")) {
+        const auto expected = std::wstring_view(argv[1]) == L"--current-almanac"
+            ? pywel::AlmanacGameBuild::steam_26776744 : pywel::AlmanacGameBuild::steam_26636972;
+        require(pywel::inspect_updated_almanac_file(argv[2]) == expected, "updated Almanac disk profile was refused");
         require(pywel::inspect_game_file(argv[2]) != pywel::HostStatus::matching_disk_profile,
                 "updated game was admitted to the legacy water and climate routes");
-        require(!pywel::matches_updated_almanac_file(L"unrelated.exe"), "unrelated file was admitted");
-        verify_mapped_almanac(argv[3], pywel::AlmanacGameBuild::steam_26636972);
+        require(!pywel::inspect_updated_almanac_file(L"unrelated.exe"), "unrelated file was admitted");
+        verify_mapped_almanac(argv[3], expected);
+        return 0;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--previous-almanac-mapped") {
+        verify_mapped_almanac(argv[2], pywel::AlmanacGameBuild::steam_26636972);
         return 0;
     }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--loader-mapped") {
@@ -490,6 +503,8 @@ try {
                      "   or: test_bootstrap --field-mapped <copied field image fixture>\n"
                      "   or: test_bootstrap --almanac-mapped <copied Almanac image fixture>\n"
                      "   or: test_bootstrap --updated-almanac <game executable> <copied updated Almanac fixture>\n"
+                     "   or: test_bootstrap --current-almanac <game executable> <copied current Almanac fixture>\n"
+                     "   or: test_bootstrap --previous-almanac-mapped <copied updated Almanac fixture>\n"
                      "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n"
                      "   or: test_bootstrap --updated-loader <copied updated proxy image fixture>\n"
                      "   or: test_bootstrap --water-profiles <real image> <same-size wrong image> <fixtures>\n";

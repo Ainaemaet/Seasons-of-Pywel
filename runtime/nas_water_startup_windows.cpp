@@ -84,6 +84,13 @@ constexpr std::array archive_profiles{
         {L"0015\\0.paz", 9138320, 3983, "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3"},
         {L"0000\\14.paz", 917040368, 1836, "79d6fd4d5b255b8663c8e553af70970fd041e5218b602928eafc7ccbbfcc02aa"},
     },
+    ArchiveProfile{  // Steam 26776744
+        {L"0000\\0.pamt", 0, 5295641, "e7ec57e388721b792fc3399c55cdddbd0ea3d962ae409dedc0fd0031151361d7"},
+        {L"0015\\0.pamt", 0, 8767454, "bf0893dcc7db21a024ee8eff947e3abb38e3d59e39f307ecf684cf859854b683"},
+        {L"0015\\2.paz", 525019440, 951, "3c3a8335089ea09bfd306496de80bdf7ffe1f485d9647b1060280e1223b213de"},
+        {L"0015\\0.paz", 9138320, 3983, "af84c7d6ea3a8a4287e25d45c8068f31209ecc7fbaf8211a1553837d5dd65dd3"},
+        {L"0000\\14.paz", 917040368, 1836, "79d6fd4d5b255b8663c8e553af70970fd041e5218b602928eafc7ccbbfcc02aa"},
+    },
 };
 
 constexpr std::string_view decoded_pami_sha =

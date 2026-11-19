@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <intrin.h>
 #include <memory>
@@ -20,7 +21,6 @@
 namespace pywel::menu {
 namespace {
 
-constexpr std::uint32_t controller_call = 0x30d6c87;
 constexpr std::uint32_t controller_slot = 0x5597cd0;
 constexpr std::uint32_t resize_return = 0x40f5bb3;
 constexpr std::uint32_t resize_call = 0x40f5bb0;
@@ -955,12 +955,12 @@ void try_install_steam_capture() noexcept {}
 
 bool install_controller_input() noexcept
 {
-    const bool updated = host->build == AlmanacGameBuild::steam_26636972;
-    const auto call_rva = updated ? 0x3140137u : controller_call;
-    constexpr std::array<std::uint8_t, 6> original_call{0xff, 0x15, 0x43, 0x10, 0x4c, 0x02};
-    constexpr std::array<std::uint8_t, 6> updated_call{0xff, 0x15, 0x93, 0x3b, 0x4d, 0x02};
-    const auto& expected = updated ? updated_call : original_call;
-    std::array<std::uint8_t, original_call.size()> call{};
+    const auto call_rva = almanac_controller_call(host->build);
+    std::array<std::uint8_t, 6> expected{0xff, 0x15};
+    const std::uint32_t displacement = controller_slot + almanac_input_import_shift(host->build)
+        - call_rva - static_cast<std::uint32_t>(expected.size());
+    std::memcpy(expected.data() + 2, &displacement, sizeof(displacement));
+    std::array<std::uint8_t, 6> call{};
     if (read_current(nullptr, host->image + call_rva, call) != call.size() || call != expected) {
         return false;
     }
