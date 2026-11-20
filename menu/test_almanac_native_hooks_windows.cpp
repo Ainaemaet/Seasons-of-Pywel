@@ -13,9 +13,13 @@ namespace {
 using namespace pywel;
 using namespace pywel::menu;
 
-enum class Scenario { wrong_image, incomplete_callbacks, staging_failure, publication_failure, success, sdk_success, sdk_failure };
+enum class Scenario {
+    wrong_image, incomplete_callbacks, create_failure, staging_failure, publication_failure, success, sdk_success, sdk_failure
+};
 Scenario scenario = Scenario::success;
-unsigned initializes = 0, creates = 0, queues = 0, applies = 0, releases = 0, enables = 0;
+unsigned initializes = 0, creates = 0, queues = 0, applies = 0, releases = 0, enables = 0, removes = 0;
+bool library_shared = false;
+bool season_hook_live = false;
 bool valid = true;
 
 void* target(std::uintptr_t rva) noexcept
@@ -140,13 +144,13 @@ LoadedImageStatus pywel::inspect_current_almanac_image(AlmanacGameBuild build)
 extern "C" MH_STATUS WINAPI MH_Initialize()
 {
     ++initializes;
-    return MH_OK;
+    return library_shared ? MH_ERROR_ALREADY_INITIALIZED : MH_OK;
 }
 
 extern "C" MH_STATUS WINAPI MH_Uninitialize()
 {
     ++releases;
-    valid &= empty(almanac_native_originals());
+    season_hook_live = false;
     return MH_OK;
 }
 
@@ -171,6 +175,9 @@ extern "C" MH_STATUS WINAPI MH_CreateHook(void* entry, void* callback, void** or
         return MH_OK;
     }
     valid &= entry == target(expected_rvas[index]) && callback == callbacks[index];
+    if (scenario == Scenario::create_failure && index == 2) {
+        return MH_ERROR_ALREADY_CREATED;
+    }
     *original = originals[index];
     return MH_OK;
 }
@@ -211,9 +218,12 @@ extern "C" MH_STATUS WINAPI MH_EnableHook(void* target)
     return scenario == Scenario::sdk_failure ? MH_ERROR_MEMORY_PROTECT : MH_OK;
 }
 
-extern "C" MH_STATUS WINAPI MH_RemoveHook(void*)
+extern "C" MH_STATUS WINAPI MH_RemoveHook(void* entry)
 {
-    valid = false;
+    const unsigned count = scenario == Scenario::create_failure ? 2u
+        : scenario == Scenario::staging_failure ? 4u : 0u;
+    valid &= removes < count && entry == target(expected_rvas[count - removes - 1]);
+    ++removes;
     return MH_OK;
 }
 
@@ -250,9 +260,15 @@ int main(int argc, char** argv)
     } else if (mode == "updated") {
         expected_build = pywel::AlmanacGameBuild::steam_26636972;
         expected_rvas = updated_rvas;
-    } else if (mode == "current") {
+    } else if (mode == "current" || mode == "shared" || mode == "shared-stage" || mode == "shared-create") {
         expected_build = pywel::AlmanacGameBuild::steam_26776744;
         expected_rvas = current_rvas;
+        library_shared = season_hook_live = mode != "current";
+        if (mode == "shared-stage") {
+            scenario = Scenario::staging_failure;
+        } else if (mode == "shared-create") {
+            scenario = Scenario::create_failure;
+        }
     } else if (mode != "success") {
         return 2;
     }
@@ -265,15 +281,19 @@ int main(int argc, char** argv)
     valid &= state == almanac_native_hook_state()
         && install_almanac_native_hooks(module, callbacks, expected_build) == state;
     const auto originals = almanac_native_originals();
+    valid &= releases == 0 && season_hook_live == library_shared;
     if (scenario == Scenario::wrong_image || scenario == Scenario::incomplete_callbacks) {
         valid &= state == State::refused && initializes == 0 && creates == 0
-            && queues == 0 && applies == 0 && releases == 0 && empty(originals);
+            && queues == 0 && applies == 0 && removes == 0 && empty(originals);
+    } else if (scenario == Scenario::create_failure) {
+        valid &= state == State::refused && initializes == 1 && creates == 3
+            && queues == 0 && applies == 0 && removes == 2 && empty(originals);
     } else if (scenario == Scenario::staging_failure) {
         valid &= state == State::refused && initializes == 1 && creates == 4
-            && queues == 4 && applies == 0 && releases == 1 && empty(originals);
+            && queues == 4 && applies == 0 && removes == 4 && empty(originals);
     } else {
         valid &= state == (scenario == Scenario::publication_failure ? State::pass_through : State::installed)
-            && initializes == 1 && creates == 4 && queues == 4 && applies == 1 && releases == 0
+            && initializes == 1 && creates == 4 && queues == 4 && applies == 1 && removes == 0
             && retained(originals);
     }
 

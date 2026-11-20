@@ -165,20 +165,28 @@ AlmanacNativeHookState install_almanac_native_hooks(
             return refuse();
         }
     }
-    if (MH_Initialize() != MH_OK) {
+    const auto init = MH_Initialize();
+    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
         return refuse();
     }
 
     std::array<void*, wrapper_rvas.size()> entries{};
     std::array<void*, wrapper_rvas.size()> trampolines{};
-    const auto discard = [] {
-        // No detour has been published, so no in-flight callback can reach a trampoline.
-        MH_Uninitialize();
+    std::size_t created = 0;
+    const auto discard = [&] {
+        // These detours are still disabled. Other subsystems may already have live hooks.
+        while (created != 0) {
+            MH_RemoveHook(entries[--created]);
+        }
         return refuse();
     };
     for (std::size_t index = 0; index < entries.size(); ++index) {
         entries[index] = reinterpret_cast<void*>(image + wrapper_rvas[index] + almanac_render_shift(build));
-        if (MH_CreateHook(entries[index], detours[index], &trampolines[index]) != MH_OK || !trampolines[index]) {
+        if (MH_CreateHook(entries[index], detours[index], &trampolines[index]) != MH_OK) {
+            return discard();
+        }
+        ++created;
+        if (!trampolines[index]) {
             return discard();
         }
     }
