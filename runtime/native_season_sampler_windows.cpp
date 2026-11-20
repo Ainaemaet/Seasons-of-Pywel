@@ -45,6 +45,7 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
     if (!forward || !forward(grid, position, result)) {
         return false;
     }
+    const auto original_error = GetLastError();
     try {
         const auto& selection = current_selection();
         if (selection.reading
@@ -61,6 +62,7 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
     } catch (...) {
         // The original sampler already returned a valid result.
     }
+    SetLastError(original_error);
     return true;
 }
 

@@ -5,7 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -102,7 +102,7 @@ try {
     require(argc == 2, "pass the climate sampler windows copied from the pinned executable");
     std::ifstream fixture(argv[1], std::ios::binary);
     std::vector<Range> windows;
-    for (const auto [rva, size] : std::array<std::pair<std::uint32_t, std::size_t>, 5>{{
+    for (const auto& [rva, size] : std::array<std::pair<std::uint32_t, std::size_t>, 5>{{
         {0x2931bd0, 31}, {0x29321da, 55}, {0x2932317, 33}, {0xdcd2f7a, 16}, {0xd0220a0, 4}
     }}) {
         auto& bytes = windows.emplace_back(Range{image + rva, std::vector<std::uint8_t>(size)}).bytes;
