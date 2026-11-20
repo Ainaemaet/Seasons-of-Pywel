@@ -1,5 +1,6 @@
 #include "native_clock.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -10,13 +11,40 @@ namespace {
 
 constexpr std::uint8_t terminal_phase = 0x18;
 constexpr std::uint16_t unselected_index = 0xffff;
-constexpr std::uint32_t selection_return = 0x85724e;
-constexpr std::uint32_t clear_return = 0x85711c;
-constexpr std::uint32_t producer_time_return = 0xb4091d;
-constexpr std::uint32_t owner_producer_return = 0xa2f4ad;
-constexpr std::uint64_t client_field_vtable = 0x594db40;
-constexpr std::uint32_t alternate_return = 0x965263e;
 constexpr std::uint64_t pinned_image_base = 0x140000000;
+
+struct StoreStack {
+    std::uint16_t transition_offset, field_return, helper_return, saved_controller, helper_controller;
+    std::uint32_t call_return, transition_helper_return;
+};
+
+struct FieldClockLayout {
+    std::uint32_t field_vtable;
+    std::uint16_t owner_wrapper, controller_wrapper, controller_phase;
+    std::uint16_t transition_return, transition_saved_context, selection_index;
+    std::uint32_t producer_time_return, owner_producer_return;
+    StoreStack select, clear;
+    std::array<std::uint32_t, 5> alternate_returns;
+};
+
+constexpr FieldClockLayout retained_clock{
+    0x594db40, 0x1260, 0xc0, 0x15c, 0x1e8, 0x1c0, 0x820, 0xb4091d, 0xa2f4ad,
+    {0x9e0, 0x908, 0x9d8, 0x900, 0x9b0, 0x85724e, 0x8560fe},
+    {0x130, 0x88, 0x128, 0x70, 0xf8, 0x85711c, 0x85606e},
+    {0x965263e},
+};
+
+constexpr FieldClockLayout steam_26776744_clock{
+    0x59ce8a8, 0x1268, 0x1b0, 0x24c, 0x1d8, 0x1b0, 0x818, 0xb783ed, 0xa6030d,
+    {0x9f0, 0x908, 0x9e8, 0x8d0, 0x9c0, 0x8843c2, 0x88316e},
+    {0x130, 0x88, 0x128, 0x70, 0xf8, 0x88428c, 0x8830e2},
+    {0xcb933f, 0xcf08f7, 0xd64983, 0xe243b9, 0x94cf9ae},
+};
+
+constexpr const FieldClockLayout& clock_layout(NativeFieldClockBuild build) noexcept
+{
+    return build == NativeFieldClockBuild::steam_26776744 ? steam_26776744_clock : retained_clock;
+}
 
 struct FieldRouteSample {
     ClientFieldOwnerRoute route{};
@@ -24,13 +52,13 @@ struct FieldRouteSample {
     std::uint16_t previous_index = 0, index = 0;
     std::uint8_t phase = 0;
 
-    bool matches(std::uint64_t image_base) const noexcept
+    bool matches(std::uint64_t image_base, std::uint32_t field_vtable) const noexcept
     {
         return route.frame_owner != 0 && route.controller != 0 && route.producer != 0
             && route.wrapper != 0 && route.field != 0 && controller_wrapper == route.wrapper
             && producer_controller == route.controller && producer_wrapper == route.wrapper
-            && image_base != 0 && image_base <= std::numeric_limits<std::uint64_t>::max() - client_field_vtable
-            && field_table == image_base + client_field_vtable;
+            && image_base != 0 && image_base <= std::numeric_limits<std::uint64_t>::max() - field_vtable
+            && field_table == image_base + field_vtable;
     }
 
     bool operator==(const FieldRouteSample&) const = default;
@@ -54,25 +82,28 @@ struct FieldRangeReader {
 };
 
 std::optional<FieldRouteSample> copy_field_route(
-    std::uint64_t image_base, const NativeClientFrameCall& call, const FieldRangeReader& reader) noexcept
+    std::uint64_t image_base, const NativeClientFrameCall& call, const FieldRangeReader& reader,
+    NativeFieldClockBuild build) noexcept
 {
+    const auto sites = native_field_clock_sites(build);
+    const auto& layout = clock_layout(build);
     FieldRouteSample sample;
     auto& route = sample.route;
     if (!reader.copy(call.frame_context, 0x28, route.frame_owner)
-        || (call.call_rva == native_field_owner_update_call && route.frame_owner != call.receiver)
+        || (call.call_rva == sites.owner_update_call && route.frame_owner != call.receiver)
         || !reader.copy(route.frame_owner, 0x11c0, route.controller)
-        || (call.call_rva == native_field_transition_call && route.controller != call.receiver)
+        || (call.call_rva == sites.transition_call && route.controller != call.receiver)
         || !reader.copy(route.frame_owner, 0x11a0, route.producer)
-        || !reader.copy(route.frame_owner, 0x1260, route.wrapper)
-        || !reader.copy(route.controller, 0xc0, sample.controller_wrapper)
+        || !reader.copy(route.frame_owner, layout.owner_wrapper, route.wrapper)
+        || !reader.copy(route.controller, layout.controller_wrapper, sample.controller_wrapper)
         || !reader.copy(route.producer, 0x18, sample.producer_controller)
         || !reader.copy(route.producer, 0x20, sample.producer_wrapper)
         || !reader.copy(route.wrapper, 0, route.field)
         || !reader.copy(route.field, 0, sample.field_table)
-        || !sample.matches(image_base)
+        || !sample.matches(image_base, layout.field_vtable)
         || !reader.copy(route.field, 0x2b8, sample.previous_index)
         || !reader.copy(route.field, 0x2ba, sample.index)
-        || !reader.copy(route.controller, 0x15c, sample.phase)) {
+        || !reader.copy(route.controller, layout.controller_phase, sample.phase)) {
         return std::nullopt;
     }
     return sample;
@@ -92,7 +123,7 @@ bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept
 std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
     std::uint32_t write_rva, std::uint64_t owner, std::uint16_t index) noexcept
 {
-    if (write_rva != native_field_selection_store) {
+    if (write_rva != native_field_clock_sites(build_).selection_store) {
         return std::nullopt;
     }
     selection_.reset();
@@ -106,7 +137,7 @@ std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
 
 void ClientFieldCollector::observe_clear(std::uint32_t write_rva, const ClientFieldSelection& selection) noexcept
 {
-    if (write_rva == native_field_clear_store) {
+    if (write_rva == native_field_clock_sites(build_).clear_store) {
         retire(selection);
     }
 }
@@ -118,12 +149,13 @@ bool ClientFieldCollector::observe_completion(
     if (!tracks(selection)) {
         return false;
     }
-    if (write_rva == native_field_alternate_store
-        || (write_rva == native_field_completion_store && (complete_ || before != 0x17 || after != terminal_phase))) {
+    const auto sites = native_field_clock_sites(build_);
+    if (write_rva == sites.alternate_store
+        || (write_rva == sites.completion_store && (complete_ || before != 0x17 || after != terminal_phase))) {
         retire(selection);
         return false;
     }
-    if (write_rva != native_field_completion_store) {
+    if (write_rva != sites.completion_store) {
         return false;
     }
     complete_ = true;
@@ -167,7 +199,7 @@ std::optional<NativeFieldCapture> ClientFieldCollector::capture(
     if (!is_qualified_native_field(result)) {
         return std::nullopt;
     }
-    if (clock && clock->selection == before.selection && clock->write_rva == native_field_clock_store
+    if (clock && clock->selection == before.selection && clock->write_rva == native_field_clock_sites(build_).clock_store
         && decode_native_field_time(clock->record)) {
         result.registered_time = clock->record;
     }
@@ -175,16 +207,19 @@ std::optional<NativeFieldCapture> ClientFieldCollector::capture(
 }
 
 ClientFieldFrame::ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,
-                                   std::uint16_t index, std::uint8_t phase) noexcept
-    : route_(route), previous_index_(previous_index), index_(index), phase_(phase)
+                                   std::uint16_t index, std::uint8_t phase, NativeFieldClockBuild build) noexcept
+    : route_(route), previous_index_(previous_index), index_(index), phase_(phase), build_(build)
 {
 }
 
-std::optional<ClientFieldFrame> ClientFieldFrame::admit(const NativeClientFieldCopy& copy) noexcept
+std::optional<ClientFieldFrame> ClientFieldFrame::admit(
+    const NativeClientFieldCopy& copy, NativeFieldClockBuild build) noexcept
 {
     using native_bytes::present;
     using native_bytes::value_at;
-    if (!present(copy.frame_owner, 0x1268) || !present(copy.controller, 0x15d)
+    const auto& layout = clock_layout(build);
+    if (!present(copy.frame_owner, std::size_t{layout.owner_wrapper} + sizeof(std::uint64_t))
+        || !present(copy.controller, std::size_t{layout.controller_phase} + 1)
         || !present(copy.time_producer, 0x28) || !present(copy.wrapper, 8) || !present(copy.field, 0x2bc)) {
         return std::nullopt;
     }
@@ -194,38 +229,40 @@ std::optional<ClientFieldFrame> ClientFieldFrame::admit(const NativeClientFieldC
     const auto field = copy.field.bytes;
     const FieldRouteSample sample{
         {copy.frame_owner.address, value_at<std::uint64_t>(owner, 0x11c0), value_at<std::uint64_t>(owner, 0x11a0),
-         value_at<std::uint64_t>(owner, 0x1260), value_at<std::uint64_t>(copy.wrapper.bytes, 0)},
-        value_at<std::uint64_t>(controller, 0xc0), value_at<std::uint64_t>(producer, 0x18),
+         value_at<std::uint64_t>(owner, layout.owner_wrapper), value_at<std::uint64_t>(copy.wrapper.bytes, 0)},
+        value_at<std::uint64_t>(controller, layout.controller_wrapper), value_at<std::uint64_t>(producer, 0x18),
         value_at<std::uint64_t>(producer, 0x20), value_at<std::uint64_t>(field, 0),
-        value_at<std::uint16_t>(field, 0x2b8), value_at<std::uint16_t>(field, 0x2ba), controller[0x15c]
+        value_at<std::uint16_t>(field, 0x2b8), value_at<std::uint16_t>(field, 0x2ba), controller[layout.controller_phase]
     };
     const ClientFieldOwnerRoute expected{copy.frame_owner.address, copy.controller.address, copy.time_producer.address,
                                          copy.wrapper.address, copy.field.address};
-    if (sample.route != expected || !sample.matches(copy.image_base)) {
+    if (sample.route != expected || !sample.matches(copy.image_base, layout.field_vtable)) {
         return std::nullopt;
     }
-    return ClientFieldFrame(sample.route, sample.previous_index, sample.index, sample.phase);
+    return ClientFieldFrame(sample.route, sample.previous_index, sample.index, sample.phase, build);
 }
 
 std::optional<ClientFieldFrame> ClientFieldFrame::copy_from_call(
-    std::uint64_t image_base, const NativeClientFrameCall& call, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image_base, const NativeClientFrameCall& call, NativeRangeReader read, void* context,
+    NativeFieldClockBuild build) noexcept
 {
+    const auto sites = native_field_clock_sites(build);
     if (image_base != pinned_image_base || call.receiver == 0
-        || (call.call_rva != native_field_transition_call && call.call_rva != native_field_owner_update_call)) {
+        || (call.call_rva != sites.transition_call && call.call_rva != sites.owner_update_call)) {
         return std::nullopt;
     }
     const FieldRangeReader reader{read, context};
-    const auto before = copy_field_route(image_base, call, reader);
-    if (!before || copy_field_route(image_base, call, reader) != before) {
+    const auto before = copy_field_route(image_base, call, reader, build);
+    if (!before || copy_field_route(image_base, call, reader, build) != before) {
         return std::nullopt;
     }
-    return ClientFieldFrame(before->route, before->previous_index, before->index, before->phase);
+    return ClientFieldFrame(before->route, before->previous_index, before->index, before->phase, build);
 }
 
 std::optional<RoutedClientFieldSelection> ClientFieldFrame::select(ClientFieldCollector& collector,
                                                                   const NativeFieldSite& site) const noexcept
 {
-    if (site.receiver != route_.field || site.return_rva != selection_return) {
+    if (collector.build() != build_ || site.receiver != route_.field || site.return_rva != clock_layout(build_).select.call_return) {
         return std::nullopt;
     }
     const auto selected = collector.observe_selection(site.write_rva, route_.field, index_);
@@ -235,7 +272,8 @@ std::optional<RoutedClientFieldSelection> ClientFieldFrame::select(ClientFieldCo
 void ClientFieldFrame::clear(ClientFieldCollector& collector, const NativeFieldSite& site,
                              const RoutedClientFieldSelection& selected) const noexcept
 {
-    if (site.receiver == route_.field && site.return_rva == clear_return && selected.route == route_
+    if (collector.build() == build_ && site.receiver == route_.field && site.return_rva == clock_layout(build_).clear.call_return
+        && selected.route == route_
         && selected.selection.owner == route_.field && index_ == unselected_index
         && previous_index_ == selected.selection.identity.index) {
         collector.observe_clear(site.write_rva, selected.selection);
@@ -245,8 +283,9 @@ void ClientFieldFrame::clear(ClientFieldCollector& collector, const NativeFieldS
 bool ClientFieldFrame::complete(ClientFieldCollector& collector, const NativeFieldSite& site,
                                 const RoutedClientFieldSelection& selected, std::uint8_t previous_phase) const noexcept
 {
-    if (site.receiver != route_.controller || !phase(selected)
-        || (site.write_rva == native_field_completion_store && site.return_rva != native_field_transition_return)) {
+    const auto sites = native_field_clock_sites(build_);
+    if (collector.build() != build_ || site.receiver != route_.controller || !phase(selected)
+        || (site.write_rva == sites.completion_store && site.return_rva != sites.transition_return())) {
         return false;
     }
     return collector.observe_completion(site.write_rva, selected.selection, previous_phase, phase_);
@@ -265,7 +304,8 @@ std::optional<CopiedSeasonClock> ClientFieldFrame::copy_registered_clock(
     std::uint64_t image_base, const NativeRegisteredClockStore& store, const RoutedClientFieldSelection& selected,
     NativeRangeReader read, void* context) const noexcept
 {
-    const NativeFieldSite site{store.write_rva, producer_time_return, store.field};
+    const auto& layout = clock_layout(build_);
+    const NativeFieldSite site{store.write_rva, layout.producer_time_return, store.field};
     if (image_base != pinned_image_base || selected.selection.identity.generation == 0 || store.producer_frame <= 0xe0
         || store.stack != store.producer_frame - 0xe0 || store.destination != store.producer_frame - 0x40
         || !time(site, route_.producer, selected, store.record) || !decode_native_field_time(store.record)) {
@@ -278,12 +318,12 @@ std::optional<CopiedSeasonClock> ClientFieldFrame::copy_registered_clock(
     std::uint8_t registered = 0;
     std::array<std::uint8_t, native_field_time_bytes> record{};
     if (!reader.copy(store.stack, 0x60, producer) || producer != route_.producer
-        || !reader.copy(store.stack, 0x68, return_address) || return_address != image_base + producer_time_return
+        || !reader.copy(store.stack, 0x68, return_address) || return_address != image_base + layout.producer_time_return
         || !reader.copy(store.stack, 0x70, index) || index != selected.selection.identity.index
-        || !reader.copy(store.producer_frame, 8, return_address) || return_address != image_base + owner_producer_return
+        || !reader.copy(store.producer_frame, 8, return_address) || return_address != image_base + layout.owner_producer_return
         || !reader.copy(store.producer_frame, 0x20, owner) || owner != route_.frame_owner
         || !reader.copy(store.producer_frame, 0xf8, return_address)
-        || return_address != image_base + native_field_owner_update_return
+        || return_address != image_base + native_field_clock_sites(build_).owner_update_return()
         || !reader.copy(store.entry, 0x6a, registered) || registered == 0
         || !reader.copy(store.entry, 0x48, record) || record != store.record) {
         return std::nullopt;
@@ -295,7 +335,7 @@ std::optional<CopiedClientFieldTime> ClientFieldFrame::time(
     const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
     std::span<const std::uint8_t> record) const noexcept
 {
-    if (site.write_rva != native_field_clock_store || site.return_rva != producer_time_return
+    if (site.write_rva != native_field_clock_sites(build_).clock_store || site.return_rva != clock_layout(build_).producer_time_return
         || site.receiver != route_.field || producer != route_.producer || phase_ != terminal_phase || !phase(selected)) {
         return std::nullopt;
     }
@@ -312,9 +352,11 @@ TransitionStoreObservation::TransitionStoreObservation(
 
 std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
     std::uint64_t image_base, const NativeClientFrameCall& transition, std::uint64_t transition_caller_stack,
-    const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept
+    const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context, NativeFieldClockBuild build) noexcept
 {
-    if (image_base != pinned_image_base || transition.call_rva != native_field_transition_call
+    const auto sites = native_field_clock_sites(build);
+    const auto& layout = clock_layout(build);
+    if (image_base != pinned_image_base || transition.call_rva != sites.transition_call
         || store.stack == 0 || transition_caller_stack <= store.stack) {
         return std::nullopt;
     }
@@ -330,52 +372,43 @@ std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
     };
     const auto caller_depth = transition_caller_stack - store.stack;
     std::uint64_t transition_offset = 0;
-    NativeFieldSite site{store.write_rva, native_field_transition_return, store.r13};
-    std::uint32_t next_rva = native_field_completion_next;
+    NativeFieldSite site{store.write_rva, sites.transition_return(), store.r13};
+    std::uint32_t next_rva = sites.completion_continuation;
     std::uint16_t selected_index = 0;
-    switch (store.write_rva) {
-    case native_field_selection_store:
-        transition_offset = 0x9e0;
-        next_rva = native_field_selection_next;
-        site = {store.write_rva, selection_return, store.r14};
-        if (caller_depth != 0xbd0 || store.rbp != store.stack + 0x100
-            || !has_return(0x908, selection_return) || !has_return(0x9d8, 0x8560fe)
-            || !saved_controller(0x900) || !saved_controller(0x9b0)
-            || !reader.copy(store.rbp, 0x820, selected_index)
-            || selected_index == unselected_index || selected_index != static_cast<std::uint16_t>(store.rdi)) {
+    const bool selecting = store.write_rva == sites.selection_store;
+    const bool clearing = store.write_rva == sites.clear_store;
+    if (selecting || clearing) {
+        const auto& witness = selecting ? layout.select : layout.clear;
+        transition_offset = witness.transition_offset;
+        next_rva = selecting ? sites.selection_next() : sites.clear_next();
+        site = {store.write_rva, witness.call_return, selecting ? store.r14 : store.rbp};
+        if (!has_return(witness.field_return, witness.call_return)
+            || !has_return(witness.helper_return, witness.transition_helper_return)
+            || !saved_controller(witness.saved_controller) || !saved_controller(witness.helper_controller)) {
             return std::nullopt;
         }
-        break;
-    case native_field_clear_store:
-        transition_offset = 0x130;
-        site = {store.write_rva, clear_return, store.rbp};
-        next_rva = native_field_clear_next;
-        if (caller_depth != 0x320 || !has_return(0x88, clear_return) || !has_return(0x128, 0x85606e)
-            || !saved_controller(0x70) || !saved_controller(0xf8)) {
+        if (selecting && (store.rbp != store.stack + 0x100
+            || !reader.copy(store.rbp, layout.selection_index, selected_index)
+            || selected_index == unselected_index || selected_index != static_cast<std::uint16_t>(store.rdi))) {
             return std::nullopt;
         }
-        break;
-    case native_field_completion_store:
-        if (caller_depth != 0x1f0 || store.r13 != transition.receiver) {
-            return std::nullopt;
-        }
-        break;
-    default:
+    } else if (store.write_rva != sites.completion_store || store.r13 != transition.receiver) {
         return std::nullopt;
     }
 
     std::uint64_t frame_context = 0;
-    if (!has_return(transition_offset + 0x1e8, native_field_transition_return)
-        || !reader.copy(store.stack, transition_offset + 0x1c0, frame_context)
+    if (caller_depth != transition_offset + layout.transition_return + 8
+        || !has_return(transition_offset + layout.transition_return, sites.transition_return())
+        || !reader.copy(store.stack, transition_offset + layout.transition_saved_context, frame_context)
         || frame_context != transition.frame_context) {
         return std::nullopt;
     }
-    const auto before = ClientFieldFrame::copy_from_call(image_base, transition, read, context);
+    const auto before = ClientFieldFrame::copy_from_call(image_base, transition, read, context, build);
     if (!before) {
         return std::nullopt;
     }
     auto expected = *before;
-    if (site.write_rva == native_field_completion_store) {
+    if (!selecting && !clearing) {
         if (before->phase_ != 0x17) {
             return std::nullopt;
         }
@@ -384,7 +417,7 @@ std::optional<TransitionStoreObservation> TransitionStoreObservation::capture(
         if (site.receiver != before->route_.field) {
             return std::nullopt;
         }
-        if (site.write_rva == native_field_clear_store) {
+        if (clearing) {
             // The preceding instruction has already saved the current index.
             if (before->previous_index_ != before->index_
                 || before->index_ != static_cast<std::uint16_t>(store.rax)) {
@@ -405,20 +438,27 @@ std::optional<ClientFieldFrame> TransitionStoreObservation::finish(
     if (next_rva != next_rva_ || stack != stack_) {
         return std::nullopt;
     }
-    const auto after = ClientFieldFrame::copy_from_call(image_base_, transition_, read, context);
+    const auto after = ClientFieldFrame::copy_from_call(image_base_, transition_, read, context, before_.build());
     return after && *after == expected_ ? after : std::nullopt;
 }
 
 std::optional<NativeFieldSite> copy_alternate_field_store(
-    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context,
+    NativeFieldClockBuild build) noexcept
 {
     const FieldRangeReader reader{read, context};
     std::uint64_t address = 0;
-    if (image_base != pinned_image_base || store.write_rva != native_field_alternate_store || store.rdi == 0
-        || !reader.copy(store.stack, 0x58, address) || address != image_base + alternate_return) {
+    if (image_base != pinned_image_base || store.write_rva != native_field_clock_sites(build).alternate_store || !store.rdi
+        || !reader.copy(store.stack, 0x58, address) || address <= image_base
+        || address - image_base > std::numeric_limits<std::uint32_t>::max()) {
         return std::nullopt;
     }
-    return NativeFieldSite{store.write_rva, alternate_return, store.rdi};
+    const auto caller = static_cast<std::uint32_t>(address - image_base);
+    const auto& allowed = clock_layout(build).alternate_returns;
+    if (std::ranges::find(allowed, caller) == allowed.end()) {
+        return std::nullopt;
+    }
+    return NativeFieldSite{store.write_rva, caller, store.rdi};
 }
 
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept

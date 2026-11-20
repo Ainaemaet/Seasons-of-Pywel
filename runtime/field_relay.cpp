@@ -38,6 +38,23 @@ constexpr std::array<Site, field_relay_count> sites{{
     {native_field_clock_store, 7, {0xc5, 0xfc, 0x11, 0x07, 0x48, 0x8b, 0xc7}},
 }};
 
+constexpr auto steam_26776744_field = native_field_clock_sites(NativeFieldClockBuild::steam_26776744);
+constexpr std::array<Site, field_relay_count> steam_26776744_field_sites{{
+    {steam_26776744_field.transition_call, 5, {0xe8, 0x0a, 0xae, 0xc6, 0xff}, ReplayKind::call, 0x882cd0},
+    {steam_26776744_field.transition_return(), 9, {0x49, 0x8b, 0x45, 0x68, 0xc5, 0xfa, 0x10, 0x50, 0x74}},
+    {steam_26776744_field.owner_update_call, 5, {0xe8, 0xcd, 0x83, 0xe4, 0xff}, ReplayKind::call, 0xa602c0},
+    {steam_26776744_field.owner_update_return(), 7, {0x80, 0x3d, 0x3e, 0x3e, 0x58, 0x06, 0x00},
+        ReplayKind::rip_data, 0x719bd38},
+    {steam_26776744_field.selection_store, 8, {0x66, 0x41, 0x89, 0xbe, 0xba, 0x02, 0x00, 0x00}},
+    {steam_26776744_field.selection_next(), 5, {0x41, 0x83, 0x7d, 0x7c, 0x00}},
+    {steam_26776744_field.clear_store, 9, {0x66, 0xc7, 0x85, 0xba, 0x02, 0x00, 0x00, 0xff, 0xff}},
+    {steam_26776744_field.clear_next(), 7, {0x4c, 0x89, 0xb5, 0xc0, 0x02, 0x00, 0x00}},
+    {steam_26776744_field.completion_store, 8, {0x41, 0xc6, 0x85, 0x4c, 0x02, 0x00, 0x00, 0x18}},
+    {steam_26776744_field.completion_continuation, 5, {0xe8, 0x4e, 0x5b, 0x00, 0x00}, ReplayKind::call, 0x889360},
+    {steam_26776744_field.alternate_store, 7, {0xc6, 0x87, 0x4c, 0x02, 0x00, 0x00, 0x19}},
+    {steam_26776744_field.clock_store, 7, {0xc5, 0xfc, 0x11, 0x07, 0x48, 0x8b, 0xc7}},
+}};
+
 constexpr std::array<Site, selected_actor_relay_count> selected_actor_sites{{
     {selected_player_guard_call, 5, {0xe8, 0x75, 0xb6, 0x34, 0x01}, ReplayKind::call, 0x192d830},
     {selected_player_guard_return, 5, {0x90, 0x80, 0x7d, 0x08, 0x00}},
@@ -155,6 +172,7 @@ constexpr bool valid_sites(const std::array<Site, Count>& sites) noexcept
     return true;
 }
 static_assert(valid_sites(sites));
+static_assert(valid_sites(steam_26776744_field_sites));
 static_assert(valid_sites(selected_actor_sites));
 static_assert(valid_sites(water_update_sites));
 static_assert(valid_sites(water_presence_sites));
@@ -279,9 +297,10 @@ std::optional<std::array<FieldRelayCode, Count>> plan_relays(
 
 std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
-    NativeRangeReader read, void* context) noexcept
+    NativeRangeReader read, void* context, NativeFieldClockBuild build) noexcept
 {
-    return plan_relays(sites, image_base, placements, read, context);
+    return plan_relays(build == NativeFieldClockBuild::steam_26776744 ? steam_26776744_field_sites : sites,
+                       image_base, placements, read, context);
 }
 
 std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selected_actor_relays(

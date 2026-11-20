@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_bytes.hpp"
+#include "native_clock.hpp"
 
 #include <array>
 #include <cstdint>
@@ -63,7 +64,7 @@ struct FieldRelayCode {
 // executable memory is changed, and the caller supplies the gateway body.
 std::optional<std::array<FieldRelayCode, field_relay_count>> plan_field_relays(
     std::uint64_t image_base, std::span<const FieldRelayPlacement> placements,
-    NativeRangeReader read, void* context) noexcept;
+    NativeRangeReader read, void* context, NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
 
 // Plans the selected-actor guard call and its adjacent return as one pair.
 std::optional<std::array<FieldRelayCode, selected_actor_relay_count>> plan_selected_actor_relays(

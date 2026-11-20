@@ -39,6 +39,14 @@ void WindowsFieldGatewayBinding::observe(const GatewaySnapshot* snapshot, void* 
 
 namespace {
 
+template<NativeFieldClockBuild Build>
+std::optional<std::array<FieldRelayCode, field_relay_count>> plan_clock_sites(
+    std::uint64_t image, std::span<const FieldRelayPlacement> sites,
+    NativeRangeReader read, void* context) noexcept
+{
+    return plan_field_relays(image, sites, read, context, Build);
+}
+
 template<std::size_t Count>
 std::optional<std::array<WindowsFieldRelay, Count>> generate_relay_plan(
     std::optional<std::array<FieldRelayCode, Count>> (*planner)(
@@ -81,7 +89,9 @@ std::optional<WindowsFieldRelayPlan> plan_windows_field_relays(
     std::uint64_t image_base, std::span<const WindowsFieldRelayPlacement> placements,
     WindowsFieldGatewayBinding& binding, NativeRangeReader read, void* context) noexcept
 {
-    const auto relays = generate_relay_plan(plan_field_relays, image_base, placements, binding.target(), read, context);
+    const auto plan_sites = binding.field_clock_build() == NativeFieldClockBuild::steam_26776744
+        ? plan_clock_sites<NativeFieldClockBuild::steam_26776744> : plan_clock_sites<NativeFieldClockBuild::retained>;
+    const auto relays = generate_relay_plan(plan_sites, image_base, placements, binding.target(), read, context);
     if (!relays) {
         return std::nullopt;
     }

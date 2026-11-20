@@ -322,8 +322,8 @@ std::optional<ClimateTransfer> prepare_pending_field_climate(
     return original.prepare_shift(requested.area, requested.shift_c);
 }
 
-SeasonSession::SeasonSession(std::optional<CalendarSettings> settings) noexcept
-    : settings_(settings)
+SeasonSession::SeasonSession(std::optional<CalendarSettings> settings, NativeFieldClockBuild build) noexcept
+    : settings_(settings), fields_(build)
 {
 }
 
@@ -378,7 +378,7 @@ void SeasonSession::observe_current_field(const std::optional<ClientFieldFrame>&
     if (!selected_) {
         return;
     }
-    const auto phase = frame ? frame->phase(*selected_) : std::nullopt;
+    const auto phase = frame && frame->build() == field_clock_build() ? frame->phase(*selected_) : std::nullopt;
     if (phase) {
         fields_.observe_phase(*phase);
     } else {
@@ -397,7 +397,8 @@ void SeasonSession::discard_retired_field() noexcept
 
 std::optional<NativeFieldCapture> SeasonSession::qualify_frame(const CopiedSeasonFrame& frame) const noexcept
 {
-    if (selected_ != frame.selection || frame.sequence <= last_frame_) {
+    if (selected_ != frame.selection || frame.sequence <= last_frame_
+        || frame.before.build() != field_clock_build() || frame.after.build() != field_clock_build()) {
         return std::nullopt;
     }
     const auto before = frame.before.phase(frame.selection);
@@ -466,7 +467,8 @@ bool SeasonSession::revalidate_climate(const PreparedSeasonalClimate& prepared,
 
 SeasonFieldStream::SeasonFieldStream(SeasonSession& session, std::uint64_t image_base,
                                      std::uint64_t frame_thread) noexcept
-    : session_(session), image_base_(image_base), frame_thread_(frame_thread)
+    : session_(session), image_base_(image_base), frame_thread_(frame_thread),
+      sites_(native_field_clock_sites(session.field_clock_build()))
 {
 }
 
@@ -504,11 +506,11 @@ bool SeasonFieldStream::begin_transition(
     if (!accept(order)) {
         return false;
     }
-    if (transition_ || update_ || call.call_rva != native_field_transition_call || stack == 0) {
+    if (transition_ || update_ || call.call_rva != sites_.transition_call || stack == 0) {
         retire();
         return false;
     }
-    const auto frame = ClientFieldFrame::copy_from_call(image_base_, call, read, context);
+    const auto frame = ClientFieldFrame::copy_from_call(image_base_, call, read, context, session_.field_clock_build());
     session_.observe_current_field(frame);
     if (!frame) {
         return false;
@@ -528,7 +530,7 @@ bool SeasonFieldStream::begin_store(FieldEventOrder order, const NativeFieldStor
         return false;
     }
     const auto observation = TransitionStoreObservation::capture(
-        image_base_, transition_->call, transition_->stack, store, read, context);
+        image_base_, transition_->call, transition_->stack, store, read, context, session_.field_clock_build());
     if (!observation || observation->before().route_ != transition_->frame.route_) {
         retire();
         return false;
@@ -543,6 +545,12 @@ std::optional<RoutedClientFieldSelection> SeasonFieldStream::finish_store(
     if (!accept(order)) {
         return std::nullopt;
     }
+    // The current executable also reaches the continuation from ordinary
+    // phases with no terminal store. Only the actual store opens a witness.
+    if (next_rva == sites_.completion_continuation && sites_.shared_completion_continuation()
+        && (!transition_ || !transition_->store)) {
+        return std::nullopt;
+    }
     if (!transition_ || !transition_->store) {
         retire();
         return std::nullopt;
@@ -555,11 +563,11 @@ std::optional<RoutedClientFieldSelection> SeasonFieldStream::finish_store(
     }
     const auto& site = store->site();
     const auto selected = session_.selected_;
-    if (site.write_rva == native_field_selection_store) {
+    if (site.write_rva == sites_.selection_store) {
         if (const auto next = session_.select_field(*after, site)) {
             return next;
         }
-    } else if (site.write_rva == native_field_clear_store) {
+    } else if (site.write_rva == sites_.clear_store) {
         if (selected) {
             session_.clear_field(*after, site, *selected);
             session_.observe_current_field(after);
@@ -582,11 +590,12 @@ bool SeasonFieldStream::finish_transition(
         return false;
     }
     if (!transition_ || transition_->returned || transition_->store
-        || return_rva != native_field_transition_return || stack != transition_->stack) {
+        || return_rva != sites_.transition_return() || stack != transition_->stack) {
         retire();
         return false;
     }
-    const auto frame = ClientFieldFrame::copy_from_call(image_base_, transition_->call, read, context);
+    const auto frame = ClientFieldFrame::copy_from_call(
+        image_base_, transition_->call, read, context, session_.field_clock_build());
     if (!frame || frame->route_ != transition_->frame.route_) {
         retire();
         return false;
@@ -603,7 +612,7 @@ void SeasonFieldStream::alternate_store(FieldEventOrder order, const NativeField
     if (!accept(order)) {
         return;
     }
-    const auto site = copy_alternate_field_store(image_base_, store, read, context);
+    const auto site = copy_alternate_field_store(image_base_, store, read, context, session_.field_clock_build());
     if (!site || transition_ || update_
         || (session_.selected_ && site->receiver == session_.selected_->route.controller)) {
         retire();
@@ -616,13 +625,13 @@ bool SeasonFieldStream::begin_update(FieldEventOrder order, const NativeClientFr
     if (!accept(order)) {
         return false;
     }
-    if (update_ || !transition_ || !transition_->returned || call.call_rva != native_field_owner_update_call
+    if (update_ || !transition_ || !transition_->returned || call.call_rva != sites_.owner_update_call
         || stack != transition_->stack || call.frame_context != transition_->call.frame_context) {
         retire();
         return false;
     }
     const auto transition = std::exchange(transition_, std::nullopt);
-    const auto before = ClientFieldFrame::copy_from_call(image_base_, call, read, context);
+    const auto before = ClientFieldFrame::copy_from_call(image_base_, call, read, context, session_.field_clock_build());
     if (!before || !(*before == transition->frame)) {
         retire();
         return false;
@@ -661,12 +670,12 @@ std::optional<CopiedSeasonFrame> SeasonFieldStream::finish_update(
     if (!accept(order) || !update_) {
         return std::nullopt;
     }
-    if (return_rva != native_field_owner_update_return || stack != update_->stack) {
+    if (return_rva != sites_.owner_update_return() || stack != update_->stack) {
         retire();
         return std::nullopt;
     }
     const auto update = std::exchange(update_, std::nullopt);
-    const auto after = ClientFieldFrame::copy_from_call(image_base_, update->call, read, context);
+    const auto after = ClientFieldFrame::copy_from_call(image_base_, update->call, read, context, session_.field_clock_build());
     session_.observe_current_field(after);
     if (!after || session_.selected_ != update->selection) {
         return std::nullopt;
@@ -676,7 +685,8 @@ std::optional<CopiedSeasonFrame> SeasonFieldStream::finish_update(
 
 FieldCaptureIngress::FieldCaptureIngress(SeasonSession& session, std::uint64_t image_base,
                                          std::uint64_t frame_thread) noexcept
-    : stream_(session, image_base, frame_thread), image_base_(image_base), frame_thread_(frame_thread)
+    : stream_(session, image_base, frame_thread), image_base_(image_base), frame_thread_(frame_thread),
+      sites_(native_field_clock_sites(session.field_clock_build()))
 {
 }
 
@@ -717,13 +727,14 @@ std::optional<CopiedSeasonFrame> FieldCaptureIngress::observe(
         return std::nullopt;
     }
     const auto rva = static_cast<std::uint32_t>(captured.rip - image_base_);
-    const bool lifecycle = rva == native_field_selection_store || rva == native_field_selection_next
-        || rva == native_field_clear_store || rva == native_field_clear_next
-        || rva == native_field_completion_store || rva == native_field_completion_next
-        || rva == native_field_alternate_store;
-    if (!lifecycle && rva != native_field_transition_call && rva != native_field_transition_return
-        && rva != native_field_owner_update_call && rva != native_field_owner_update_return
-        && rva != native_field_clock_store) {
+    const bool lifecycle = rva == sites_.selection_store || rva == sites_.selection_next()
+        || rva == sites_.clear_store || rva == sites_.clear_next()
+        || rva == sites_.completion_store
+        || (rva == sites_.completion_continuation && !sites_.shared_completion_continuation())
+        || rva == sites_.alternate_store;
+    if (!lifecycle && rva != sites_.transition_call && rva != sites_.transition_return()
+        && rva != sites_.owner_update_call && rva != sites_.owner_update_return()
+        && rva != sites_.completion_continuation && rva != sites_.clock_store) {
         return std::nullopt;
     }
     if (thread == 0 || thread != frame_thread_) {
@@ -750,34 +761,22 @@ std::optional<CopiedSeasonFrame> FieldCaptureIngress::forward(
     std::uint32_t rva, const CopiedFieldContext& c, NativeRangeReader read, void* context) noexcept
 {
     const FieldEventOrder order{frame_thread_, ++ordinal_};
-    switch (rva) {
-    case native_field_transition_call:
+    if (rva == sites_.transition_call) {
         stream_.begin_transition(order, {rva, c.r13, c.rcx}, c.rsp, read, context);
-        break;
-    case native_field_transition_return:
+    } else if (rva == sites_.transition_return()) {
         stream_.finish_transition(order, rva, c.rsp, read, context);
-        break;
-    case native_field_selection_store:
-    case native_field_clear_store:
-    case native_field_completion_store:
+    } else if (rva == sites_.selection_store || rva == sites_.clear_store || rva == sites_.completion_store) {
         stream_.begin_store(order, {rva, c.rsp, c.rax, c.rbp, c.rdi, c.r13, c.r14}, read, context);
-        break;
-    case native_field_selection_next:
-    case native_field_clear_next:
-    case native_field_completion_next:
+    } else if (rva == sites_.selection_next() || rva == sites_.clear_next() || rva == sites_.completion_continuation) {
         stream_.finish_store(order, rva, c.rsp, read, context);
-        break;
-    case native_field_alternate_store:
+    } else if (rva == sites_.alternate_store) {
         stream_.alternate_store(order, {rva, c.rsp, 0, 0, c.rdi, 0, 0}, read, context);
-        break;
-    case native_field_owner_update_call:
+    } else if (rva == sites_.owner_update_call) {
         stream_.begin_update(order, {rva, c.r13, c.rcx}, c.rsp, read, context);
-        break;
-    case native_field_clock_store:
+    } else if (rva == sites_.clock_store) {
         stream_.registered_clock(order, {rva, c.rsp, c.rbp, c.rax, c.rbx, c.rdi,
             c.ymm0.value_or(std::array<std::uint8_t, native_field_time_bytes>{})}, read, context);
-        break;
-    case native_field_owner_update_return:
+    } else if (rva == sites_.owner_update_return()) {
         return stream_.finish_update(order, rva, c.rsp, read, context);
     }
     return std::nullopt;
@@ -802,8 +801,9 @@ std::uint64_t next_callback_lifetime() noexcept
 
 FieldObserverCallbacks::FieldObserverCallbacks(std::optional<CalendarSettings> settings,
                                                std::uint64_t image_base, std::uint64_t frame_thread,
-                                               std::optional<WaterPreferences> startup_water) noexcept
-    : lifetime_(next_callback_lifetime()), session_(settings), ingress_(session_, image_base, frame_thread),
+                                               std::optional<WaterPreferences> startup_water,
+                                               NativeFieldClockBuild build) noexcept
+    : lifetime_(next_callback_lifetime()), session_(settings, build), ingress_(session_, image_base, frame_thread),
       active_water_(startup_water && valid_water_preferences(*startup_water) ? startup_water : std::nullopt)
 {
     if (lifetime_ == 0) {

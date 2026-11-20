@@ -26,6 +26,7 @@ public:
 
     FieldGatewayTarget target() noexcept;
     std::uint64_t observer_lifetime() const noexcept { return callbacks_.lifetime(); }
+    NativeFieldClockBuild field_clock_build() const noexcept { return callbacks_.field_clock_build(); }
 
 private:
     friend class FieldGatewayRegistrations;

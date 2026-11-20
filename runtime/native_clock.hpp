@@ -24,6 +24,33 @@ inline constexpr std::uint32_t native_field_transition_return = 0xbdffc2;
 inline constexpr std::uint32_t native_field_owner_update_call = 0xbdffea;
 inline constexpr std::uint32_t native_field_owner_update_return = 0xbdffef;
 
+enum class NativeFieldClockBuild { retained, steam_26776744 };
+
+struct NativeFieldClockSites {
+    std::uint32_t selection_store, clear_store, completion_store, alternate_store, clock_store;
+    std::uint32_t transition_call, owner_update_call, completion_continuation;
+
+    constexpr std::uint32_t selection_next() const noexcept { return selection_store + 8; }
+    constexpr std::uint32_t clear_next() const noexcept { return clear_store + 9; }
+    constexpr std::uint32_t transition_return() const noexcept { return transition_call + 5; }
+    constexpr std::uint32_t owner_update_return() const noexcept { return owner_update_call + 5; }
+    constexpr bool shared_completion_continuation() const noexcept
+    {
+        return completion_continuation != completion_store + 8;
+    }
+};
+
+constexpr NativeFieldClockSites native_field_clock_sites(NativeFieldClockBuild build) noexcept
+{
+    if (build == NativeFieldClockBuild::steam_26776744) {
+        // Ordinary completion branches to a shared call before the next phase dispatch.
+        return {0xae123f, 0x96beb9f, 0x883723, 0x886d04, 0x231be46, 0xc17ec1, 0xc17eee, 0x88380d};
+    }
+    return {native_field_selection_store, native_field_clear_store, native_field_completion_store,
+            native_field_alternate_store, native_field_clock_store, native_field_transition_call,
+            native_field_owner_update_call, native_field_completion_next};
+}
+
 struct NativeClockReading {
     std::uint32_t day;
     std::uint32_t millisecond_of_day;
@@ -74,7 +101,8 @@ struct CopiedClientFieldTime {
 // and binds callbacks to the selection when their native work starts.
 class ClientFieldCollector {
 public:
-    ClientFieldCollector() = default;
+    explicit ClientFieldCollector(NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept
+        : build_(build) {}
     ClientFieldCollector(const ClientFieldCollector&) = delete;
     ClientFieldCollector& operator=(const ClientFieldCollector&) = delete;
 
@@ -89,6 +117,7 @@ public:
     void retire(const ClientFieldSelection& selection) noexcept;
     bool tracks(const ClientFieldSelection& selection) const noexcept;
     bool is_current(const NativeFieldIdentity& field) const noexcept;
+    NativeFieldClockBuild build() const noexcept { return build_; }
 
     // The returned time view borrows the caller-owned clock record.
     std::optional<NativeFieldCapture> capture(
@@ -96,6 +125,7 @@ public:
         const std::optional<CopiedClientFieldTime>& clock = {}) const noexcept;
 
 private:
+    const NativeFieldClockBuild build_;
     std::optional<ClientFieldSelection> selection_;
     std::uint64_t generation_ = 0;
     bool complete_ = false;
@@ -163,12 +193,13 @@ struct CopiedSeasonClock {
 // current frame owner and carries the original token with any deferred event.
 class ClientFieldFrame {
 public:
-    static std::optional<ClientFieldFrame> admit(const NativeClientFieldCopy& copy) noexcept;
+    static std::optional<ClientFieldFrame> admit(
+        const NativeClientFieldCopy& copy, NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
     // The caller supplies the pinned frame registers in native order and a
     // bounded reader. Two matching samples do not replace lifetime tracking.
     static std::optional<ClientFieldFrame> copy_from_call(
         std::uint64_t image_base, const NativeClientFrameCall& call,
-        NativeRangeReader read, void* context) noexcept;
+        NativeRangeReader read, void* context, NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
 
     std::optional<RoutedClientFieldSelection> select(ClientFieldCollector& collector,
                                                      const NativeFieldSite& site) const noexcept;
@@ -183,6 +214,7 @@ public:
     std::optional<CopiedClientFieldTime> time(
         const NativeFieldSite& site, std::uint64_t producer, const RoutedClientFieldSelection& selected,
         std::span<const std::uint8_t> record) const noexcept;
+    NativeFieldClockBuild build() const noexcept { return build_; }
 
 private:
     friend class TransitionStoreObservation;
@@ -190,12 +222,13 @@ private:
     bool operator==(const ClientFieldFrame&) const = default;
 
     ClientFieldFrame(ClientFieldOwnerRoute route, std::uint16_t previous_index,
-                     std::uint16_t index, std::uint8_t phase) noexcept;
+                     std::uint16_t index, std::uint8_t phase, NativeFieldClockBuild build) noexcept;
 
     ClientFieldOwnerRoute route_;
     std::uint16_t previous_index_;
     std::uint16_t index_;
     std::uint8_t phase_;
+    NativeFieldClockBuild build_;
 };
 
 // A pre-store observation bound to the current transition call. A second
@@ -204,7 +237,8 @@ class TransitionStoreObservation {
 public:
     static std::optional<TransitionStoreObservation> capture(
         std::uint64_t image_base, const NativeClientFrameCall& transition, std::uint64_t transition_caller_stack,
-        const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept;
+        const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context,
+        NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
 
     const NativeFieldSite& site() const noexcept { return site_; }
     const ClientFieldFrame& before() const noexcept { return before_; }
@@ -228,7 +262,8 @@ private:
 // The known alternate path can only invalidate. A provider reports a gap
 // for a relevant alternate store it cannot scope to the ordered stream.
 std::optional<NativeFieldSite> copy_alternate_field_store(
-    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context) noexcept;
+    std::uint64_t image_base, const NativeFieldStoreRegisters& store, NativeRangeReader read, void* context,
+    NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
 
 // Takes a copied 2.04.08 world clock value whose owner has been qualified.
 std::optional<NativeClockReading> decode_native_clock(std::uint64_t ticks) noexcept;

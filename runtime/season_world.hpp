@@ -206,7 +206,9 @@ struct CopiedSeasonFrame {
 // map and only reports a successful prepared or published request as available.
 class SeasonSession {
 public:
-    explicit SeasonSession(std::optional<CalendarSettings> settings) noexcept;
+    explicit SeasonSession(std::optional<CalendarSettings> settings,
+                           NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
+    NativeFieldClockBuild field_clock_build() const noexcept { return fields_.build(); }
 
     // Apply a confirmed edit on the same thread that plans field frames.
     bool update_calendar_settings(const CalendarSettings& settings) noexcept;
@@ -310,6 +312,7 @@ private:
     SeasonSession& session_;
     const std::uint64_t image_base_;
     const std::uint64_t frame_thread_;
+    const NativeFieldClockSites sites_;
     std::uint64_t last_event_ = 0;
     std::optional<Transition> transition_;
     std::optional<Update> update_;
@@ -343,6 +346,7 @@ private:
     SeasonFieldStream stream_;
     const std::uint64_t image_base_;
     const std::uint64_t frame_thread_;
+    const NativeFieldClockSites sites_;
     std::atomic<bool> lost_{false};
     std::uint64_t ordinal_ = 0;
     bool observing_ = false;
@@ -379,7 +383,8 @@ struct CopiedFieldWater {
 class FieldObserverCallbacks {
 public:
     FieldObserverCallbacks(std::optional<CalendarSettings> settings, std::uint64_t image_base,
-                           std::uint64_t frame_thread, std::optional<WaterPreferences> startup_water = {}) noexcept;
+                           std::uint64_t frame_thread, std::optional<WaterPreferences> startup_water = {},
+                           NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
     std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                                NativeRangeReader read, void* context) noexcept;
     // Accept a confirmed menu edit from another thread. The newest valid edit
@@ -394,6 +399,7 @@ public:
     void close() noexcept;
     bool can_reclaim(bool relay_paths_drained) const noexcept;
     std::uint64_t lifetime() const noexcept { return lifetime_; }
+    NativeFieldClockBuild field_clock_build() const noexcept { return session_.field_clock_build(); }
 
 private:
     friend class FieldGatewayRegistrations;

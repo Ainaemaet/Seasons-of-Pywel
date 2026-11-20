@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #ifdef PYWEL_TEST_FIELD_REDIRECT
 void verify_field_redirect_transaction(const std::array<pywel::FieldRelayCode, pywel::field_relay_count>& plan);
@@ -77,21 +78,22 @@ std::uint64_t resolve(std::uint64_t instruction_end, const std::uint8_t* displac
     return static_cast<std::uint64_t>(static_cast<std::int64_t>(instruction_end) + delta);
 }
 
-void verify(const char* path)
+void verify(const char* path, NativeFieldClockBuild build)
 {
     auto fixture = load_fixture(path);
     std::array<FieldRelayPlacement, field_relay_count> placements{};
     for (std::size_t i = 0; i < placements.size(); ++i) {
         placements[i] = {fixture.ranges[i].rva, base + 0x14000000 + i * 0x200, 0x200, 0x100};
     }
-    const auto plan = [&] { return plan_field_relays(base, placements, read_fixture, &fixture); };
+    const auto sites = native_field_clock_sites(build);
+    const auto plan = [&] { return plan_field_relays(base, placements, read_fixture, &fixture, build); };
     const auto emitted = plan();
     require(emitted && fixture.reads == placements.size(), "exact audited relay sites did not produce a plan");
     for (std::size_t i = 0; i < placements.size(); ++i) {
         const auto& code = (*emitted)[i];
         const auto& source = fixture.ranges[i];
         const auto& place = placements[i];
-        const auto is_call = source.rva == 0xbdffbd || source.rva == 0xbdffea;
+        const auto is_call = source.bytes[0] == 0xe8;
         const auto resume_prefix = is_call ? std::size_t{0} : source.length;
         require(code.site == base + source.rva && code.site_size == source.length && code.original == source.bytes
                 && code.replay == place.gateway + place.replay_offset
@@ -117,10 +119,11 @@ void verify(const char* path)
         }
         require(code.resume[resume_prefix] == 0xc3 && native_return <= code.site + code.site_size,
                 "inline replay does not return through the original site padding");
-        if (source.rva == 0xbdffef) {
+        if (source.rva == sites.owner_update_return()) {
             require(code.resume[0] == source.bytes[0] && code.resume[1] == source.bytes[1]
                     && code.resume[6] == source.bytes[6]
-                    && resolve(code.replay + 7, code.resume.data() + 2) == base + 0x7111428,
+                    && resolve(code.replay + 7, code.resume.data() + 2)
+                        == resolve(code.site + 7, source.bytes.data() + 2),
                     "relocated comparison did not address the same byte or preserve its opcode");
         } else {
             require(std::ranges::equal(std::span(code.resume).first(resume_prefix),
@@ -134,9 +137,15 @@ void verify(const char* path)
 #endif
 
 #ifdef PYWEL_TEST_WINDOWS_RELAY_REGISTRATION
-    verify_windows_relay_registrations(placements, read_fixture, &fixture);
+    if (build == NativeFieldClockBuild::retained) {
+        verify_windows_relay_registrations(placements, read_fixture, &fixture);
+    }
 #endif
 
+    const auto other = build == NativeFieldClockBuild::retained
+        ? NativeFieldClockBuild::steam_26776744 : NativeFieldClockBuild::retained;
+    require(!plan_field_relays(base, placements, read_fixture, &fixture, other),
+            "another game profile admitted the same placements");
     for (auto& range : fixture.ranges) {
         for (auto& byte : std::span(range.bytes).first(range.length)) {
             byte ^= std::uint8_t{1};
@@ -149,9 +158,9 @@ void verify(const char* path)
     fixture.short_rva = 0;
 
     fixture.reads = 0;
-    require(!plan_field_relays(base + 0x1000, placements, read_fixture, &fixture)
-            && !plan_field_relays(base, std::span(placements).first(11), read_fixture, &fixture)
-            && !plan_field_relays(base, placements, nullptr, nullptr) && fixture.reads == 0,
+    require(!plan_field_relays(base + 0x1000, placements, read_fixture, &fixture, build)
+            && !plan_field_relays(base, std::span(placements).first(11), read_fixture, &fixture, build)
+            && !plan_field_relays(base, placements, nullptr, nullptr, build) && fixture.reads == 0,
             "unqualified base, placement count or reader touched the image");
 
     const auto valid = placements;
@@ -193,8 +202,9 @@ void verify(const char* path)
 
 int main(int argc, char** argv)
 try {
-    require(argc == 2, "usage: test-field-relay <audited instruction fixture>");
-    verify(argv[1]);
+    const bool updated = argc == 3 && std::string_view(argv[2]) == "26776744";
+    require(argc == 2 || updated, "usage: test-field-relay <audited instruction fixture> [26776744]");
+    verify(argv[1], updated ? NativeFieldClockBuild::steam_26776744 : NativeFieldClockBuild::retained);
     std::cout << "Verified twelve balanced relay plans, native call tails, RIP relocation and source refusals\n";
 }
 catch (const std::exception& error) {
