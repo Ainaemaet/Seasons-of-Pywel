@@ -20,7 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cerrno>
+#include <charconv>
 #include <cwchar>
 #include <cstdio>
 #include <new>
@@ -216,7 +216,8 @@ struct AlmanacBook::View {
     std::array<wchar_t, 16> digits{};
     std::size_t digit_count = 0;
     D2D1_POINT_2F pointer{-100, -100};
-    bool using_pointer = false, controller = false, loaded = false, close = false, shift = false;
+    bool using_pointer = false, controller = false, loaded = false, close = false;
+    bool shift = false, control_held = false, dragging_offset = false, number_invalid = false;
     float scale = 1, origin_x = 0, origin_y = 0;
     std::size_t book_size = 1;
     HWND window = nullptr;
@@ -263,23 +264,42 @@ struct AlmanacBook::View {
         }
     }
 
-    void commit_number()
+    void begin_number(Action action) noexcept
     {
-        if (!edit_action || !digit_count) return;
-        wchar_t* end = nullptr;
-        errno = 0;
-        const auto value = std::wcstod(digits.data(), &end);
-        if (errno || end != digits.data() + digit_count || !std::isfinite(value)) {
-            notice = L"Enter a number within the field's range.";
-            return;
+        if (edit_action == action) return;
+        edit_action = action;
+        digits[0] = L'\0';
+        digit_count = 0;
+        number_invalid = false;
+    }
+
+    bool commit_number()
+    {
+        if (!edit_action) return true;
+        if (!digit_count) {
+            edit_action.reset();
+            return true;
         }
+        std::array<char, 16> ascii{};
+        std::transform(digits.begin(), digits.begin() + digit_count, ascii.begin(),
+                       [](wchar_t digit) { return static_cast<char>(digit); });
+        const auto* first = ascii.data() + (ascii[0] == '+');
+        const auto* last = ascii.data() + digit_count;
+        double value = 0;
+        const auto result = std::from_chars(first, last, value, std::chars_format::fixed);
+        if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(value)) {
+            number_invalid = true;
+            return false;
+        }
+        number_invalid = false;
         const auto action = *edit_action;
+        edit_action.reset();
         if (action == Action::offset) {
             offset = std::clamp(value, -max_water_level_offset, max_water_level_offset);
             water.fixed_level_offset = offset;
         } else if (action == Action::preview) {
             preview_day = static_cast<int>(std::clamp(value, 1.0, 3650.0));
-            return;
+            return true;
         } else {
             const auto days = static_cast<unsigned>(std::clamp(value, 0.0, static_cast<double>(max_calendar_season_days)));
             if (action == Action::changeover) {
@@ -289,19 +309,20 @@ struct AlmanacBook::View {
             }
         }
         notice = L"Unsaved changes";
+        return true;
     }
 
     void type_number(Action action, char32_t character)
     {
         const bool digit = character >= U'0' && character <= U'9';
         if (!digit && (action != Action::offset || (character != U'.' && character != U'-' && character != U'+'))) return;
-        if (edit_action != action) {
-            edit_action = action;
-            digit_count = 0;
-        }
+        begin_number(action);
+        if ((character == U'-' || character == U'+') && digit_count) return;
+        if (character == U'.' && std::wstring_view(digits.data(), digit_count).find(L'.') != std::wstring_view::npos) return;
         if (digit_count + 1 < digits.size()) {
             digits[digit_count++] = static_cast<wchar_t>(character);
             digits[digit_count] = L'\0';
+            number_invalid = false;
         }
     }
 
@@ -404,92 +425,142 @@ struct AlmanacBook::View {
         selected = next;
     }
 
-    void input(HMODULE module, const AlmanacInputFrame& frame)
+    void key_input(HMODULE module, const AlmanacInputFrame::KeyEvent& key)
     {
         using Key = AlmanacKey;
+        if (key.key == Key::shift || key.key == Key::control) {
+            (key.key == Key::shift ? shift : control_held) = key.down;
+            return;
+        }
+        // The game can omit WM_CHAR. Numeric entry uses the same owned key
+        // presses as navigation, so translated characters cannot double them.
+        if (!count || !key.down || key.character) return;
+        const auto control = controls[selected];
+        using_pointer = false;
+        if (control.adjust && !control_held && key.key >= Key::zero && key.key <= Key::decimal) {
+            constexpr std::u32string_view numeric_keys = U"0123456789-+.";
+            type_number(control.action, numeric_keys[static_cast<unsigned>(key.key) - static_cast<unsigned>(Key::zero)]);
+            return;
+        }
+        if (edit_action) {
+            switch (key.key) {
+            case Key::escape: case Key::pad_cancel:
+                edit_action.reset();
+                return;
+            case Key::enter: case Key::pad_accept:
+                commit_number();
+                return;
+            case Key::backspace:
+                if (digit_count) digits[--digit_count] = L'\0';
+                number_invalid = false;
+                return;
+            case Key::a:
+                if (!control_held) return;
+                [[fallthrough]];
+            case Key::erase:
+                digit_count = 0;
+                digits[0] = L'\0';
+                number_invalid = false;
+                return;
+            case Key::tab: case Key::up: case Key::down:
+            case Key::pad_up: case Key::pad_down:
+            case Key::pad_left_shoulder: case Key::pad_right_shoulder:
+                if (!commit_number()) return;
+                break;
+            default: return;
+            }
+        }
+        switch (key.key) {
+        case Key::escape: case Key::pad_cancel: close = true; break;
+        case Key::pad_left_shoulder: case Key::pad_right_shoulder:
+            select_page(page == Page::calendar ? Page::water : Page::calendar);
+            layout(nullptr);
+            break;
+        case Key::tab: move_tab(shift ? -1 : 1); break;
+        case Key::down: case Key::pad_down: move_direction(0, 1); break;
+        case Key::up: case Key::pad_up: move_direction(0, -1); break;
+        case Key::left: case Key::pad_left:
+            if (control.adjust) adjust(control, -1); else move_direction(-1, 0);
+            break;
+        case Key::right: case Key::pad_right:
+            if (control.adjust) adjust(control, 1); else move_direction(1, 0);
+            break;
+        case Key::page_up: if (control.adjust) adjust(control, 10); break;
+        case Key::page_down: if (control.adjust) adjust(control, -10); break;
+        case Key::enter: case Key::space: case Key::pad_accept:
+            if (!control.enabled) break;
+            if (control.adjust) {
+                if (key.key == Key::enter) begin_number(control.action);
+            } else {
+                activate(module, control);
+                layout(nullptr);
+            }
+            break;
+        default: break;
+        }
+    }
+
+    void pointer_input(HMODULE module, const AlmanacInputFrame::PointerEvent& event)
+    {
+        using_pointer = true;
+        pointer = {(event.x - origin_x) / scale, (event.y - origin_y) / scale};
+        const auto hovered = hit();
+        if (event.button == 0 && event.down) {
+            pressed.reset();
+            dragging_offset = false;
+            if (hovered) {
+                const auto& control = controls[*hovered];
+                dragging_offset = control.adjust && control.action == Action::offset
+                    && pointer.y >= control.rect.bottom - 12;
+                if (control.adjust && !dragging_offset && edit_action == control.action) return;
+            }
+            if (!commit_number()) {
+                dragging_offset = false;
+                return;
+            }
+            pressed = hovered;
+            if (pressed) selected = *pressed;
+        }
+        if (dragging_offset && pressed && *pressed < count) {
+            const auto rect = controls[*pressed].rect;
+            const auto ratio = std::clamp(static_cast<double>((pointer.x - rect.left) / (rect.right - rect.left)), 0.0, 1.0);
+            offset = std::round(std::lerp(-max_water_level_offset, max_water_level_offset, ratio) * 20) / 20;
+            water.fixed_level_offset = offset;
+            notice = L"Unsaved changes";
+        }
+        if (event.button == 0 && !event.down) {
+            const bool dragged = std::exchange(dragging_offset, false);
+            const auto click = std::exchange(pressed, std::nullopt);
+            if (click && click == hovered && !dragged) {
+                const auto control = controls[*click];
+                if (control.adjust) {
+                    begin_number(control.action);
+                } else {
+                    activate(module, control);
+                    layout(nullptr);
+                }
+            }
+        } else if (event.wheel && hovered && controls[*hovered].adjust && commit_number()) {
+            adjust(controls[*hovered], event.wheel > 0 ? 1 : -1);
+        }
+    }
+
+    void input(HMODULE module, const AlmanacInputFrame& frame)
+    {
         controller = frame.controller;
         if (frame.reset) {
             pressed.reset();
             pointer = {-100, -100};
-            shift = false;
-            using_pointer = false;
+            shift = control_held = using_pointer = dragging_offset = false;
             edit_action.reset();
         }
-        for (std::size_t i = 0; i < frame.key_count; ++i) {
-            const auto& key = frame.keys[i];
-            if (key.key == Key::shift) {
-                shift = key.down;
-                continue;
-            }
-            if (!count) continue;
-            const auto control = controls[selected];
-            if (key.character && control.adjust) {
-                using_pointer = false;
-                type_number(control.action, key.character);
-                continue;
-            }
-            if (!key.down || key.character) continue;
-            using_pointer = false;
-            if (edit_action) {
-                switch (key.key) {
-                case Key::escape: case Key::pad_cancel: edit_action.reset(); continue;
-                case Key::enter: case Key::pad_accept: commit_number(); edit_action.reset(); continue;
-                case Key::backspace:
-                    if (digit_count) digits[--digit_count] = L'\0';
-                    continue;
-                default:
-                    if (key.key >= Key::zero && key.key <= Key::decimal) continue;
-                    edit_action.reset();
-                    break;
-                }
-            }
-            switch (key.key) {
-            case Key::escape: case Key::pad_cancel: close = true; return;
-            case Key::pad_left_shoulder: case Key::pad_right_shoulder:
-                select_page(page == Page::calendar ? Page::water : Page::calendar);
-                return;
-            case Key::tab: move_tab(shift ? -1 : 1); break;
-            case Key::down: case Key::pad_down: move_direction(0, 1); break;
-            case Key::up: case Key::pad_up: move_direction(0, -1); break;
-            case Key::left: case Key::pad_left:
-                if (control.adjust) adjust(control, -1); else move_direction(-1, 0);
-                break;
-            case Key::right: case Key::pad_right:
-                if (control.adjust) adjust(control, 1); else move_direction(1, 0);
-                break;
-            case Key::page_up: if (control.adjust) adjust(control, 10); break;
-            case Key::page_down: if (control.adjust) adjust(control, -10); break;
-            case Key::enter: case Key::space: case Key::pad_accept:
-                if (control.enabled && !control.adjust) { activate(module, control); return; }
-                break;
-            default: break;
-            }
-        }
-        for (std::size_t i = 0; i < frame.pointer_count; ++i) {
-            const auto& event = frame.pointer[i];
-            using_pointer = true;
-            pointer = {(event.x - origin_x) / scale, (event.y - origin_y) / scale};
-            const auto hovered = hit();
-            if (event.button == 0 && event.down) {
-                edit_action.reset();
-                pressed = hovered;
-                if (pressed) selected = *pressed;
-            }
-            if (pressed && *pressed < count && controls[*pressed].action == Action::offset && controls[*pressed].adjust) {
-                const auto rect = controls[*pressed].rect;
-                const auto ratio = std::clamp(static_cast<double>((pointer.x - rect.left) / (rect.right - rect.left)), 0.0, 1.0);
-                offset = std::round(std::lerp(-max_water_level_offset, max_water_level_offset, ratio) * 20) / 20;
-                water.fixed_level_offset = offset;
-                notice = L"Unsaved changes";
-            }
-            if (event.button == 0 && !event.down) {
-                const auto click = std::exchange(pressed, std::nullopt);
-                if (click && click == hovered && !controls[*click].adjust) {
-                    activate(module, controls[*click]);
-                    return;
-                }
-            } else if (event.wheel && hovered && controls[*hovered].adjust) {
-                adjust(controls[*hovered], event.wheel > 0 ? 1 : -1);
+        std::size_t key = 0, mouse = 0;
+        while (!close && (key < frame.key_count || mouse < frame.pointer_count)) {
+            if (mouse < frame.pointer_count
+                && (key == frame.key_count || frame.pointer[mouse].order < frame.keys[key].order)) {
+                pointer_input(module, frame.pointer[mouse++]);
+            } else {
+                key_input(module, frame.keys[key++]);
             }
         }
     }
@@ -500,7 +571,8 @@ struct AlmanacBook::View {
         const auto index = count++;
         controls[index] = control;
         if (!canvas) return;
-        const bool focused = !using_pointer && index == selected;
+        const bool editing = control.adjust && edit_action == control.action;
+        const bool focused = editing || (!using_pointer && index == selected);
         const bool hover = using_pointer && control.enabled && contains(control.rect, pointer);
         const unsigned background = primary ? 0x695137 : active ? 0x49402e : hover || focused ? 0x384238 : field;
         canvas->fill(control.rect, background, control.enabled ? 1.0f : .55f);
@@ -527,7 +599,7 @@ struct AlmanacBook::View {
         wchar_t number[16]{};
         std::swprintf(number, std::size(number), L"%d", value);
         button(canvas, {box(x + width - 88, y, 44, 41), action, 0, true},
-               edit_action == action ? digits.data() : number);
+               edit_action == action ? (digit_count ? digits.data() : L"Type") : number);
         button(canvas, {box(x + width - 40, y, 40, 41), action, 1}, L"+");
     }
 
@@ -590,7 +662,7 @@ struct AlmanacBook::View {
             wchar_t number[32]{};
             std::swprintf(number, std::size(number), L"%+.2f world units", offset);
             button(canvas, {box(486, 387, 550, 42), Action::offset, 0, true},
-                   edit_action == Action::offset ? digits.data() : number);
+                   edit_action == Action::offset ? (digit_count ? digits.data() : L"Type") : number);
             button(canvas, {box(1046, 387, 52, 42), Action::offset, 1}, L"+");
             if (canvas) {
                 const float x = 486 + 550 * static_cast<float>((offset + 3) / 6);
@@ -670,7 +742,9 @@ struct AlmanacBook::View {
         const bool ready = save().status() != AlmanacProfileSaveStatus::pending;
         if (canvas) {
             canvas->line(424, 562, 1098, 562, rule);
-            canvas->text(notice.empty() ? save_notice(save().status()) : notice,
+            const auto status = edit_action ? (number_invalid ? L"Enter a valid number." : L"Type a value  \u00b7  Enter to apply  \u00b7  Esc to cancel")
+                : notice.empty() ? save_notice(save().status()) : notice;
+            canvas->text(status,
                          box(424, 618, 670, 32), Text::caption, muted);
         }
         button(canvas, {box(424, 574, 244, 42), Action::save, 0, false, ready},
@@ -1044,21 +1118,49 @@ int replay_almanac_book(const wchar_t* path)
     click(755, 208, 755);
     if (view.water.fixed_ice != IceCover::thin) return 4;
     click(920, 353, 920);
-    click(528, 409, 900);
+    click(528, 423, 900);
     if (!view.water.fixed_level_offset || *view.water.fixed_level_offset <= 1.0) return 5;
     command(Key::pad_right);
     if (*view.water.fixed_level_offset <= 1.5) return 6;
-    AlmanacInputFrame typed{};
-    typed.key_count = 5;
-    typed.keys[0] = {Key::minus, false, U'-'};
-    typed.keys[1] = {Key::zero, false, U'0'};
-    typed.keys[2] = {Key::decimal, false, U'.'};
-    typed.keys[3] = {Key::five, false, U'5'};
-    typed.keys[4] = {Key::enter, true, 0};
-    view.input(nullptr, typed);
+    constexpr std::uint64_t test_window = 1;
+    AlmanacWindowInput routed{test_window};
+    routed.set_renderer_ready(true);
+    if (!routed.set_keyboard_idle_focus(test_window, true) || !routed.set_open(test_window, true)) return 20;
+    const auto tap = [&](unsigned virtual_key, unsigned scan, char32_t translated = 0) {
+        const auto press = decode_almanac_key_message(WM_KEYDOWN, virtual_key, scan << 16);
+        const auto up = decode_almanac_key_message(WM_KEYUP, virtual_key, (scan << 16) | (3u << 30));
+        if (!press || !up || !routed.keyboard(test_window, *press)) return false;
+        const bool text_owned = !translated || routed.text(test_window, translated);
+        return routed.keyboard(test_window, *up) && text_owned;
+    };
+    if (!routed.pointer(test_window, 701, 404, 0, true, 0)
+        || !routed.pointer(test_window, 701, 404, 0, false, 0)
+        || !tap(VK_OEM_MINUS, 0x0c) || !tap('0', 0x0b, U'0')
+        || !tap(VK_DECIMAL, 0x53) || !tap(VK_NUMPAD5, 0x4c) || !tap(VK_RETURN, 0x1c)) return 21;
+    view.input(nullptr, routed.take_frame());
     if (view.water.fixed_level_offset != -.5) return 15;
+    click(701, 404, 701);
+    if (!tap(VK_OEM_MINUS, 0x0c) || !tap(VK_RETURN, 0x1c)) return 22;
+    view.input(nullptr, routed.take_frame());
+    if (!view.number_invalid || view.water.fixed_level_offset != -.5) return 23;
+    command(Key::escape);
+    if (view.close || view.edit_action || view.water.fixed_level_offset != -.5) return 24;
     click(497, 353, 497);
     if (view.water.fixed_level_offset) return 7;
+    click(61, 140, 61);
+    // The click and first digit arrive before the same Present.
+    if (!routed.pointer(test_window, 1026, 429, 0, true, 0)
+        || !routed.pointer(test_window, 1026, 429, 0, false, 0)
+        || !tap('1', 0x02) || !tap(VK_NUMPAD2, 0x50, U'2') || !tap('7', 0x08)
+        || !tap(VK_BACK, 0x0e) || !tap('0', 0x0b) || !tap(VK_TAB, 0x0f)) return 25;
+    view.input(nullptr, routed.take_frame());
+    if (view.edit_action || view.calendar.season_days[3] != 120) return 26;
+    click(1026, 429, 1026);
+    if (!tap('0', 0x0b) || !routed.pointer(test_window, 728, 443, 0, true, 0)
+        || !routed.pointer(test_window, 728, 443, 0, false, 0)) return 27;
+    view.input(nullptr, routed.take_frame());
+    if (view.edit_action || view.calendar.season_days[3] != 0 || view.calendar.season_days[2] != 31) return 28;
+    click(62, 197, 62);
     command(Key::pad_cancel);
     if (!view.close) return 8;
     view.close = false;
@@ -1098,7 +1200,7 @@ int replay_almanac_book(const wchar_t* path)
         || FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))
         || FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr))
         || FAILED(frame->WriteSource(resources.bitmap.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return 13;
-    std::puts("Almanac page, keyboard/controller focus, mouse slider, authored height and software drawing passed.");
+    std::puts("Almanac page, keyboard/controller focus, routed typed values, mouse slider, authored height and software drawing passed.");
     return 0;
 }
 

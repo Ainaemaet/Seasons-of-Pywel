@@ -58,6 +58,7 @@ void AlmanacInput::reset_ui() noexcept
 {
     event_count_ = 0;
     pointer_count_ = 0;
+    next_order_ = 0;
     overflow_ = false;
     reset_ = true;
     focus_menu_ = visible();
@@ -150,6 +151,7 @@ void AlmanacInput::enqueue(Event event) noexcept
         overflow_ = true;
     }
     if (!overflow_) {
+        event.order = next_order_++;
         events_[event_count_++] = event;
     }
 }
@@ -203,9 +205,10 @@ bool AlmanacInput::pointer(std::uint64_t window, float x, float y, int button, b
         consumed = (down ? owner : std::exchange(owner, Route::up)) == Route::menu;
     }
     if (consumed && visible()) {
-        const PointerEvent event{x, y, wheel, button, down};
+        const PointerEvent event{x, y, wheel, button, down, next_order_++};
         if (button < 0 && wheel == 0 && pointer_count_ && pointer_events_[pointer_count_ - 1].button < 0
-            && pointer_events_[pointer_count_ - 1].wheel == 0) {
+            && pointer_events_[pointer_count_ - 1].wheel == 0
+            && pointer_events_[pointer_count_ - 1].order + 1 == event.order) {
             pointer_events_[pointer_count_ - 1] = event;
         } else if (pointer_count_ < pointer_events_.size()) {
             pointer_events_[pointer_count_++] = event;
@@ -226,6 +229,7 @@ AlmanacInputFrame AlmanacInput::take_frame() noexcept
     std::copy_n(events_.begin(), event_count_, frame.keys.begin());
     std::copy_n(pointer_events_.begin(), pointer_count_, frame.pointer.begin());
     event_count_ = pointer_count_ = 0;
+    next_order_ = 0;
     focus_menu_ = overflow_ = false;
     return frame;
 }
@@ -270,6 +274,7 @@ bool AlmanacInput::apply(ImGuiIO& io) noexcept
         }
     }
     pointer_count_ = 0;
+    next_order_ = 0;
     event_count_ = 0;
     overflow_ = false;
     return std::exchange(focus_menu_, false);

@@ -21,8 +21,8 @@ enum class AlmanacKey : std::uint8_t {
 };
 
 struct AlmanacInputFrame {
-    struct KeyEvent { AlmanacKey key; bool down; char32_t character; };
-    struct PointerEvent { float x, y, wheel; int button; bool down; };
+    struct KeyEvent { AlmanacKey key; bool down; char32_t character; std::size_t order = 0; };
+    struct PointerEvent { float x, y, wheel; int button; bool down; std::size_t order = 0; };
     std::array<KeyEvent, 64> keys{};
     std::array<PointerEvent, 64> pointer{};
     std::size_t key_count = 0, pointer_count = 0;
@@ -75,6 +75,7 @@ private:
     std::array<PointerEvent, 64> pointer_events_{};
     std::array<Route, 3> pointer_buttons_{};
     std::size_t pointer_count_ = 0;
+    std::size_t next_order_ = 0;
     bool ready_ = false;
     bool focused_ = false;
     bool open_ = false;
