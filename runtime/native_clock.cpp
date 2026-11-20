@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 namespace pywel {
 namespace {
@@ -35,7 +36,7 @@ constexpr FieldClockLayout retained_clock{
 };
 
 constexpr FieldClockLayout steam_26776744_clock{
-    0x59ce8a8, 0x1268, 0x1b0, 0x24c, 0x1d8, 0x1b0, 0x818, 0xb783ed, 0xa6030d,
+    0x59ce8a8, 0x1268, 0x1b0, 0x24c, 0x1d8, 0x1b0, 0x818, 0xb783ed, steam_26776744_field_clock_producer_return,
     {0x9f0, 0x908, 0x9e8, 0x8d0, 0x9c0, 0x8843c2, 0x88316e},
     {0x130, 0x88, 0x128, 0x70, 0xf8, 0x88428c, 0x8830e2},
     {0xcb933f, 0xcf08f7, 0xd64983, 0xe243b9, 0x94cf9ae},
@@ -82,17 +83,14 @@ struct FieldRangeReader {
 };
 
 std::optional<FieldRouteSample> copy_field_route(
-    std::uint64_t image_base, const NativeClientFrameCall& call, const FieldRangeReader& reader,
+    std::uint64_t image_base, std::uint64_t frame_owner, const FieldRangeReader& reader,
     NativeFieldClockBuild build) noexcept
 {
-    const auto sites = native_field_clock_sites(build);
     const auto& layout = clock_layout(build);
     FieldRouteSample sample;
     auto& route = sample.route;
-    if (!reader.copy(call.frame_context, 0x28, route.frame_owner)
-        || (call.call_rva == sites.owner_update_call && route.frame_owner != call.receiver)
-        || !reader.copy(route.frame_owner, 0x11c0, route.controller)
-        || (call.call_rva == sites.transition_call && route.controller != call.receiver)
+    route.frame_owner = frame_owner;
+    if (!reader.copy(route.frame_owner, 0x11c0, route.controller)
         || !reader.copy(route.frame_owner, 0x11a0, route.producer)
         || !reader.copy(route.frame_owner, layout.owner_wrapper, route.wrapper)
         || !reader.copy(route.controller, layout.controller_wrapper, sample.controller_wrapper)
@@ -109,7 +107,116 @@ std::optional<FieldRouteSample> copy_field_route(
     return sample;
 }
 
+std::optional<FieldRouteSample> copy_field_route(
+    std::uint64_t image_base, const NativeClientFrameCall& call, const FieldRangeReader& reader,
+    NativeFieldClockBuild build) noexcept
+{
+    const auto sites = native_field_clock_sites(build);
+    std::uint64_t owner = 0;
+    if (!reader.copy(call.frame_context, 0x28, owner)
+        || (call.call_rva == sites.owner_update_call && owner != call.receiver)) {
+        return std::nullopt;
+    }
+    auto sample = copy_field_route(image_base, owner, reader, build);
+    if (sample && call.call_rva == sites.transition_call && sample->route.controller != call.receiver) {
+        return std::nullopt;
+    }
+    return sample;
+}
+
+std::uint64_t registered_field_entry(std::uint64_t image, std::uint16_t index, const FieldRangeReader& copy) noexcept
+{
+    constexpr std::uint32_t registry_rva = 0x7250f30, fallback_rva = 0x71d8af0;
+    const auto slot_offset = std::uint64_t{index} * 0x18 + 8;
+    std::uint64_t registry = 0, slots = 0, entry = 0, fallback = 0;
+    std::uint32_t count = 0;
+    return copy.copy(image, registry_rva, registry)
+        && copy.copy(image, fallback_rva, fallback) && fallback != 0
+        && copy.copy(registry, 0x28, count) && index < count
+        && copy.copy(registry, 0x20, slots) && copy.copy(slots, slot_offset, entry) && entry != fallback
+        ? entry : 0;
+}
+
+bool active_clock_producer(std::uint64_t producer, const FieldRangeReader& copy) noexcept
+{
+    std::array<std::uint8_t, 4> state{};
+    return copy.copy(producer, 0x28, state) && state.front() != 0 && state.back() == 0;
+}
+
 }  // namespace
+
+bool matches_steam_26776744_registered_clock(std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    const FieldRangeReader copy{read, context};
+    const auto matches = [&](std::uint32_t rva, const auto& expected) noexcept {
+        std::remove_cvref_t<decltype(expected)> actual{};
+        return copy.copy(image, rva, actual) && std::ranges::equal(actual, expected);
+    };
+    return matches(0xc17ee0, std::to_array<std::uint8_t>({
+        0xc5, 0xfa, 0x10, 0x50, 0x74, 0xc5, 0xfa, 0x10, 0x48, 0x6c, 0x49, 0x8b, 0x4d, 0x28, 0xe8, 0xcd,
+        0x83, 0xe4, 0xff, 0x80, 0x3d, 0x3e, 0x3e, 0x58, 0x06, 0x00
+    })) && matches(0xa602c0, std::to_array<std::uint8_t>({
+        0xc5, 0xfa, 0x11, 0x54, 0x24, 0x18, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
+        0x48, 0x8d, 0x6c, 0x24, 0xd9, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00
+    })) && matches(0xa602e9, std::to_array<std::uint8_t>({
+        0x48, 0x8b, 0xf9
+    })) && matches(0xa60301, std::to_array<std::uint8_t>({
+        0x48, 0x8b, 0x8f, 0xa0, 0x11, 0x00, 0x00, 0xe8, 0x93, 0x80, 0x11, 0x00
+    })) && matches(steam_26776744_field_clock_producer, std::to_array<std::uint8_t>({
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7c, 0x24, 0x18
+    })) && matches(0xb783c9, std::to_array<std::uint8_t>({
+        0x80, 0x79, 0x28, 0x00, 0x0f, 0x84, 0xe4, 0x02, 0x00, 0x00, 0x80, 0x79, 0x2b, 0x00, 0x0f, 0x85,
+        0xda, 0x02, 0x00, 0x00, 0x48, 0x8b, 0x49, 0x20, 0x48, 0x8d, 0x55, 0xc0, 0x48, 0x8b, 0x09, 0xe8,
+        0x13, 0x3a, 0x7a, 0x01
+    })) && matches(0x231be20, std::to_array<std::uint8_t>({
+        0x66, 0x3b, 0x44, 0x24, 0x70, 0x74, 0x34, 0x48, 0x8d, 0x4c, 0x24, 0x70, 0xe8, 0x9f, 0xf7, 0x25,
+        0xfe, 0x80, 0x78, 0x6a, 0x00, 0x74, 0x24, 0x48, 0x8d, 0x4c, 0x24, 0x70, 0xe8, 0x8f, 0xf7, 0x25,
+        0xfe, 0xc5, 0xfc, 0x10, 0x40, 0x48, 0xc5, 0xfc, 0x11, 0x07, 0x48
+    })) && matches(0x57b5d4, std::to_array<std::uint8_t>({
+        0x44, 0x0f, 0xb7, 0x01, 0x48, 0x8b, 0x0d, 0x51, 0x59, 0xcd, 0x06, 0x44, 0x3b, 0x41, 0x28, 0x72,
+        0x0c, 0x48, 0x8b, 0x05, 0x04, 0xd5, 0xc5, 0x06, 0x48, 0x83, 0xc4, 0x28, 0xc3, 0x48, 0x8b, 0x41,
+        0x20, 0x4b, 0x8d, 0x14, 0x40, 0x48, 0x83, 0x7c, 0xd0, 0x08, 0x00, 0x48, 0x89, 0x5c, 0x24, 0x20
+    }));
+}
+
+std::optional<RegisteredFieldDay> copy_steam_26776744_registered_field_day(
+    std::uint64_t image, std::uint64_t frame_owner, NativeRangeReader read, void* context) noexcept
+{
+    constexpr auto build = NativeFieldClockBuild::steam_26776744;
+    const FieldRangeReader copy{read, context};
+    const auto field = copy_field_route(image, frame_owner, copy, build);
+    if (!field || field->phase != terminal_phase || field->index == unselected_index
+        || !active_clock_producer(field->route.producer, copy)) {
+        return std::nullopt;
+    }
+    const auto entry = registered_field_entry(image, field->index, copy);
+    // A single copy spans the native 32-byte record and the registration flag.
+    std::array<std::uint8_t, 0x23> record{}, confirmed{};
+    if (!copy.copy(entry, 0x48, record) || !record.back()
+        || registered_field_entry(image, field->index, copy) != entry || !copy.copy(entry, 0x48, confirmed)
+        || record != confirmed
+        || copy_field_route(image, frame_owner, copy, build) != field
+        || !active_clock_producer(field->route.producer, copy)) {
+        return std::nullopt;
+    }
+    const auto reading = decode_native_field_time(std::span(record).first<native_field_time_bytes>());
+    return reading ? std::optional(RegisteredFieldDay{field->route, entry, field->index, reading->day}) : std::nullopt;
+}
+
+bool is_current_steam_26776744_field(
+    std::uint64_t image, const RegisteredFieldDay& day, NativeRangeReader read, void* context) noexcept
+{
+    const FieldRangeReader copy{read, context};
+    const auto field = copy_field_route(image, day.route.frame_owner, copy, NativeFieldClockBuild::steam_26776744);
+    std::uint8_t registered = 0;
+    std::uint32_t current_day = 0;
+    return day.day != 0 && day.field_index != unselected_index && field && field->phase == terminal_phase
+        && field->route == day.route && field->index == day.field_index
+        && registered_field_entry(image, day.field_index, copy) == day.registration
+        && copy.copy(day.registration, 0x6a, registered) && registered != 0
+        && copy.copy(day.registration, 0x48, current_day) && current_day == day.day
+        && active_clock_producer(day.route.producer, copy);
+}
 
 bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept
 {

@@ -17,9 +17,16 @@ bool is_steam_26776744_world_climate_grid(
 bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar) noexcept;
 
 #ifdef _WIN32
-enum class NativeSeasonSamplerStatus { unavailable, waiting_for_day, waiting_for_sample, sampled };
-bool install_native_season_sampler(AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept;
-NativeSeasonSamplerStatus native_season_sampler_status();
+enum class NativeSeasonInstallation { unavailable, fixed, fixed_and_automatic };
+enum class NativeSeasonSamplerStatus { unavailable, clock_unavailable, waiting_for_day, waiting_for_sample, sampled };
+struct NativeSeasonObservation {
+    NativeSeasonSamplerStatus status;
+    std::uint32_t game_day = 0;
+    std::optional<Season> season{};
+};
+NativeSeasonInstallation install_native_season_sampler(
+    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept;
+NativeSeasonObservation observe_native_season();
 #endif
 
 }  // namespace pywel

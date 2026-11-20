@@ -163,6 +163,28 @@ struct ClientFieldOwnerRoute {
     bool operator==(const ClientFieldOwnerRoute&) const = default;
 };
 
+struct RegisteredFieldDay {
+    ClientFieldOwnerRoute route;
+    std::uint64_t registration;
+    std::uint16_t field_index;
+    std::uint32_t day;
+
+    bool operator==(const RegisteredFieldDay&) const = default;
+};
+
+inline constexpr std::uint32_t steam_26776744_field_clock_producer = 0xb783a0;
+inline constexpr std::uint32_t steam_26776744_field_clock_producer_return = 0xa6030d;
+bool matches_steam_26776744_registered_clock(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Read the registered clock from the current ordinary-terminal field during
+// the qualified client frame update. This reader never triggers lazy loading.
+std::optional<RegisteredFieldDay> copy_steam_26776744_registered_field_day(
+    std::uint64_t image, std::uint64_t frame_owner, NativeRangeReader read, void* context) noexcept;
+
+// Revalidate the owner and selection before using a copy on another thread.
+bool is_current_steam_26776744_field(
+    std::uint64_t image, const RegisteredFieldDay& day, NativeRangeReader read, void* context) noexcept;
+
 struct RoutedClientFieldSelection {
     ClientFieldSelection selection;
     ClientFieldOwnerRoute route;

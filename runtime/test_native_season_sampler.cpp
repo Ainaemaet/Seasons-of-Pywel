@@ -1,4 +1,5 @@
 #include "native_season_sampler.hpp"
+#include "native_clock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -95,32 +96,129 @@ void verify_season()
             "out-of-range native sample changed");
 }
 
+void verify_registered_clock()
+{
+    constexpr ClientFieldOwnerRoute route{0x70001000, 0x70003000, 0x70004000, 0x70005000, 0x70006000};
+    constexpr std::uint64_t registry = 0x70007000, slots = 0x70008000, entry = 0x70009000, fallback = 0x7000a000;
+    constexpr std::uint16_t index = 4;
+    constexpr auto slot_offset = index * 0x18 + 8;
+    const auto range = [](std::uint64_t address, std::size_t bytes) {
+        return Range{address, std::vector<std::uint8_t>(bytes)};
+    };
+    std::vector<Range> memory{
+        range(route.frame_owner, 0x1270), range(route.controller, 0x24d), range(route.producer, 0x2c),
+        range(route.wrapper, 8), range(route.field, 0x2bc), range(registry, 0x2c),
+        range(slots, slot_offset + 8), range(entry, 0x6b),
+        range(image + 0x7250f30, 8), range(image + 0x71d8af0, 8),
+    };
+    auto& owner = memory[0];
+    auto& controller = memory[1];
+    auto& producer = memory[2];
+    auto& wrapper = memory[3];
+    auto& field = memory[4];
+    auto& entries = memory[5];
+    auto& registration_slot = memory[6];
+    auto& record = memory[7];
+    put(owner, 0x11a0, route.producer);
+    put(owner, 0x11c0, route.controller);
+    put(owner, 0x1268, route.wrapper);
+    put(controller, 0x1b0, route.wrapper);
+    controller.bytes[0x24c] = 0x18;
+    put(producer, 0x18, route.controller);
+    put(producer, 0x20, route.wrapper);
+    producer.bytes[0x28] = 1;
+    put(wrapper, 0, route.field);
+    put(field, 0, image + 0x59ce8a8);
+    put(field, 0x2ba, index);
+    put(entries, 0x20, slots);
+    put(entries, 0x28, std::uint32_t{index + 1});
+    put(registration_slot, slot_offset, entry);
+    put(record, 0x48, std::uint32_t{60});
+    record.bytes[0x6a] = 1;
+    put(memory[8], 0, registry);
+    put(memory[9], 0, fallback);
+
+    const auto day = [&] {
+        return copy_steam_26776744_registered_field_day(image, route.frame_owner, read_bytes, &memory);
+    };
+    const auto autumn = day();
+    require(autumn == RegisteredFieldDay{route, entry, index, 60}, "current registered day refused");
+    const auto autumn_season = read_calendar(CalendarSettings{}, autumn->day);
+    require(autumn_season && autumn_season->season == Season::autumn, "completed autumn day did not reach calendar");
+    put(record, 0x48, std::uint32_t{61});
+    const auto winter = day();
+    require(winter == RegisteredFieldDay{route, entry, index, 61}, "advanced registered day refused");
+    const auto winter_season = read_calendar(CalendarSettings{}, winter->day);
+    float high = 20.0f;
+    require(winter_season && winter_season->season == Season::winter
+        && apply_season_to_day_high(high, *winter_season) && high == 8.0f,
+        "native registered day did not change the automatic season and temperature");
+
+    const auto current = [&] {
+        return is_current_steam_26776744_field(image, *winter, read_bytes, &memory);
+    };
+    require(current(), "fresh field sample lost its registration");
+    for (const auto phase : {0x17, 0x19}) {
+        controller.bytes[0x24c] = static_cast<std::uint8_t>(phase);
+        require(!day() && !current(), "transition or alternate phase lent a day to the climate sampler");
+    }
+    controller.bytes[0x24c] = 0x18;
+    producer.bytes[0x2b] = 1;
+    require(!day() && !current(), "paused clock producer supplied a day");
+    producer.bytes[0x2b] = 0;
+    put(wrapper, 0, route.field + 8);
+    require(!day() && !current(), "replacement field reused a day from the old owner");
+    put(wrapper, 0, route.field);
+    put(registration_slot, slot_offset, fallback);
+    require(!day() && !current(), "the registry fallback supplied a day");
+    put(registration_slot, slot_offset, entry);
+    record.bytes[0x6a] = 0;
+    require(!day() && !current(), "an unregistered field supplied a day");
+    record.bytes[0x6a] = 1;
+    put(entries, 0x28, std::uint32_t{index});
+    require(!day() && !current(), "an out-of-bounds registry slot supplied a day");
+    put(entries, 0x28, std::uint32_t{index + 1});
+    put(record, 0x48, std::uint32_t{0});
+    require(!day() && !current(), "an invalid clock supplied a day");
+    record.bytes.pop_back();
+    require(!day() && !current(), "a partial clock record supplied a day");
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 try {
-    require(argc == 2, "pass the climate sampler windows copied from the pinned executable");
+    require(argc == 2, "pass the temperature sampler and clock windows copied from the pinned executable");
     std::ifstream fixture(argv[1], std::ios::binary);
-    std::vector<Range> windows;
-    for (const auto& [rva, size] : std::array<std::pair<std::uint32_t, std::size_t>, 5>{{
-        {0x2931bd0, 31}, {0x29321da, 55}, {0x2932317, 33}, {0xdcd2f7a, 16}, {0xd0220a0, 4}
-    }}) {
-        auto& bytes = windows.emplace_back(Range{image + rva, std::vector<std::uint8_t>(size)}).bytes;
-        require(static_cast<bool>(fixture.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))),
-                "incomplete sampler windows");
-    }
-    const auto matches = [&] { return matches_steam_26776744_climate_sampler(image, read_bytes, &windows); };
-    require(matches(), "current executable sampler profile refused");
-    for (auto& window : windows) {
-        for (auto& byte : window.bytes) {
-            byte ^= 1;
-            require(!matches(), "altered sampler window admitted");
-            byte ^= 1;
+    const auto verify_windows = [&](auto sites, auto matches_profile) {
+        std::vector<Range> windows;
+        for (const auto& [rva, size] : sites) {
+            auto& bytes = windows.emplace_back(Range{image + rva, std::vector<std::uint8_t>(size)}).bytes;
+            require(static_cast<bool>(fixture.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))),
+                    "incomplete native windows");
         }
-    }
+        const auto matches = [&] { return matches_profile(image, read_bytes, &windows); };
+        require(matches(), "current executable profile refused");
+        for (auto& window : windows) {
+            for (auto& byte : window.bytes) {
+                byte ^= 1;
+                require(!matches(), "altered native window admitted");
+                byte ^= 1;
+            }
+        }
+    };
+    using Window = std::pair<std::uint32_t, std::size_t>;
+    verify_windows(std::array<Window, 5>{{
+        {0x2931bd0, 31}, {0x29321da, 55}, {0x2932317, 33}, {0xdcd2f7a, 16}, {0xd0220a0, 4}
+    }}, matches_steam_26776744_climate_sampler);
+    verify_windows(std::array<Window, 8>{{
+        {0xc17ee0, 26}, {0xa602c0, 28}, {0xa602e9, 3}, {0xa60301, 12}, {0xb783a0, 15},
+        {0xb783c9, 36}, {0x231be20, 43}, {0x57b5d4, 48}
+    }}, matches_steam_26776744_registered_clock);
     verify_grid();
     verify_season();
-    std::cout << "Verified current climate sampler profile, world map identity and fixed seasonal temperature changes\n";
+    verify_registered_clock();
+    std::cout << "Verified current climate sampler, registered clock and fixed and automatic temperature changes\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

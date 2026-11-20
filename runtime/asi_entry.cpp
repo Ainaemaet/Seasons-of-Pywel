@@ -101,8 +101,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                     captured, _ReturnAddress(), &qualified_almanac_startup, build);
 #ifdef PYWEL_LIVE_SEASONS
                 if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
-                    status.season_sampler_status = pywel::install_native_season_sampler(build, status.profile.settings)
-                        ? "fixed seasons enabled" : "native profile refused";
+                    switch (pywel::install_native_season_sampler(build, status.profile.settings)) {
+                    case pywel::NativeSeasonInstallation::unavailable: status.season_sampler_status = "native profile refused"; break;
+                    case pywel::NativeSeasonInstallation::fixed: status.season_sampler_status = "fixed seasons enabled"; break;
+                    case pywel::NativeSeasonInstallation::fixed_and_automatic:
+                        status.season_sampler_status = "fixed and automatic seasons enabled"; break;
+                    }
                 }
 #endif
 #ifdef PYWEL_NAS_WATER_READER

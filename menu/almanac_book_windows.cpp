@@ -550,11 +550,22 @@ struct AlmanacBook::View {
         if (canvas) {
             const wchar_t* note = L"Season lengths are in days. Set a season to 0 to skip it.";
 #ifdef PYWEL_LIVE_SEASONS
-            switch (native_season_sampler_status()) {
+            const auto observation = observe_native_season();
+            wchar_t sampled[96]{};
+            switch (observation.status) {
             case NativeSeasonSamplerStatus::unavailable: break;
-            case NativeSeasonSamplerStatus::waiting_for_day: note = L"Choose and save a fixed season for this test."; break;
+            case NativeSeasonSamplerStatus::clock_unavailable: note = L"Game day unavailable. Fixed seasons are available."; break;
+            case NativeSeasonSamplerStatus::waiting_for_day: note = L"Waiting for the loaded field's game day."; break;
             case NativeSeasonSamplerStatus::waiting_for_sample: note = L"Waiting for the game to sample the saved season."; break;
-            case NativeSeasonSamplerStatus::sampled: note = L"The game sampled the saved season's temperature."; break;
+            case NativeSeasonSamplerStatus::sampled:
+                if (observation.game_day && observation.season) {
+                    std::swprintf(sampled, std::size(sampled), L"Game day %u  \u00b7  %ls temperature sampled",
+                        observation.game_day, seasons[static_cast<std::size_t>(*observation.season)]);
+                    note = sampled;
+                } else {
+                    note = L"The game sampled the saved season's temperature.";
+                }
+                break;
             }
 #endif
             canvas->text(note, box(424, 525, 672, 30), Text::caption, muted);

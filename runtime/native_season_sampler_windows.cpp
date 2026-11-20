@@ -1,22 +1,41 @@
 #include "native_season_sampler.hpp"
 #include "calendar_profile.hpp"
+#include "native_clock.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <MinHook.h>
+#include <intrin.h>
 
 #include <atomic>
+#include <mutex>
 
 namespace pywel {
+
+extern "C" void PywelFieldClockProducer();
+
 namespace {
 
 using Sampler = bool (__fastcall*)(const void* grid, const float* position, float* result);
+using ClockProducer = void (__fastcall*)(void* producer, float elapsed);
 
 std::atomic<Sampler> original_sampler = nullptr;
-std::atomic<bool> installed = false;
+std::atomic<ClockProducer> original_clock_producer = nullptr;
+std::atomic<NativeSeasonInstallation> installation = NativeSeasonInstallation::unavailable;
 std::atomic<std::uint64_t> sampled_revision = 0;
+std::atomic<std::uint32_t> sampled_day = 0;
 std::uint64_t image_base = 0;
-std::optional<SeasonReading> startup_reading;
+std::optional<CalendarSettings> startup_settings;
+
+struct TimedFieldDay {
+    RegisteredFieldDay day;
+    std::uint64_t updated_ms;
+};
+
+std::mutex field_day_mutex;
+std::optional<TimedFieldDay> field_day;
+// If the owner stops updating, stop consulting its borrowed field identity.
+constexpr std::uint64_t field_day_max_age_ms = 500;
 
 std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
 {
@@ -25,16 +44,89 @@ std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint
                              bytes.data(), bytes.size(), &read) ? read : 0;
 }
 
+}  // namespace
+
+extern "C" void __fastcall PywelObserveFieldClock(void* producer, float elapsed, const void* owner) noexcept
+{
+    const auto forward = original_clock_producer.load(std::memory_order_acquire);
+    if (!forward) {
+        return;
+    }
+    if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != image_base + steam_26776744_field_clock_producer_return) {
+        forward(producer, elapsed);
+        return;
+    }
+
+    const auto incoming_error = GetLastError();
+    constexpr auto sites = native_field_clock_sites(NativeFieldClockBuild::steam_26776744);
+    // The outer return follows seven saved registers, 0xb0 local bytes and
+    // the producer call's original return slot. The assembly entry is a tail.
+    constexpr std::uint64_t outer_return_offset = 0xf0;
+    std::array<std::uint8_t, 8> outer{};
+    const auto slot = reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
+    const auto address = reinterpret_cast<std::uintptr_t>(owner);
+    const auto before = read_process_bytes(nullptr, slot + outer_return_offset, outer) == outer.size()
+        && native_bytes::value_at<std::uint64_t>(outer, 0) == image_base + sites.owner_update_return()
+        ? copy_steam_26776744_registered_field_day(image_base, address, read_process_bytes, nullptr) : std::nullopt;
+    SetLastError(incoming_error);
+    forward(producer, elapsed);
+    const auto original_error = GetLastError();
+    try {
+        const auto after = before && before->route.producer == reinterpret_cast<std::uintptr_t>(producer)
+            ? copy_steam_26776744_registered_field_day(image_base, address, read_process_bytes, nullptr) : std::nullopt;
+        const std::lock_guard lock(field_day_mutex);
+        if (before && after && before->route == after->route && before->field_index == after->field_index
+            && before->registration == after->registration) {
+            field_day = TimedFieldDay{*after, GetTickCount64()};
+        } else {
+            field_day.reset();
+        }
+    } catch (...) {
+        // Clock observation is optional. The native frame already completed.
+    }
+    SetLastError(original_error);
+}
+
+namespace {
+
+std::uint32_t current_day()
+{
+    if (installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic) {
+        return 0;
+    }
+    const auto observed = [] {
+        const std::lock_guard lock(field_day_mutex);
+        return field_day;
+    }();
+    return observed && GetTickCount64() - observed->updated_ms <= field_day_max_age_ms
+        && is_current_steam_26776744_field(image_base, observed->day, read_process_bytes, nullptr)
+        ? observed->day.day : 0;
+}
+
 struct SampleSelection {
     std::uint64_t revision = 0;
+    std::optional<CalendarSettings> settings;
+    std::uint32_t day = 0;
     std::optional<SeasonReading> reading;
 };
 
 const SampleSelection& current_selection()
 {
-    thread_local SampleSelection selection{0, startup_reading};
+    thread_local SampleSelection selection{0, startup_settings, 0,
+        startup_settings ? read_calendar(*startup_settings, std::nullopt) : std::nullopt};
+    bool changed = false;
     if (const auto saved = calendar_profile_saves().try_read_after(selection.revision)) {
-        selection = {saved->revision, read_calendar(saved->settings, std::nullopt)};
+        selection.revision = saved->revision;
+        selection.settings = saved->settings;
+        changed = true;
+    }
+    if (!selection.settings) {
+        return selection;
+    }
+    const auto day = selection.settings->fixed_season ? 0 : current_day();
+    if (changed || day != selection.day) {
+        selection.day = day;
+        selection.reading = read_calendar(*selection.settings, day ? std::optional<std::int64_t>{day} : std::nullopt);
     }
     return selection;
 }
@@ -52,6 +144,9 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
             && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
                                                     read_process_bytes, nullptr)
             && apply_season_to_day_high(result[0], *selection.reading)) {
+            if (selection.day != 0) {
+                sampled_day.store(selection.day, std::memory_order_release);
+            }
             const auto revision = selection.revision + 1;
             auto previous = sampled_revision.load(std::memory_order_relaxed);
             while (previous < revision
@@ -66,54 +161,72 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
     return true;
 }
 
-}  // namespace
-
-bool install_native_season_sampler(AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept
+template<class Callback>
+bool install_hook(void* entry, void* detour, std::atomic<Callback>& original) noexcept
 {
-    if (build != AlmanacGameBuild::steam_26776744 || original_sampler.load(std::memory_order_acquire)) {
-        return false;
-    }
-    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!matches_steam_26776744_climate_sampler(image, read_process_bytes, nullptr)) {
-        return false;
-    }
-    const auto init = MH_Initialize();
-    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
-        return false;
-    }
-
-    const auto entry = reinterpret_cast<void*>(image + steam_26776744_climate_sampler);
     void* trampoline = nullptr;
-    if (MH_CreateHook(entry, reinterpret_cast<void*>(sample_season), &trampoline) != MH_OK) {
+    if (MH_CreateHook(entry, detour, &trampoline) != MH_OK) {
         return false;
     }
     if (!trampoline) {
         MH_RemoveHook(entry);
         return false;
     }
-    image_base = image;
-    startup_reading = startup ? read_calendar(*startup, std::nullopt) : std::nullopt;
-    original_sampler.store(reinterpret_cast<Sampler>(trampoline), std::memory_order_release);
+    original.store(reinterpret_cast<Callback>(trampoline), std::memory_order_release);
     if (MH_EnableHook(entry) != MH_OK) {
         MH_RemoveHook(entry);
-        original_sampler.store(nullptr, std::memory_order_release);
+        original.store(nullptr, std::memory_order_release);
         return false;
     }
-    installed.store(true, std::memory_order_release);
     return true;
 }
 
-NativeSeasonSamplerStatus native_season_sampler_status()
+}  // namespace
+
+NativeSeasonInstallation install_native_season_sampler(
+    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept
 {
-    if (!installed.load(std::memory_order_acquire)) {
-        return NativeSeasonSamplerStatus::unavailable;
+    using Installed = NativeSeasonInstallation;
+    if (build != AlmanacGameBuild::steam_26776744 || original_sampler.load(std::memory_order_acquire)) {
+        return Installed::unavailable;
+    }
+    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    if (!matches_steam_26776744_climate_sampler(image, read_process_bytes, nullptr)) {
+        return Installed::unavailable;
+    }
+    const auto init = MH_Initialize();
+    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
+        return Installed::unavailable;
+    }
+
+    image_base = image;
+    startup_settings = startup;
+    if (!install_hook(reinterpret_cast<void*>(image + steam_26776744_climate_sampler),
+                      reinterpret_cast<void*>(sample_season), original_sampler)) {
+        return Installed::unavailable;
+    }
+    const bool clock = matches_steam_26776744_registered_clock(image, read_process_bytes, nullptr)
+        && install_hook(reinterpret_cast<void*>(image + steam_26776744_field_clock_producer),
+                        reinterpret_cast<void*>(PywelFieldClockProducer), original_clock_producer);
+    const auto result = clock ? Installed::fixed_and_automatic : Installed::fixed;
+    installation.store(result, std::memory_order_release);
+    return result;
+}
+
+NativeSeasonObservation observe_native_season()
+{
+    using Status = NativeSeasonSamplerStatus;
+    const auto installed = installation.load(std::memory_order_acquire);
+    if (installed == NativeSeasonInstallation::unavailable) {
+        return {Status::unavailable};
     }
     const auto& selection = current_selection();
     if (!selection.reading) {
-        return NativeSeasonSamplerStatus::waiting_for_day;
+        return {installed == NativeSeasonInstallation::fixed ? Status::clock_unavailable : Status::waiting_for_day};
     }
-    return sampled_revision.load(std::memory_order_acquire) == selection.revision + 1
-        ? NativeSeasonSamplerStatus::sampled : NativeSeasonSamplerStatus::waiting_for_sample;
+    const bool sampled = sampled_revision.load(std::memory_order_acquire) == selection.revision + 1
+        && (selection.day == 0 || sampled_day.load(std::memory_order_acquire) == selection.day);
+    return {sampled ? Status::sampled : Status::waiting_for_sample, selection.day, selection.reading->season};
 }
 
 }  // namespace pywel
