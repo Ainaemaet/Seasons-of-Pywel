@@ -1,0 +1,25 @@
+#pragma once
+
+#include "almanac_game_build.hpp"
+#include "calendar.hpp"
+#include "native_bytes.hpp"
+
+namespace pywel {
+
+inline constexpr std::uint32_t steam_26776744_climate_sampler = 0x2931bd0;
+inline constexpr std::uint32_t steam_26776744_climate_grid_table = 0x5f19db0;
+
+bool matches_steam_26776744_climate_sampler(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+bool is_steam_26776744_world_climate_grid(
+    std::uint64_t image, std::uint64_t grid, NativeRangeReader read, void* context) noexcept;
+
+// The native sampler's first output is the daily high in degrees Celsius.
+bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar) noexcept;
+
+#ifdef _WIN32
+enum class NativeSeasonSamplerStatus { unavailable, waiting_for_day, waiting_for_sample, sampled };
+bool install_native_season_sampler(AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept;
+NativeSeasonSamplerStatus native_season_sampler_status();
+#endif
+
+}  // namespace pywel

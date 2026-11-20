@@ -1,5 +1,6 @@
 #pragma once
 
+#include "calendar_profile.hpp"
 #include "climate_grid.hpp"
 #include "native_clock.hpp"
 #include "seasonal_policy.hpp"
@@ -384,7 +385,8 @@ class FieldObserverCallbacks {
 public:
     FieldObserverCallbacks(std::optional<CalendarSettings> settings, std::uint64_t image_base,
                            std::uint64_t frame_thread, std::optional<WaterPreferences> startup_water = {},
-                           NativeFieldClockBuild build = NativeFieldClockBuild::retained) noexcept;
+                           NativeFieldClockBuild build = NativeFieldClockBuild::retained,
+                           const CalendarProfileSaves& saved_profiles = calendar_profile_saves()) noexcept;
     std::optional<CallbackSeasonFrame> observe(std::uint64_t thread, const CopiedFieldContext& captured,
                                                NativeRangeReader read, void* context) noexcept;
     // Accept a confirmed menu edit from another thread. The newest valid edit
@@ -424,8 +426,10 @@ private:
     const std::uint64_t lifetime_;
     SeasonSession session_;
     FieldCaptureIngress ingress_;
+    const CalendarProfileSaves& saved_profiles_;
     std::mutex preferences_mutex_;
     std::optional<CalendarSettings> pending_calendar_;
+    std::uint64_t saved_calendar_revision_ = 0;
     std::optional<WaterPreferences> pending_water_;
     // Only the owning frame thread reads or updates the active preferences.
     std::optional<WaterPreferences> active_water_;

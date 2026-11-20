@@ -16,6 +16,9 @@
 #ifdef PYWEL_NATIVE_ALMANAC
 #include "almanac_host_windows.hpp"
 #endif
+#ifdef PYWEL_LIVE_SEASONS
+#include "native_season_sampler.hpp"
+#endif
 
 #include <array>
 #include <atomic>
@@ -88,11 +91,6 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
             if (original_build) {
                 status.field_image = pywel::inspect_current_field_image();
             }
-#ifdef PYWEL_NATIVE_ALMANAC
-            if (!original_build) {
-                status.updated_almanac_profile = pywel::inspect_updated_almanac_file(host);
-            }
-#endif
             if (original_build || status.updated_almanac_profile) {
                 const auto build = status.updated_almanac_profile.value_or(pywel::AlmanacGameBuild::steam_26480954);
                 std::array<void*, 16> stack{};
@@ -101,6 +99,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 bool qualified_almanac_startup = false;
                 status.startup_witness = pywel::describe_current_startup_witness(
                     captured, _ReturnAddress(), &qualified_almanac_startup, build);
+#ifdef PYWEL_LIVE_SEASONS
+                if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
+                    status.season_sampler_status = pywel::install_native_season_sampler(build, status.profile.settings)
+                        ? "fixed seasons enabled" : "native profile refused";
+                }
+#endif
 #ifdef PYWEL_NAS_WATER_READER
                 if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
@@ -127,6 +131,9 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         && water->fixed_level_offset.value_or(0) == 0;
 #ifdef PYWEL_NAS_WATER_LIVE
                     const bool live_changes = true;
+                    if (water) {
+                        pywel::request_nas_water_profile(*water);
+                    }
 #else
                     const bool live_changes = false;
 #endif

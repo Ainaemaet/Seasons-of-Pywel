@@ -802,8 +802,10 @@ std::uint64_t next_callback_lifetime() noexcept
 FieldObserverCallbacks::FieldObserverCallbacks(std::optional<CalendarSettings> settings,
                                                std::uint64_t image_base, std::uint64_t frame_thread,
                                                std::optional<WaterPreferences> startup_water,
-                                               NativeFieldClockBuild build) noexcept
+                                               NativeFieldClockBuild build,
+                                               const CalendarProfileSaves& saved_profiles) noexcept
     : lifetime_(next_callback_lifetime()), session_(settings, build), ingress_(session_, image_base, frame_thread),
+      saved_profiles_(saved_profiles),
       active_water_(startup_water && valid_water_preferences(*startup_water) ? startup_water : std::nullopt)
 {
     if (lifetime_ == 0) {
@@ -937,6 +939,10 @@ std::optional<SeasonalFieldPlan> FieldObserverCallbacks::plan(
     }
     if (edit) {
         session_.update_calendar_settings(*edit);
+    }
+    if (const auto saved = saved_profiles_.try_read_after(saved_calendar_revision_)) {
+        session_.update_calendar_settings(saved->settings);
+        saved_calendar_revision_ = saved->revision;
     }
     std::optional<WaterSettings> override_water;
     if (active_water_) {

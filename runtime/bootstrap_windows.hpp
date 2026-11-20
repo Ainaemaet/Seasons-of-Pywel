@@ -63,6 +63,7 @@ struct StartupStatus {
     std::optional<WaterPreferences> water_preferences{};
     std::string_view almanac_status{};
     std::string_view nas_water_status{};
+    std::string_view season_sampler_status{};
     std::optional<AlmanacGameBuild> updated_almanac_profile{};
 };
 

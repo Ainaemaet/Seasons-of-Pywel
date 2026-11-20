@@ -526,6 +526,19 @@ try {
         verify_water_profiles(argv[2], argv[3], argv[4]);
         return 0;
     }
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--current-startup-profiles") {
+        const auto current = pywel::inspect_startup(argv[2], argv[3]);
+        if (current.updated_almanac_profile != pywel::AlmanacGameBuild::steam_26776744
+            || current.calendar != pywel::StartupCalendarStatus::fixed_season || !current.fixed
+            || current.fixed->season != pywel::Season::winter
+            || current.water != pywel::StartupWaterStatus::profile_loaded || !current.water_preferences
+            || current.water_preferences->fixed_ice != pywel::IceCover::thick
+            || current.water_preferences->fixed_level_offset) {
+            throw std::runtime_error("current build did not load its saved Winter and Thick profiles");
+        }
+        std::cout << "Verified current game build loads the saved Winter and Thick profiles at startup\n";
+        return 0;
+    }
     if (argc < 5 || argc > 7) {
         std::cerr << "usage: test_bootstrap <real image> <short image> <same-size wrong image> "
                      "<missing image> [profile fixtures [climate-only changed image]]\n"
@@ -537,6 +550,7 @@ try {
                      "   or: test_bootstrap --previous-almanac-mapped <copied updated Almanac fixture>\n"
                      "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n"
                      "   or: test_bootstrap --updated-loader <copied updated proxy image fixture>\n"
+                     "   or: test_bootstrap --current-startup-profiles <game executable> <profile directory>\n"
                      "   or: test_bootstrap --water-profiles <real image> <same-size wrong image> <fixtures>\n";
         return 2;
     }

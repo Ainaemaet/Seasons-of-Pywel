@@ -680,7 +680,10 @@ StartupStatus inspect_startup(
     StartupStatus status{profiles.host};
     status.climate_capture = profiles.climate_capture;
     if (status.host != HostStatus::matching_disk_profile) {
-        return status;
+        status.updated_almanac_profile = inspect_updated_almanac_file(image);
+        if (!status.updated_almanac_profile) {
+            return status;
+        }
     }
 
     const auto water = read_water_profile_file(plugin_directory);
@@ -967,6 +970,10 @@ std::string describe_startup(const StartupStatus& status)
     if (!status.nas_water_status.empty()) {
         message += "; Nas River ";
         message += status.nas_water_status;
+    }
+    if (!status.season_sampler_status.empty()) {
+        message += "; season sampler ";
+        message += status.season_sampler_status;
     }
     if (!status.startup_witness.empty()) {
         message += ", ";

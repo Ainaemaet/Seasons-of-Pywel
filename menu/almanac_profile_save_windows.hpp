@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <utility>
+#include <variant>
 
 namespace pywel::menu {
 
@@ -28,7 +29,7 @@ public:
     {
         if (status() != Status::pending) {
             try {
-                submit(module, calendar_profile_filename, serialize_calendar_profile(settings));
+                submit(module, calendar_profile_filename, serialize_calendar_profile(settings), settings);
             } catch (...) {
                 fail();
             }
@@ -48,6 +49,7 @@ public:
 
 private:
     using Status = AlmanacProfileSaveStatus;
+    using Preferences = std::variant<CalendarSettings, WaterPreferences>;
 
     struct Work {
         HMODULE module;
@@ -55,7 +57,7 @@ private:
         const char* filename;
         std::string contents;
         std::shared_ptr<std::atomic<Status>> result;
-        std::optional<WaterPreferences> water;
+        Preferences preferences;
     };
 
     void fail() noexcept
@@ -64,8 +66,7 @@ private:
         immediate_ = Status::failed;
     }
 
-    void submit(HMODULE module, const char* filename, std::optional<std::string> contents,
-                std::optional<WaterPreferences> water = std::nullopt)
+    void submit(HMODULE module, const char* filename, std::optional<std::string> contents, Preferences preferences)
     {
         result_.reset();
         immediate_ = contents ? Status::failed : Status::invalid;
@@ -73,7 +74,7 @@ private:
             return;
         }
         auto result = std::make_shared<std::atomic<Status>>(Status::pending);
-        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result, water});
+        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result, preferences});
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                                 reinterpret_cast<LPCWSTR>(&run), &work->callback_module)) {
             return;
@@ -93,14 +94,20 @@ private:
         bool saved = false;
         try {
             const auto addon = module_path(work->module);
-            saved = addon.has_parent_path()
-                && replace_file(addon.parent_path() / work->filename, work->contents);
+            if (addon.has_parent_path()) {
+                const auto path = addon.parent_path() / work->filename;
+                const auto replace = [&] { return replace_file(path, work->contents); };
+                const auto* calendar = std::get_if<CalendarSettings>(&work->preferences);
+                saved = calendar ? calendar_profile_saves().save(*calendar, replace) : replace();
+            }
         } catch (...) {
             // Report the failed save through the copy owned by the view.
         }
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
-        if (saved && work->water) {
-            request_nas_water_profile(*work->water);
+        if (saved) {
+            if (const auto* water = std::get_if<WaterPreferences>(&work->preferences)) {
+                request_nas_water_profile(*water);
+            }
         }
 #endif
         work->result->store(saved ? Status::saved : Status::failed, std::memory_order_release);

@@ -172,6 +172,21 @@ std::optional<std::string> serialize_calendar_profile(const CalendarSettings& se
     return text;
 }
 
+std::optional<SavedCalendarProfile> CalendarProfileSaves::try_read_after(std::uint64_t last_revision) const
+{
+    if (last_revision >= revision()) {
+        return std::nullopt;
+    }
+    const std::unique_lock lock(mutex_, std::try_to_lock);
+    return lock && latest_ && latest_->revision > last_revision ? latest_ : std::nullopt;
+}
+
+CalendarProfileSaves& calendar_profile_saves() noexcept
+{
+    static CalendarProfileSaves saves;
+    return saves;
+}
+
 #ifdef _WIN32
 std::filesystem::path module_path(HMODULE module)
 {

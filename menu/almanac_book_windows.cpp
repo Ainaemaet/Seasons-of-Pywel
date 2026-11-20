@@ -13,6 +13,9 @@
 #include "almanac_host_windows.hpp"
 #include "almanac_profile_save_windows.hpp"
 #include "almanac_window_input.hpp"
+#ifdef PYWEL_LIVE_SEASONS
+#include "native_season_sampler.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -544,7 +547,18 @@ struct AlmanacBook::View {
         }
         stepper(canvas, 474, 424, 326, Action::changeover, L"Changeover days", static_cast<int>(calendar.changeover_days));
         stepper(canvas, 474, 772, 326, Action::preview, L"Preview game day", preview_day);
-        if (canvas) canvas->text(L"Season lengths are in days. Set a season to 0 to skip it.", box(424, 525, 672, 30), Text::caption, muted);
+        if (canvas) {
+            const wchar_t* note = L"Season lengths are in days. Set a season to 0 to skip it.";
+#ifdef PYWEL_LIVE_SEASONS
+            switch (native_season_sampler_status()) {
+            case NativeSeasonSamplerStatus::unavailable: break;
+            case NativeSeasonSamplerStatus::waiting_for_day: note = L"Choose and save a fixed season for this test."; break;
+            case NativeSeasonSamplerStatus::waiting_for_sample: note = L"Waiting for the game to sample the saved season."; break;
+            case NativeSeasonSamplerStatus::sampled: note = L"The game sampled the saved season's temperature."; break;
+            }
+#endif
+            canvas->text(note, box(424, 525, 672, 30), Text::caption, muted);
+        }
     }
 
     void water_page(const Canvas* canvas)

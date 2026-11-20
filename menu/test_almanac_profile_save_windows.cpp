@@ -69,6 +69,8 @@ try {
             "the two confirmed drafts were not saved");
     require(read_calendar_profile_file(directory).profile.settings == winter, "saved calendar did not round-trip");
     require(read_water_profile_file(directory).preferences == inland, "saved water did not round-trip");
+    const auto saved_winter = calendar_profile_saves().try_read_after(0);
+    require(saved_winter && saved_winter->settings == winter, "confirmed calendar was not delivered");
 
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
     const WaterPreferences solid{IceCover::solid, std::nullopt};
@@ -114,11 +116,29 @@ try {
         calendar.save(module, spring);
         require(wait_for_save(calendar) == SaveStatus::failed, "save did not report the sharing failure");
         require(read_calendar_profile_file(directory).profile.settings == winter, "failed save changed the old profile");
+        require(!calendar_profile_saves().try_read_after(saved_winter->revision),
+                "failed calendar save delivered a live edit");
     }
     calendar.save(module, spring);
     require(wait_for_save(calendar) == SaveStatus::saved, "retry did not replace the existing profile");
     require(read_calendar_profile_file(directory).profile.settings == spring, "replacement calendar did not round-trip");
+    const auto saved_spring = calendar_profile_saves().try_read_after(saved_winter->revision);
+    require(saved_spring && saved_spring->settings == spring
+        && !calendar_profile_saves().try_read_after(saved_spring->revision), "replacement calendar was not delivered");
     require(read_water_profile_file(directory).preferences == inland, "calendar save changed the water profile");
+
+    AlmanacProfileSave competing;
+    auto autumn = winter;
+    autumn.fixed_season = Season::autumn;
+    calendar.save(module, winter);
+    competing.save(module, autumn);
+    require(wait_for_save(calendar) == SaveStatus::saved && wait_for_save(competing) == SaveStatus::saved,
+            "overlapping calendar saves failed");
+    const auto latest = calendar_profile_saves().try_read_after(saved_spring->revision);
+    require(latest && latest->revision == saved_spring->revision + 2
+        && read_calendar_profile_file(directory).profile.settings == latest->settings,
+        "the last delivered calendar differed from the file");
+
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         require(entry.path().extension() != L".tmp", "a save left a temporary file");
     }

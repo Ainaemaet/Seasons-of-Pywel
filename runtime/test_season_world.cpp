@@ -4879,7 +4879,8 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
             && replacement.plan(thread, *fresh, {}, original, area).has_value(),
             "a stale frame from the same native route entered the replacement callback lifetime");
 
-    FieldObserverCallbacks edited(profiles.calendar, 0x140000000, thread, {}, build);
+    CalendarProfileSaves saved_profiles;
+    FieldObserverCallbacks edited(profiles.calendar, 0x140000000, thread, {}, build, saved_profiles);
     SessionFieldFixture edited_native(build);
     const auto edit_frame = frame(edited, edited_native, true);
     require(edit_frame.has_value(), "settings queue fixture could not capture a field");
@@ -4907,7 +4908,7 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(skipped && latest && skipped->frame().selection == latest->frame().selection
             && skipped->frame().sequence < latest->frame().sequence,
             "fixture failed to capture successive frames of the same field");
-    require(edited.queue_calendar_settings(*profiles.calendar)
+    require(saved_profiles.save(*profiles.calendar, [] { return true; })
             && !edited.plan(thread, *edit_frame, {}, original, area)
             && !edited.plan(thread, *skipped, {}, original, area),
             "duplicate or superseded frame was allowed to apply the pending profile");
@@ -4915,6 +4916,13 @@ void verify_field_capture_ingress(const OriginalClimateMap& original, ClimateTex
     require(later_plan && later_plan->world.calendar && later_plan->world.calendar->day
             && later_plan->world.calendar->day->number == 4,
             "the latest frame did not apply the confirmed day-driven profile");
+    const auto repeated = frame(edited, edited_native, true, nullptr, nullptr, true);
+    require(repeated && edited.queue_calendar_settings(*profiles.fixed),
+            "fixture could not queue a later confirmed edit");
+    const auto repeated_plan = edited.plan(thread, *repeated, {}, original, area);
+    require(repeated_plan && repeated_plan->world.calendar
+        && repeated_plan->world.calendar->season == *profiles.fixed->fixed_season
+        && !repeated_plan->world.calendar->day, "an unchanged saved revision overrode a later edit");
 
     FieldObserverCallbacks unconfigured(std::nullopt, 0x140000000, thread, {}, build);
     SessionFieldFixture unconfigured_native(build);
