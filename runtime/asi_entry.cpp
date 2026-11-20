@@ -102,7 +102,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 status.startup_witness = pywel::describe_current_startup_witness(
                     captured, _ReturnAddress(), &qualified_almanac_startup, build);
 #ifdef PYWEL_NAS_WATER_READER
-                if (original_build) {
+                if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
                         ? pywel::start_nas_water_reader(host.parent_path().parent_path())
                         : "deferred startup route differs";
@@ -130,7 +130,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #else
                     const bool live_changes = false;
 #endif
-                    status.nas_water_status = pywel::install_nas_water_donors(prepare_solid, live_changes)
+                    status.nas_water_status = pywel::install_nas_water_donors(build, prepare_solid, live_changes)
                         ? (live_changes ? "private Nas River controls active" : "paired reader and donor queue active")
                         : "paired reader active, donor queue refused";
                 }

@@ -2,7 +2,7 @@
 
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
-#include "native_nas_water_queue.hpp"
+#include "native_nas_water_profile.hpp"
 #include "native_nas_water_scene.hpp"
 #include "native_nas_water_stage.hpp"
 #include "water_profile.hpp"
@@ -37,6 +37,7 @@ Completion previous_completion = nullptr;
 Cleanup previous_cold_cleanup = nullptr, previous_summer_cleanup = nullptr;
 DestroyTokens previous_destroy_tokens = nullptr;
 std::uint64_t image = 0;
+const NativeNasWaterProfile* profile = &nas_water_retained_profile;
 water_pami::Api api;
 NativeNasWaterDonors donors;
 water_scene_lease::Native scene_api;
@@ -166,7 +167,7 @@ std::size_t read_bytes(void*, std::uint64_t from, std::span<std::uint8_t> out) n
 bool is_main(std::uint32_t thread) noexcept
 {
     std::uint32_t main = 0;
-    return copy_bytes(&main, image + 0x6ea5c78, sizeof(main)) && main == thread;
+    return copy_bytes(&main, image + profile->queue.main_thread_global, sizeof(main)) && main == thread;
 }
 
 std::uint64_t current_tls() noexcept
@@ -178,7 +179,7 @@ std::uint64_t current_tls() noexcept
 
 std::optional<NativeNasWaterLineage> current_lineage(std::uint32_t thread) noexcept
 {
-    return inspect_nas_water_lineage(image, thread, current_tls(), read_bytes, nullptr);
+    return inspect_nas_water_lineage(image, thread, current_tls(), read_bytes, nullptr, profile->queue);
 }
 
 bool admit(water_pami::Action action, const water_pami::Phase& phase) noexcept
@@ -259,7 +260,7 @@ bool completion_current(const NativeNasWaterRegistration::Target& target) noexce
         || foreign_shutdown.load(std::memory_order_acquire)) {
         return false;
     }
-    const auto lineage = inspect_nas_water_default_lineage(image, read_bytes, nullptr);
+    const auto lineage = inspect_nas_water_default_lineage(image, read_bytes, nullptr, profile->queue);
     return lineage && *lineage == capture_window->lineage;
 }
 
@@ -300,13 +301,13 @@ void scene_init_entry(void* scene, void* info)
     if (observer.admitted && installed.load(std::memory_order_acquire) && !inside
         && !foreign_shutdown.load(std::memory_order_acquire)
         && !captured_scene.load(std::memory_order_acquire)
-        && inspect_nas_water_scene(image, address, read_bytes, nullptr)) {
+        && inspect_nas_water_scene(image, address, read_bytes, nullptr, profile->types)) {
         const SceneLock lock;
-        const auto current = inspect_nas_water_default_lineage(image, read_bytes, nullptr);
+        const auto current = inspect_nas_water_default_lineage(image, read_bytes, nullptr, profile->queue);
         if (capture_window && capture_window->capture_source && current && *current == capture_window->lineage
             && !foreign_shutdown.load(std::memory_order_acquire)
             && scene_capture.capture(capture_window->phase, GetCurrentThreadId(), image,
-                                     address, scene_api, read_bytes, nullptr)) {
+                                     address, scene_api, read_bytes, nullptr, profile->types)) {
             captured_scene.store(address, std::memory_order_release);
         }
     }
@@ -344,7 +345,7 @@ std::optional<RetirementObservation> observe_retirement() noexcept
     if (!installed.load(std::memory_order_acquire) || foreign_shutdown.load(std::memory_order_acquire)) {
         return std::nullopt;
     }
-    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr);
+    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr, profile->queue);
     const SceneLock lock;
     if (!lineage || !capture_window || *lineage != capture_window->lineage
         || !capture_window->collection.cell) {
@@ -366,7 +367,7 @@ bool retirement_current(const water_retirement::Lineage& expected,
         || context.observerThread != GetCurrentThreadId()) {
         return false;
     }
-    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr);
+    const auto lineage = inspect_nas_water_observer_lineage(image, current_tls(), read_bytes, nullptr, profile->queue);
     return lineage && context.Same(retirement_context(context.phase, *lineage))
         && retirement_observation->collection.Collection(copy_bytes) == expected.collection;
 }
@@ -386,8 +387,8 @@ bool removal_guarded(std::uintptr_t scene, std::uintptr_t collection, const wate
     return removal_consumer
         && (pending_removal != Removal::original || static_cast<int>(choice.load(std::memory_order_acquire)) == stage.ice_mode())
         && removal_eligible(scene, collection, phase)
-        && in_nas_water_removal_window(image, image + nas_water_guarded_consumer_return,
-                                       removal_consumer, collection, phase, read_bytes, nullptr);
+        && in_nas_water_removal_window(image, image + profile->removal.consumer_return,
+                                       removal_consumer, collection, phase, read_bytes, nullptr, profile->removal);
 }
 
 struct NativeOwnerCall {
@@ -434,7 +435,7 @@ std::uintptr_t owner_remove_entry(void* collection, void* scene)
 std::uintptr_t forward_cleanup(void* attachment, std::uintptr_t caller, Cleanup previous)
 {
     const auto error = GetLastError();
-    if (caller == image + water_cold_tokens::CleanupCallerRva && NativeNasWaterRetirement::observing_cleanup()) {
+    if (caller == image + profile->retirement.cleanup_return && NativeNasWaterRetirement::observing_cleanup()) {
         if (const auto observation = observe_retirement()) {
             const RetirementScope scope(*observation);
             NativeNasWaterRetirement::collect_cleanup(observation->context,
@@ -663,7 +664,7 @@ void consume_removal(std::uintptr_t consumer, std::uintptr_t caller)
 {
     const auto thread = GetCurrentThreadId();
     if (!installed.load(std::memory_order_acquire) || !enable_changes || inside || guarded_depth != 1
-        || caller != image + nas_water_guarded_consumer_return || !is_main(thread)
+        || caller != image + profile->removal.consumer_return || !is_main(thread)
         || pending_removal == Removal::none) {
         return;
     }
@@ -676,7 +677,8 @@ void consume_removal(std::uintptr_t consumer, std::uintptr_t caller)
     const auto& context = observation->context;
     const auto collection = observation->collection.Collection(copy_bytes);
     const NativeNasWaterOwner owner{context.phase.manager, thread, *lineage};
-    if (!in_nas_water_removal_window(image, caller, consumer, collection, context.phase, read_bytes, nullptr)
+    if (!in_nas_water_removal_window(image, caller, consumer, collection, context.phase,
+                                     read_bytes, nullptr, profile->removal)
         || !donors.enter_guarded(owner, context.phase)) {
         return;
     }
@@ -737,7 +739,7 @@ void queue_entry(void* manager)
     Callback callback;
     const auto thread = GetCurrentThreadId();
     const bool native_update = installed.load(std::memory_order_acquire) && callback_depth == 1
-        && caller == image + nas_water_queue_return && !foreign_shutdown.load(std::memory_order_acquire);
+        && caller == image + profile->queue.queue_return && !foreign_shutdown.load(std::memory_order_acquire);
     const bool eligible = native_update && is_main(thread);
     const auto before = eligible ? current_lineage(thread) : std::nullopt;
     if (native_update && !before) {
@@ -814,7 +816,7 @@ std::uintptr_t drain_entry(void* queue)
     const auto thread = GetCurrentThreadId();
     bool entered = false;
     bool scene_released = false;
-    if (installed.load(std::memory_order_acquire) && caller == image + nas_water_drain_return
+    if (installed.load(std::memory_order_acquire) && caller == image + profile->queue.drain_return
         && has_admitted_owner.load(std::memory_order_acquire)) {
         set_capture_window(std::nullopt);
         if (!is_main(thread) || inside) {
@@ -859,39 +861,11 @@ std::uintptr_t drain_entry(void* queue)
     return result;
 }
 
-struct Entry {
-    std::uintptr_t rva;
-    std::array<std::uint8_t, 16> bytes;
-};
-
-constexpr Entry pami_ctor{0x3a371b0, {0x4c,0x8b,0xdc,0x49,0x89,0x4b,0x08,0x53,0x57,0x48,0x83,0xec,0x28,0x48,0x8b,0xd9}};
-constexpr Entry path_ctor{0x14a6020, {0x48,0x8b,0xc4,0x48,0x89,0x58,0x18,0x48,0x89,0x48,0x08,0x55,0x56,0x57,0x41,0x54}};
-constexpr Entry path_dtor{0x3e5fc0, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,0x48,0x83,0xec,0x20,0x48}};
-constexpr Entry path_assign{0x158cbd0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x30,0x4c}};
-constexpr Entry pami_load{0x3a37230, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7c,0x24,0x18,0x55}};
-constexpr Entry pami_dtor{0x2fe45e0, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x4c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x8b}};
-
-// Build 199 request lifetime and natural Scene lifecycle entries, rechecked
-// against the pinned executable before exposing any callback.
-constexpr Entry scene_copy{0x32ad2d0, {0x48,0x89,0x4c,0x24,0x08,0x53,0x56,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0xfa,0x48}};
-constexpr Entry scene_destroy{0x38e8450, {0xe9,0x3b,0xe9,0xd8,0x0c,0x6f,0xe9,0xd6,0xb1,0x37,0xff,0x2f,0x41,0xe9,0xed,0xed}};
-constexpr Entry scene_init{0x38e8760, {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57}};
-constexpr Entry owner_set{0x38ea9e0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48}};
-constexpr Entry owner_remove{0x3de6500, {0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,0x89,0x4c,0x24,0x08,0x55}};
-
-constexpr Entry scene_metadata{0x50c780, {0xe9,0x0b,0x00,0x00,0x00,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
-constexpr Entry scene_clone{0x3d5f30, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57}};
-constexpr Entry quiescent_scene{0x2905a40, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x20,0x48}};
-constexpr Entry mesh_begin{0x3e4fd0, {0x80,0x49,0x1a,0x02,0xc3,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
-constexpr Entry mesh_end{0x3e4fe0, {0x80,0x61,0x1a,0xfd,0xc3,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc}};
-constexpr Entry mesh_bind{0x36f0aa0, {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x30,0x48}};
-
 template<class Function>
-Function target(const Entry& entry) noexcept
+Function target(const NativeNasWaterEntry& entry) noexcept
 {
-    std::array<std::uint8_t, 16> observed{};
-    return read_bytes(nullptr, image + entry.rva, observed) == observed.size() && observed == entry.bytes
-        ? reinterpret_cast<Function>(image + entry.rva) : nullptr;
+    // Installation validates the selected profile before resolving native calls.
+    return reinterpret_cast<Function>(image + entry.rva);
 }
 
 }  // namespace
@@ -958,67 +932,74 @@ void request_nas_water_profile(const WaterPreferences& preferences) noexcept
     choice.store(next, std::memory_order_release);
 }
 
-bool install_nas_water_donors(bool prepare_solid, bool live_changes) noexcept
+bool install_nas_water_donors(AlmanacGameBuild build, bool prepare_solid, bool live_changes) noexcept
 {
     if (attempted.test_and_set(std::memory_order_acq_rel) || !current_nas_water_resources()) {
         return false;
     }
     image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    if (!matches_nas_water_queue_image(image, read_bytes, nullptr)) {
+    switch (build) {
+    case AlmanacGameBuild::steam_26480954: profile = &nas_water_retained_profile; break;
+    case AlmanacGameBuild::steam_26776744: profile = &nas_water_26776744_profile; break;
+    case AlmanacGameBuild::steam_26636972: return false;
+    }
+    if (!matches_nas_water_queue_image(image, read_bytes, nullptr, profile->queue)
+        || !matches_nas_water_scene_image(image, *profile, read_bytes, nullptr)) {
         return false;
     }
     api = {
-        target<water_pami::Api::EmptyCtor>(pami_ctor), target<water_pami::Api::PathCtor>(path_ctor),
-        target<water_pami::Api::PathDtor>(path_dtor), target<water_pami::Api::Assign>(path_assign),
-        target<water_pami::Api::Load>(pami_load), target<water_pami::Api::Destroy>(pami_dtor),
-        copy_bytes, admit, published, image + 0x6015150, image + 0x6096520,
-        image + 0x610edb8, image + 0x601c330,
+        target<water_pami::Api::EmptyCtor>(profile->pami_ctor), target<water_pami::Api::PathCtor>(profile->path_ctor),
+        target<water_pami::Api::PathDtor>(profile->path_dtor), target<water_pami::Api::Assign>(profile->path_assign),
+        target<water_pami::Api::Load>(profile->pami_load), target<water_pami::Api::Destroy>(profile->pami_dtor),
+        copy_bytes, admit, published, image + profile->types.reference, image + profile->types.parent,
+        image + profile->types.child, image + profile->types.mesh,
     };
-    scene_api = {target<water_scene_lease::Native::Copy>(scene_copy),
-                 target<water_scene_lease::Native::Destroy>(scene_destroy),
-                 image + 0x5f66450, image + 0x590d1b8};
+    scene_api = {target<water_scene_lease::Native::Copy>(profile->scene_copy),
+                 target<water_scene_lease::Native::Destroy>(profile->scene_destroy),
+                 image + profile->request_table, image + profile->types.scene};
     if (!api.Complete() || !scene_api.copy || !scene_api.destroy) {
         return false;
     }
 
     if (prepare_solid || live_changes) {
         stage_api = {image, scene_api, stage_current, source_current,
-                     target<water_scene_graph::Api::Type>(scene_metadata),
-                     target<water_scene_graph::Api::Clone>(scene_clone),
-                     target<NativeNasWaterStage::Api::Quiescent>(quiescent_scene),
-                     target<water_fresh_mesh::Api::Change>(mesh_begin),
-                     target<water_fresh_mesh::Api::Change>(mesh_end),
-                     target<NativeNasWaterStage::Api::Bind>(mesh_bind)};
+                     target<water_scene_graph::Api::Type>(profile->scene_metadata),
+                     target<water_scene_graph::Api::Clone>(profile->scene_clone),
+                     target<NativeNasWaterStage::Api::Quiescent>(profile->quiescent_scene),
+                     target<water_fresh_mesh::Api::Change>(profile->mesh_begin),
+                     target<water_fresh_mesh::Api::Change>(profile->mesh_end),
+                     target<NativeNasWaterStage::Api::Bind>(profile->mesh_bind)};
         if (!stage_api.metadata || !stage_api.clone || !stage_api.quiescent
             || !stage_api.begin || !stage_api.end || !stage_api.bind) {
             stage_api = {};
         }
     }
-    const bool registration_ready = stage_api.current && matches_nas_water_registration_image(image, read_bytes, nullptr);
+    const bool registration_ready = stage_api.current
+        && matches_nas_water_registration_image(image, read_bytes, nullptr, profile->registration);
     if (registration_ready) {
-        stage_api.create = reinterpret_cast<water_scene_graph::Api::CreateInternal>(image + nas_water_internal_create_rva);
-        stage_api.uuid = reinterpret_cast<water_scene_graph::Api::Uuid>(image + nas_water_uuid_rva);
-        if (matches_nas_water_get_transform(image, read_bytes, nullptr)) {
-            stage_api.get_transform = reinterpret_cast<NativeNasWaterStage::Api::GetTransform>(
-                image + nas_water_get_transform_rva);
-        }
+        stage_api.create = reinterpret_cast<water_scene_graph::Api::CreateInternal>(image + profile->registration.create);
+        stage_api.uuid = reinterpret_cast<water_scene_graph::Api::Uuid>(image + profile->registration.uuid);
+        stage_api.get_transform = reinterpret_cast<NativeNasWaterStage::Api::GetTransform>(image + profile->transform);
+        stage_api.registration_add_return = profile->registration.add_return;
+        stage_api.types = profile->types;
     }
 
-    const bool retirement_ready = registration_ready && matches_nas_water_removal_image(image, read_bytes, nullptr)
-        && matches_nas_water_retirement_image(image, read_bytes, nullptr);
+    const bool retirement_ready = registration_ready
+        && matches_nas_water_removal_image(image, read_bytes, nullptr, profile->removal)
+        && matches_nas_water_retirement_image(image, read_bytes, nullptr, profile->retirement);
     if (live_changes) {
         if (!retirement_ready || !stage_api.get_transform) {
             return false;
         }
         retirement_api = {
-            {image, scene_api, reinterpret_cast<NativeNasWaterRemoval::Api::Weak>(image + nas_water_weak_object_rva),
-             stage_api.quiescent, reinterpret_cast<NativeNasWaterRemoval::Api::Owner>(image + nas_water_scene_owner_rva),
-             reinterpret_cast<NativeNasWaterRemoval::Api::Remove>(image + nas_water_scene_remove_rva),
-             stage_current, removal_eligible, removal_guarded},
+            {image, scene_api, reinterpret_cast<NativeNasWaterRemoval::Api::Weak>(image + profile->removal.weak),
+             stage_api.quiescent, reinterpret_cast<NativeNasWaterRemoval::Api::Owner>(image + profile->removal.owner_get),
+             reinterpret_cast<NativeNasWaterRemoval::Api::Remove>(image + profile->removal.remove),
+             stage_current, removal_eligible, removal_guarded, &profile->removal},
             {copy_bytes, retirement_current, scene_api.sceneVt, api.meshVt,
-             image + nas_water_cold_vtable_rva, image + nas_water_summer_vtable_rva,
+             image + profile->types.cold, image + profile->types.summer,
              nullptr, retirement_current, water_cold_tokens::Layout::SingleToken20405,
-             water_cold_tokens::CleanupCallerRva},
+             profile->retirement.cleanup_return},
         };
         enable_changes = true;
     }
@@ -1032,17 +1013,17 @@ bool install_nas_water_donors(bool prepare_solid, bool live_changes) noexcept
         void* previous = nullptr;
     };
     std::array hook_storage{
-        Hook{reinterpret_cast<void*>(image + nas_water_queue_rva), reinterpret_cast<void*>(queue_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_drain_rva), reinterpret_cast<void*>(drain_entry)},
-        Hook{target<void*>(scene_init), reinterpret_cast<void*>(scene_init_entry)},
-        Hook{target<void*>(owner_set), reinterpret_cast<void*>(owner_set_entry)},
-        Hook{target<void*>(owner_remove), reinterpret_cast<void*>(owner_remove_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_add_rva), reinterpret_cast<void*>(add_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_completion_rva), reinterpret_cast<void*>(completion_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_cold_cleanup_rva), reinterpret_cast<void*>(cold_cleanup_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_summer_cleanup_rva), reinterpret_cast<void*>(summer_cleanup_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_destroy_rva), reinterpret_cast<void*>(destroy_tokens_entry)},
-        Hook{reinterpret_cast<void*>(image + nas_water_guarded_consumer_rva),
+        Hook{reinterpret_cast<void*>(image + profile->queue.queue), reinterpret_cast<void*>(queue_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->queue.drain), reinterpret_cast<void*>(drain_entry)},
+        Hook{target<void*>(profile->scene_init), reinterpret_cast<void*>(scene_init_entry)},
+        Hook{target<void*>(profile->owner_set), reinterpret_cast<void*>(owner_set_entry)},
+        Hook{target<void*>(profile->owner_remove), reinterpret_cast<void*>(owner_remove_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->registration.add), reinterpret_cast<void*>(add_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->registration.completion), reinterpret_cast<void*>(completion_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->retirement.cold_body), reinterpret_cast<void*>(cold_cleanup_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->retirement.summer_body), reinterpret_cast<void*>(summer_cleanup_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->retirement.destroy), reinterpret_cast<void*>(destroy_tokens_entry)},
+        Hook{reinterpret_cast<void*>(image + profile->removal.consumer),
              reinterpret_cast<void*>(guarded_consumer_entry)},
     };
     const std::size_t hook_count = live_changes ? 11 : retirement_ready ? 10 : registration_ready ? 7 : 5;

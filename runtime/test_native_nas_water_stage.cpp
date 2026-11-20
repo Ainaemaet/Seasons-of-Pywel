@@ -1,4 +1,5 @@
 #include "native_nas_water_stage.hpp"
+#include "native_nas_water_profile.hpp"
 #include "native_nas_water_removal.hpp"
 
 #include <array>
@@ -530,13 +531,18 @@ void verify_pinned_image(const char* filename, bool updated)
          "pinned concrete cleanup and destruction call chain");
     need(!matches_nas_water_retirement_image(image, read_disk, &disk, foreign_cleanup),
          "other game's cleanup sites are refused");
-    if (updated) {
-        // The other transaction cases still use retained Scene and collision
-        // contracts in memory. Registration and cleanup are verified on disk.
-        return;
-    }
-    need(matches_nas_water_get_transform(image, read_disk, &disk), "pinned native world transform entry bytes");
-    need(matches_nas_water_removal_image(image, read_disk, &disk), "pinned guarded removal, queue receiver, and owner getter slot");
+    const auto& removal = updated ? nas_water_26776744_removal : nas_water_retained_removal;
+    const auto& foreign_removal = updated ? nas_water_retained_removal : nas_water_26776744_removal;
+    need(matches_nas_water_removal_image(image, read_disk, &disk, removal),
+         "pinned guarded removal, queue receiver, lock methods, and owner getter slot");
+    need(!matches_nas_water_removal_image(image, read_disk, &disk, foreign_removal),
+         "other game's guarded removal sites are refused");
+    const auto& profile = updated ? nas_water_26776744_profile : nas_water_retained_profile;
+    const auto& other_profile = updated ? nas_water_retained_profile : nas_water_26776744_profile;
+    need(matches_nas_water_scene_image(image, profile, read_disk, &disk),
+         "pinned Scene lifecycle, donor requests, clone, mesh binding and transform");
+    need(!matches_nas_water_scene_image(image, other_profile, read_disk, &disk),
+         "other game's scene and resource sites are refused");
 }
 
 void verify_registration(std::uint32_t add_return)
@@ -866,6 +872,67 @@ void prepare_original_removal_fields(Fixture& state)
     state.put(source_weak_cell + 4, std::uint8_t{1});
     state.put(source_weak_cell + 8, original_scene + 0x28);
     state.put(original_scene + 0xfc, std::uint8_t{0x40});
+}
+
+void verify_updated_scene_and_guard()
+{
+    const auto& profile = nas_water_26776744_profile;
+    const auto& types = profile.types;
+    const auto& sites = profile.removal;
+    Fixture state;
+    initialize(state);
+    prepare_original_removal_fields(state);
+    constexpr std::array<std::uint8_t, 16> placement{
+        0x8b, 0x87, 0xa3, 0x55, 0x54, 0, 0x6f, 0x7a, 4,
+    };
+    state.put(original_scene, image + types.scene);
+    state.put(original_scene + 0x1cc, authored_transform);
+    state.put(original_scene + 0x200, placement);
+    state.put(mesh, image + types.mesh);
+    state.put(mesh + 0x58, std::uint8_t{1});
+    state.put(mesh + 0x138, image + types.reference);
+    state.put(original_parent - 0x28, image + types.parent);
+    state.put(original_child - 0x28, image + types.child);
+    state.put(original_collection, image + types.collection);
+    state.put(core, image + sites.core_table);
+    need(inspect_nas_water_scene(image, original_scene, read_range, nullptr, types).has_value()
+        && !inspect_nas_water_scene(image, original_scene, read_range, nullptr),
+         "current Scene and embedded Mesh reference require matching types");
+    need(read_nas_water_baseline(image, mesh, read_range, nullptr, types).has_value()
+        && !read_nas_water_baseline(image, mesh, read_range, nullptr),
+         "current resource pair passes through to collision admission");
+    state.put(original_child - 0x28, image + nas_water_retained_scene_types.child);
+    need(!read_nas_water_baseline(image, mesh, read_range, nullptr, types),
+         "refuse a stale mesh resource type");
+    const auto read_guard = +[](void*, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        const auto& selected = nas_water_26776744_removal;
+        const auto guard = image + selected.guard;
+        if (at == guard + 0x14 && bytes.size() == sizeof(std::int32_t)) {
+            store(bytes.data(), 0, f->guard_recursion);
+            return bytes.size();
+        }
+        if (bytes.size() == sizeof(std::uintptr_t)) {
+            const auto value = at == guard ? guard_table : at == guard_table + 8 ? image + selected.enter
+                : at == guard_table + 0x10 ? image + selected.leave : at == guard + 0x18 ? f->guard_thread : 0;
+            if (value) {
+                store(bytes.data(), 0, value);
+                return bytes.size();
+            }
+        }
+        return read_range(nullptr, at, bytes);
+    };
+    const auto admitted = [&] {
+        return in_nas_water_removal_window(image, image + sites.consumer_return, consumer,
+                                           original_collection, phase, read_guard, nullptr, sites);
+    };
+    need(admitted(), "the updated caller can retire a Scene inside the typed collection and lock");
+    state.guard_thread = phase.thread + 1;
+    need(!admitted(), "the updated caller must own the streaming lock");
+    state.guard_thread = phase.thread;
+    state.put(consumer + 0x38, std::uintptr_t{0x280000});
+    need(!admitted(), "the updated consumer must retain the collection's core");
+    state.put(original_scene, scene_type);
+    finish();
 }
 
 void verify_guarded_removal()
@@ -1245,6 +1312,7 @@ int main(int argc, char** argv)
     const bool updated = argc == 3 && std::string_view(argv[2]) == "26776744";
     need(argc == 2 || updated, "pinned executable argument with optional build 26776744");
     verify_pinned_image(argv[1], updated);
+    verify_updated_scene_and_guard();
     for (const auto& variant : {solid_family, thick_family, thin_family}) {
         family = variant;
         {

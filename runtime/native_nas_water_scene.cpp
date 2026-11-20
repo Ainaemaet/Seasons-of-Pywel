@@ -8,10 +8,6 @@ namespace pywel {
 namespace {
 
 constexpr std::uintptr_t address_limit = 0x00007fffffff0000;
-constexpr std::uintptr_t scene_table = 0x590d1b8;
-constexpr std::uintptr_t mesh_table = 0x601c330;
-constexpr std::uintptr_t reference_table = 0x6015150;
-constexpr std::uintptr_t collection_table = 0x60eaba0;
 constexpr std::array<std::uint8_t, 16> placement{
     0x8b, 0x87, 0xa3, 0x55, 0x54, 0x00, 0x6f, 0x7a, 0x04, 0, 0, 0, 0, 0, 0, 0,
 };
@@ -53,7 +49,8 @@ bool matches_transform(const water_scene_graph::TiledTransform& transform) noexc
 enum class OwnerState { waiting, live, invalid };
 
 OwnerState observe_owner(Reader read, std::uintptr_t image, std::uintptr_t scene,
-                         std::uintptr_t& cell, std::uintptr_t& header) noexcept
+                         std::uintptr_t& cell, std::uintptr_t& header,
+                         const NativeNasWaterSceneTypes& types) noexcept
 {
     if (!read.at(scene + 0x78, cell)) {
         return OwnerState::invalid;
@@ -72,7 +69,7 @@ OwnerState observe_owner(Reader read, std::uintptr_t image, std::uintptr_t scene
     return header >= 0x10028 && Reader::contains(header, 0x16)
         && read.at(cell + 4, atomic) && atomic == 1
         && read.at(header + 0x15, dead) && !dead
-        && read.at(header - 0x28, type) && type == image + collection_table
+        && read.at(header - 0x28, type) && type == image + types.collection
         ? OwnerState::live : OwnerState::invalid;
 }
 
@@ -80,7 +77,7 @@ OwnerState observe_owner(Reader read, std::uintptr_t image, std::uintptr_t scene
 
 bool matches_nas_water_mesh_reference(
     std::uintptr_t image, std::uintptr_t mesh, std::string_view path,
-    NativeRangeReader provider, void* context) noexcept
+    NativeRangeReader provider, void* context, const NativeNasWaterSceneTypes& types) noexcept
 {
     const Reader read{provider, context};
     std::uintptr_t type = 0, back = 0, text = 0, chars = 0;
@@ -88,8 +85,8 @@ bool matches_nas_water_mesh_reference(
     char actual[240]{};
     return !path.empty() && path.size() < sizeof(actual)
         && Reader::contains(image, 0x13cc4000) && Reader::contains(mesh, 0x168)
-        && read.at(mesh, type) && type == image + mesh_table
-        && read.at(mesh + 0x138, type) && type == image + reference_table
+        && read.at(mesh, type) && type == image + types.mesh
+        && read.at(mesh + 0x138, type) && type == image + types.reference
         && read.at(mesh + 0x148, back) && back == mesh
         && read.at(mesh + 0x152, flags) && !(flags & 8)
         && read.at(mesh + 0x160, text) && read.at(text, chars)
@@ -98,7 +95,8 @@ bool matches_nas_water_mesh_reference(
 }
 
 std::optional<NativeNasWaterScene> inspect_nas_water_scene(
-    std::uintptr_t image, std::uintptr_t scene, NativeRangeReader provider, void* context) noexcept
+    std::uintptr_t image, std::uintptr_t scene, NativeRangeReader provider, void* context,
+    const NativeNasWaterSceneTypes& types) noexcept
 {
     const Reader read{provider, context};
     std::uintptr_t type = 0, components = 0;
@@ -108,7 +106,7 @@ std::optional<NativeNasWaterScene> inspect_nas_water_scene(
     std::array<std::uintptr_t, 64> entries{};
     NativeNasWaterScene source{scene, 0, {}};
     if (!Reader::contains(image, 0x13cc4000) || !Reader::contains(scene, 0x21c)
-        || !read.at(scene, type) || type != image + scene_table
+        || !read.at(scene, type) || type != image + types.scene
         || !read.at(scene + 0x200, uuid) || uuid != placement
         || !read.at(scene + 0x3c, atomic) || atomic != 1
         || !read.at(scene + 0x3d, dead) || dead
@@ -126,9 +124,10 @@ std::optional<NativeNasWaterScene> inspect_nas_water_scene(
         if (!read.at(component, type)) {
             return std::nullopt;
         }
-        if (type == image + mesh_table) {
+        if (type == image + types.mesh) {
             std::uint8_t initialized = 0;
-            if (source.mesh || !matches_nas_water_mesh_reference(image, component, nas_water_original_path, provider, context)
+            if (source.mesh || !matches_nas_water_mesh_reference(image, component, nas_water_original_path,
+                                                                 provider, context, types)
                 || !read.at(component + 0x58, initialized) || !initialized) {
                 return std::nullopt;
             }
@@ -140,17 +139,18 @@ std::optional<NativeNasWaterScene> inspect_nas_water_scene(
 
 bool NativeNasWaterSceneCapture::capture(
     const water_pami::Phase& main, std::uint32_t initializer_thread, std::uintptr_t image,
-    std::uintptr_t scene, const water_scene_lease::Native& native, NativeRangeReader read, void* context)
+    std::uintptr_t scene, const water_scene_lease::Native& native, NativeRangeReader read, void* context,
+    const NativeNasWaterSceneTypes& types)
 {
     if (lease_.Owned() || !main.Same(main) || !initializer_thread) {
         return false;
     }
-    const auto source = inspect_nas_water_scene(image, scene, read, context);
-    if (!source || native.sceneVt != image + scene_table) {
+    const auto source = inspect_nas_water_scene(image, scene, read, context, types);
+    if (!source || native.sceneVt != image + types.scene) {
         return false;
     }
     std::uintptr_t cell = 0, header = 0;
-    const auto owner = observe_owner({read, context}, image, scene, cell, header);
+    const auto owner = observe_owner({read, context}, image, scene, cell, header, types);
     if (owner == OwnerState::invalid) {
         return false;
     }
@@ -162,6 +162,7 @@ bool NativeNasWaterSceneCapture::capture(
     main_ = main;
     holding_ = holding;
     source_ = *source;
+    types_ = types;
     image_ = image;
     if (owner == OwnerState::live) {
         owner_cell_ = cell;
@@ -182,13 +183,13 @@ NativeNasWaterSceneCapture::State NativeNasWaterSceneCapture::refresh(
     }
     const Reader reader{read, context};
     const auto scene = lease_.Scene(holding_, reader);
-    const auto observed = inspect_nas_water_scene(image_, scene, read, context);
+    const auto observed = inspect_nas_water_scene(image_, scene, read, context, types_);
     if (!observed || observed->mesh != source_.mesh
         || std::memcmp(&observed->transform, &source_.transform, sizeof(source_.transform)) != 0) {
         return state_ = State::invalidated;
     }
     std::uintptr_t cell = 0, header = 0;
-    const auto owner = observe_owner(reader, image_, scene, cell, header);
+    const auto owner = observe_owner(reader, image_, scene, cell, header, types_);
     if (owner == OwnerState::waiting && !owner_cell_) {
         return state_ = State::waiting_for_owner;
     }
@@ -240,6 +241,7 @@ bool NativeNasWaterSceneCapture::release(const water_pami::Phase& main)
     }
     main_ = holding_ = {};
     source_ = {};
+    types_ = {};
     image_ = owner_cell_ = owner_header_ = 0;
     state_ = State::empty;
     return true;

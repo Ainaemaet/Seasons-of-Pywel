@@ -7,9 +7,6 @@
 namespace pywel {
 namespace {
 
-constexpr std::uintptr_t scene_table = 0x590d1b8;
-constexpr std::uintptr_t collection_table = 0x60eaba0;
-constexpr std::uintptr_t container_table = 0x5f93900;
 constexpr std::uint32_t max_entries = 4096;
 constexpr std::uintptr_t address_limit = 0x00007fffffff0000;
 
@@ -97,17 +94,18 @@ bool read_tokens(Read read, bool cold, NativeNasWaterAttachmentEvidence& attachm
 }  // namespace
 
 std::optional<NativeNasWaterResourcePair> read_nas_water_resource_pair(
-    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader provider, void* context) noexcept
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader provider, void* context,
+    const NativeNasWaterSceneTypes& types) noexcept
 {
     const Read read{provider, context};
     NativeNasWaterResourcePair pair;
     std::uint8_t state = 0;
-    if (!range(image, 0x13cc4000) || !range(mesh, 0x170)
+    if (!types.parent || !types.child || !range(image, 0x13cc4000) || !range(mesh, 0x170)
         || !read.at(mesh + 0x168, pair.parent) || pair.parent < 0x10028 || !range(pair.parent, 0x69)
-        || !read.is(pair.parent - 0x28, image + 0x6096520) || !read.is(pair.parent + 0x15, std::uint8_t{0})
+        || !read.is(pair.parent - 0x28, image + types.parent) || !read.is(pair.parent + 0x15, std::uint8_t{0})
         || !read.at(pair.parent + 0x30, state) || state < 5
         || !read.at(pair.parent - 0x28 + 0x90, pair.child) || pair.child < 0x10028 || !range(pair.child, 0x36f)
-        || !read.is(pair.child - 0x28, image + 0x610edb8) || !read.is(pair.child + 0x15, std::uint8_t{0})
+        || !read.is(pair.child - 0x28, image + types.child) || !read.is(pair.child + 0x15, std::uint8_t{0})
         || !read.is(pair.child - 0x28 + 0x394, std::array<std::uint8_t, 3>{5, 5, 5})) {
         return std::nullopt;
     }
@@ -115,11 +113,12 @@ std::optional<NativeNasWaterResourcePair> read_nas_water_resource_pair(
 }
 
 std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
-    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader provider, void* context) noexcept
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader provider, void* context,
+    const NativeNasWaterSceneTypes& types) noexcept
 {
-    const auto pair = read_nas_water_resource_pair(image, mesh, provider, context);
+    const auto pair = read_nas_water_resource_pair(image, mesh, provider, context, types);
     if (!pair || !range(mesh, 0x250)
-        || !matches_nas_water_mesh_reference(image, mesh, nas_water_original_path, provider, context)) {
+        || !matches_nas_water_mesh_reference(image, mesh, nas_water_original_path, provider, context, types)) {
         return std::nullopt;
     }
     const Read read{provider, context};
@@ -135,8 +134,8 @@ std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
         if (!range(attachment.address, 0x1c4) || !read.at(attachment.address, attachment.type)) {
             return std::nullopt;
         }
-        const bool cold = attachment.type == image + nas_water_cold_vtable_rva;
-        if ((!cold && attachment.type != image + nas_water_summer_vtable_rva)
+        const bool cold = attachment.type == image + types.cold;
+        if ((!cold && attachment.type != image + types.summer)
             || !read_tokens(read, cold, attachment)) {
             return std::nullopt;
         }
@@ -156,17 +155,17 @@ static NativeNasWaterCollisionEvidence inspect_collision(
     NativeNasWaterCollisionEvidence evidence;
     const Read read{provider, context};
     const auto fail = [&](Gate gate) { evidence.gate = gate; return evidence; };
-    const auto [image, scene, mesh, collection, parent, pair] = target;
+    const auto& [image, scene, mesh, collection, parent, pair, types] = target;
 
     const bool firm = kind == CollisionKind::firm;
     std::uint8_t scene_state = 0, scene_flags = 0;
     if (!range(image, 0x13cc4000) || !range(scene, 0x21c)
-        || !read.is(scene, image + scene_table) || !read.is(scene + 0x3d, std::uint8_t{0})
+        || !read.is(scene, image + types.scene) || !read.is(scene + 0x3d, std::uint8_t{0})
         || !read.at(scene + 0x58, scene_state) || scene_state < 5
         || (firm && (!read.at(scene + 0xfd, scene_flags) || (scene_flags & 0x18) != 0x18))) {
         return fail(Gate::scene);
     }
-    if (!range(collection, 0x3e) || !read.is(collection, image + collection_table)
+    if (!range(collection, 0x3e) || !read.is(collection, image + types.collection)
         || !read.weak(scene + 0x78, collection)) {
         return fail(Gate::collection);
     }
@@ -181,15 +180,15 @@ static NativeNasWaterCollisionEvidence inspect_collision(
         return fail(Gate::mesh);
     }
     std::uint8_t summer_selector = 0;
-    if (!matches_nas_water_mesh_reference(image, mesh, parent, provider, context)
-        || read_nas_water_resource_pair(image, mesh, provider, context) != pair
+    if (!matches_nas_water_mesh_reference(image, mesh, parent, provider, context, types)
+        || read_nas_water_resource_pair(image, mesh, provider, context, types) != pair
         || !read.at(pair.child - 0x28 + 0x39e, summer_selector)) {
         return fail(Gate::resource);
     }
 
     std::uintptr_t list = 0;
     if (!read.at(scene + 0x108, evidence.container) || !range(evidence.container, 0x2c)
-        || !read.is(evidence.container, image + container_table)
+        || !read.is(evidence.container, image + types.container)
         || !read.at(evidence.container + 0x20, list) || !read.at(evidence.container + 0x28, count)
         || (firm && !count) || count > max_entries
         || (count && !range(list, static_cast<std::size_t>(count) * 8))) {
@@ -210,8 +209,8 @@ static NativeNasWaterCollisionEvidence inspect_collision(
             || !read.at(attachment.address, attachment.type)) {
             return fail(Gate::attachment);
         }
-        const bool cold = attachment.type == image + nas_water_cold_vtable_rva;
-        if (!cold && attachment.type != image + nas_water_summer_vtable_rva) {
+        const bool cold = attachment.type == image + types.cold;
+        if (!cold && attachment.type != image + types.summer) {
             return fail(Gate::attachment);
         }
         if (!read.weak(attachment.address + 0x20, scene) || !read.weak(attachment.address + 0x28, mesh)) {
@@ -277,12 +276,13 @@ NativeNasWaterCollisionEvidence inspect_nas_water_liquid_collision(
     return inspect_collision(target, CollisionKind::liquid, &baseline, read, context);
 }
 
-bool matches_nas_water_get_transform(std::uintptr_t image, NativeRangeReader provider, void* context) noexcept
+bool matches_nas_water_get_transform(
+    std::uintptr_t image, NativeRangeReader provider, void* context, std::uintptr_t entry) noexcept
 {
     constexpr std::array<std::uint8_t, 16> prefix{
         0x4c,0x8b,0xdc,0x55,0x41,0x56,0x41,0x57,0x48,0x81,0xec,0x90,0x00,0x00,0x00,0x48,
     };
-    return range(image, 0x13cc4000) && Read{provider, context}.is(image + nas_water_get_transform_rva, prefix);
+    return range(image, 0x13cc4000) && Read{provider, context}.is(image + entry, prefix);
 }
 
 std::optional<double> measure_nas_water_height(

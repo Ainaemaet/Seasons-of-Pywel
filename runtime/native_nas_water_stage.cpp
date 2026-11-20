@@ -12,9 +12,6 @@ namespace {
 using Api = NativeNasWaterStage::Api;
 using Phase = NativeNasWaterStage::Phase;
 using Graph = water_scene_walk::Graph;
-constexpr std::uintptr_t mesh_table = 0x601c330;
-constexpr std::uintptr_t collection_table = 0x60eaba0;
-constexpr std::uintptr_t descriptor_table = 0x590bcf8;
 
 struct Read {
     NativeRangeReader provider;
@@ -35,7 +32,7 @@ struct Read {
 
 bool walk(const Api& api, Read read, std::uintptr_t scene, bool fresh, Graph& output)
 {
-    return water_scene_walk::Inspect(scene, api.request.sceneVt, api.image + mesh_table, fresh, read, output);
+    return water_scene_walk::Inspect(scene, api.request.sceneVt, api.image + api.types.mesh, fresh, read, output);
 }
 
 std::uintptr_t root_mesh(const Graph& graph)
@@ -126,8 +123,8 @@ bool clone_source(std::uintptr_t scene, const Phase& phase)
 bool bound_mesh(const Api& api, Read read, std::uintptr_t mesh, std::string_view path,
                 const NativeNasWaterResourcePair& binding)
 {
-    return read_nas_water_resource_pair(api.image, mesh, read.provider, read.context) == binding
-        && matches_nas_water_mesh_reference(api.image, mesh, path, read.provider, read.context);
+    return read_nas_water_resource_pair(api.image, mesh, read.provider, read.context, api.types) == binding
+        && matches_nas_water_mesh_reference(api.image, mesh, path, read.provider, read.context, api.types);
 }
 
 bool still_bound(const Operation& op)
@@ -242,7 +239,7 @@ water_scene_graph::Api graph_api(const Api& api)
     graph.source = clone_source;
     graph.fresh = fresh_output;
     graph.native = api.request;
-    graph.descriptorVt = api.image + descriptor_table;
+    graph.descriptorVt = api.image + api.types.descriptor;
     if (api.create && api.uuid) {
         graph.createInternal = api.create;
         graph.uuid = api.uuid;
@@ -341,7 +338,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
         return State::waiting;
     }
     Graph original, keeper, solid;
-    const auto initial = read_nas_water_baseline(api.image, source.mesh, provider, context);
+    const auto initial = read_nas_water_baseline(api.image, source.mesh, provider, context, api.types);
     if (!initial || !walk(api, read, source.scene, false, original) || !complete_members(original)
         || root_mesh(original) != source.mesh
         || !api.quiescent(reinterpret_cast<void*>(source.scene))) {
@@ -354,14 +351,14 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
     try {
         Operation op{api, read, &source, &original, &original, &keeper};
         const OperationScope scope(op);
-        const water_scene_graph::OwnerApi owner_api{api.request, api.current, api.image + collection_table};
+        const water_scene_graph::OwnerApi owner_api{api.request, api.current, api.image + api.types.collection};
         const auto graph = graph_api(api);
 
         const auto stage_graph = [&] {
             if (!graph.CanClone() || !owner_.Acquire(owner_api, phase, lease, read)
                 || !keeper_.Clone(graph, phase, lease, read)
                 || !matches_nas_water_mesh_reference(api.image, root_mesh(keeper), nas_water_original_path,
-                                                     provider, context)) {
+                                                     provider, context, api.types)) {
                 return false;
             }
             op.clone_members = &keeper;
@@ -372,7 +369,7 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
             solid_mesh_ = root_mesh(solid);
             op.target = &solid_;
             op.mesh = solid_mesh_;
-            const water_fresh_mesh::Api guard_api{api.begin, api.end, api.current, fresh_mesh, api.image + mesh_table};
+            const water_fresh_mesh::Api guard_api{api.begin, api.end, api.current, fresh_mesh, api.image + api.types.mesh};
             const auto owner = owner_.Collection(phase, read);
             if (!owner || !api.source_current(source.scene, phase)
                 || !guard_.Enter(guard_api, phase, solid_mesh_, read)) {
@@ -390,15 +387,15 @@ NativeNasWaterStage::State NativeNasWaterStage::prepare(
             water_pami::Evidence expected{};
             Graph after, keeper_after, solid_after;
             const bool bound_verified = bind_allowed && ended && donor.Ready(phase, family, &expected)
-                && read_nas_water_resource_pair(api.image, solid_mesh_, provider, context)
+                && read_nas_water_resource_pair(api.image, solid_mesh_, provider, context, api.types)
                     == NativeNasWaterResourcePair{expected.parent, expected.child}
-                && matches_nas_water_mesh_reference(api.image, solid_mesh_, family.parent, provider, context)
+                && matches_nas_water_mesh_reference(api.image, solid_mesh_, family.parent, provider, context, api.types)
                 && source_ready(api, phase, read, source) && owner_.Collection(phase, read) == owner
-                && read_nas_water_resource_pair(api.image, source.mesh, provider, context) == initial->resources
+                && read_nas_water_resource_pair(api.image, source.mesh, provider, context, api.types) == initial->resources
                 && walk(api, read, source.scene, false, after) && same_objects(original, after)
                 && walk(api, read, keeper_.Scene(phase, read), true, keeper_after) && same_objects(keeper, keeper_after)
                 && matches_nas_water_mesh_reference(api.image, root_mesh(keeper_after), nas_water_original_path,
-                                                    provider, context)
+                                                    provider, context, api.types)
                 && walk(api, read, solid_.Scene(phase, read), true, solid_after) && same_objects(solid, solid_after);
             if (bound_verified) {
                 original_ = source;
@@ -467,7 +464,7 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::ice_readiness(
         return {Gate::family};
     }
 
-    const NativeNasWaterCollisionTarget target{api_.image, scene, solid_mesh_, collection, family.parent, pair};
+    const NativeNasWaterCollisionTarget target{api_.image, scene, solid_mesh_, collection, family.parent, pair, api_.types};
     return measure_collision(api_, phase, read, [&] { return solid_.Scene(phase, read); }, owner_, target, original_.transform,
         [&] {
             return thin ? inspect_nas_water_thin_collision(target, *baseline_, provider, context)
@@ -485,7 +482,7 @@ bool NativeNasWaterStage::prepare_original_retirement(
         || !api_.source_current(original_.scene, context.phase)) {
         return false;
     }
-    const auto captured = read_nas_water_baseline(api_.image, original_.mesh, read, opaque);
+    const auto captured = read_nas_water_baseline(api_.image, original_.mesh, read, opaque, api_.types);
     if (!captured || captured->resources != original_binding_) {
         return false;
     }
@@ -506,7 +503,7 @@ bool NativeNasWaterStage::submit_original_retirement(
 {
     return baseline_ && original_.scene && original_retirement_.tracks(original_.scene) && !original_retirement_.attempted()
         && source.Scene(context.phase, Read{read, opaque}) == original_.scene
-        && (ice_mode_ != 1 || read_nas_water_baseline(api_.image, original_.mesh, read, opaque) == baseline_)
+        && (ice_mode_ != 1 || read_nas_water_baseline(api_.image, original_.mesh, read, opaque, api_.types) == baseline_)
         && ice_readiness(context.phase, donor, family, read, opaque).gate == NativeNasWaterCollisionGate::ready
         && original_retirement_.submit(context, source, owner_, read, opaque);
 }
@@ -593,7 +590,7 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::liquid_readiness(
         return {Gate::scene};
     }
     const NativeNasWaterCollisionTarget target{api_.image, scene, liquid_mesh_, collection,
-                                                nas_water_original_path, baseline_->resources};
+                                                nas_water_original_path, baseline_->resources, api_.types};
     return measure_collision(api_, phase, read, [&] { return liquid_.Scene(phase, read); }, owner_, target, original_.transform,
         [&] { return inspect_nas_water_liquid_collision(target, *baseline_, provider, context); }, quiescent);
 }
@@ -641,7 +638,7 @@ NativeNasWaterCollisionEvidence NativeNasWaterStage::original_readiness(
         return {Gate::scene};
     }
     const NativeNasWaterCollisionTarget target{api_.image, original_.scene, original_.mesh, collection,
-                                                nas_water_original_path, baseline_->resources};
+                                                nas_water_original_path, baseline_->resources, api_.types};
     return measure_collision(api_, phase, read, resolve, owner_, target, original_.transform,
         [&] { return inspect_nas_water_liquid_collision(target, *baseline_, provider, opaque); }, quiescent);
 }

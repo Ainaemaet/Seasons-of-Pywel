@@ -16,7 +16,8 @@ struct NativeNasWaterResourcePair {
 };
 
 std::optional<NativeNasWaterResourcePair> read_nas_water_resource_pair(
-    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context) noexcept;
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context,
+    const NativeNasWaterSceneTypes& types = nas_water_retained_scene_types) noexcept;
 
 struct NativeNasWaterBaselineEvidence {
     NativeNasWaterResourcePair resources;
@@ -26,12 +27,14 @@ struct NativeNasWaterBaselineEvidence {
 };
 
 std::optional<NativeNasWaterBaselineEvidence> read_nas_water_baseline(
-    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context) noexcept;
+    std::uintptr_t image, std::uintptr_t mesh, NativeRangeReader read, void* context,
+    const NativeNasWaterSceneTypes& types = nas_water_retained_scene_types) noexcept;
 
 struct NativeNasWaterCollisionTarget {
     std::uintptr_t image, scene, mesh, collection;
     std::string_view parent_path;
     NativeNasWaterResourcePair resources;
+    const NativeNasWaterSceneTypes& types = nas_water_retained_scene_types;
 };
 
 enum class NativeNasWaterCollisionGate {
@@ -67,7 +70,9 @@ NativeNasWaterCollisionEvidence inspect_nas_water_liquid_collision(
     const NativeNasWaterCollisionTarget& target, const NativeNasWaterBaselineEvidence& baseline,
     NativeRangeReader read, void* context) noexcept;
 
-bool matches_nas_water_get_transform(std::uintptr_t image, NativeRangeReader read, void* context) noexcept;
+bool matches_nas_water_get_transform(
+    std::uintptr_t image, NativeRangeReader read, void* context,
+    std::uintptr_t entry = nas_water_get_transform_rva) noexcept;
 
 std::optional<double> measure_nas_water_height(
     const water_scene_graph::TiledTransform& authored, const water_scene_graph::TiledTransform& observed) noexcept;
