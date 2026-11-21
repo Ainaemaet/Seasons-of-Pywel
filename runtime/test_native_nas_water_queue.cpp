@@ -225,6 +225,7 @@ void verify_donors(const Family& ice)
     need(!donors.admits(Action::Construct, *observed, first), "observation grants no PAMI calls");
     donors.prepare(api, liquid, ice);
     need(state.ctors == 0, "no calls outside queue");
+    need(!donors.enter_drain(thread, next.lineage), "unrelated drain cannot close the first World");
     need(donors.enter_queue(first, first) && !donors.enter_queue(first, first), "serialized queue entry");
     donors.prepare(api, liquid, ice);
     need(state.ctors == 2 && state.loads == 2, "both exact resources loaded once");
@@ -234,6 +235,7 @@ void verify_donors(const Family& ice)
     need(initial.Same(*observed), "post-forward mutation interval uses the same generation");
     donors.leave();
     need(!donors.admits(Action::Inspect, initial, first), "owner interval expires");
+    need(!donors.abandon_unentered_queue(first), "an established owner needs a native drain");
 
     auto stale = initial;
     ++stale.generation;
@@ -266,6 +268,17 @@ void verify_donors(const Family& ice)
     donors.leave();
     donors.drain_forwarded();
     need(!donors.enter_queue(first, first), "failed release cannot rearm");
+}
+
+void verify_unconfirmed_world_change()
+{
+    NativeNasWaterDonors donors;
+    const auto prior = donors.observe_queue(first);
+    need(prior && !donors.enter_queue(first, next), "a change during native update never admits mutation");
+    need(donors.abandon_unentered_queue(first), "abandon an observation that acquired no native references");
+    const auto replacement = donors.observe_queue(next);
+    need(replacement && replacement->generation > prior->generation && donors.enter_queue(next, next),
+         "confirm the replacement World in a fresh phase");
 }
 
 void verify_both_firm_donors()
@@ -315,6 +328,7 @@ int main(int argc, char** argv)
     }
     verify_lineage(nas_water_retained_layout);
     verify_lineage(nas_water_26776744_layout);
+    verify_unconfirmed_world_change();
     verify_donors(solid);
     verify_donors(thick);
     verify_donors(thin);

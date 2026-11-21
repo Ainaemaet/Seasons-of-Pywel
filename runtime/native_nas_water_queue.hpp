@@ -83,6 +83,7 @@ bool matches_nas_water_queue_image(
 class NativeNasWaterDonors {
 public:
     std::optional<water_pami::Phase> observe_queue(const NativeNasWaterOwner& owner) noexcept;
+    bool abandon_unentered_queue(const NativeNasWaterOwner& owner) noexcept;
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     bool enter_guarded(const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& ice);
@@ -107,6 +108,7 @@ private:
     bool closed_ = false;
     bool released_ = false;
     bool forwarded_ = false;
+    bool entered_ = false;
 };
 
 }  // namespace pywel

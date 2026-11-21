@@ -503,7 +503,7 @@ struct AlmanacBook::View {
     void pointer_input(HMODULE module, const AlmanacInputFrame::PointerEvent& event)
     {
         using_pointer = true;
-        pointer = {(event.x - origin_x) / scale, (event.y - origin_y) / scale};
+        pointer = book_point(event.x, event.y);
         const auto hovered = hit();
         if (event.button == 0 && event.down) {
             pressed.reset();
@@ -543,6 +543,11 @@ struct AlmanacBook::View {
         } else if (event.wheel && hovered && controls[*hovered].adjust && commit_number()) {
             adjust(controls[*hovered], event.wheel > 0 ? 1 : -1);
         }
+    }
+
+    D2D1_POINT_2F book_point(float x, float y) const noexcept
+    {
+        return D2D1::Point2F((x - origin_x) / scale, (y - origin_y) / scale);
     }
 
     void input(HMODULE module, const AlmanacInputFrame& frame)
@@ -796,6 +801,19 @@ BookRectangle center_book(float width, float height, std::size_t size) noexcept
     return {(width - w) / 2, (height - h) / 2, w, h, scale};
 }
 
+std::optional<D2D1_POINT_2F> current_pointer(HWND window, float width, float height) noexcept
+{
+    POINT point{};
+    RECT client{};
+    if (!window || GetForegroundWindow() != window || !GetCursorPos(&point)
+        || !ScreenToClient(window, &point) || !GetClientRect(window, &client)
+        || !PtInRect(&client, point)) {
+        return std::nullopt;
+    }
+    return D2D1::Point2F(width * static_cast<float>(point.x) / static_cast<float>(client.right),
+                         height * static_cast<float>(point.y) / static_cast<float>(client.bottom));
+}
+
 std::optional<UINT> book_encoding(DXGI_FORMAT format, std::uint32_t color_space) noexcept
 {
     if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) return 2;
@@ -956,7 +974,8 @@ struct AlmanacBook::Resources {
         return true;
     }
 
-    bool record(const AlmanacD3D12Target& frame, const BookRectangle& rect, UINT encoding) noexcept
+    bool record(const AlmanacD3D12Target& frame, const BookRectangle& rect, UINT encoding,
+                std::optional<D2D1_POINT_2F> cursor) noexcept
     {
         // The frame owner waits for this slot's prior GPU read before recording.
         auto& buffer = buffers[frame.buffer_index];
@@ -991,7 +1010,15 @@ struct AlmanacBook::Resources {
         commands.RSSetViewports(1, &viewport);
         commands.RSSetScissorRects(1, &scissor);
         commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        commands.SetGraphicsRoot32BitConstant(0, 0, 1);
         commands.DrawInstanced(3, 1, 0, 0);
+        if (cursor) {
+            const float size = std::clamp(static_cast<float>(frame.height) / 56.0f, 20.0f, 40.0f);
+            const D3D12_VIEWPORT cursor_view{cursor->x, cursor->y, size * .78f, size, 0, 1};
+            commands.RSSetViewports(1, &cursor_view);
+            commands.SetGraphicsRoot32BitConstant(0, 1, 1);
+            commands.DrawInstanced(3, 1, 0, 0);
+        }
         return true;
     }
 };
@@ -1067,11 +1094,18 @@ AlmanacRecordResult AlmanacBook::draw(const AlmanacD3D12Target& frame, std::uint
     }
 
     auto& render = *render_;
+    const auto cursor = current_pointer(view.window, w, h);
+    if (view.using_pointer) {
+        view.origin_x = rect.left;
+        view.origin_y = rect.top;
+        view.scale = rect.scale;
+        view.pointer = cursor ? view.book_point(cursor->x, cursor->y) : D2D1::Point2F(-100, -100);
+    }
     auto& drawing = *render.drawing.Get();
     drawing.BeginDraw();
     const Canvas canvas(drawing, *render.brush.Get(), render.fonts);
     view.layout(&canvas);
-    if (!check_book(drawing.EndDraw(), "rasterize book") || !render.record(frame, rect, *encoding)) {
+    if (!check_book(drawing.EndDraw(), "rasterize book") || !render.record(frame, rect, *encoding, cursor)) {
         return AlmanacRecordResult::failed;
     }
     return AlmanacRecordResult::recorded;
@@ -1191,6 +1225,18 @@ int replay_almanac_book(const wchar_t* path)
         || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) != 0u
         || book_encoding(DXGI_FORMAT_R10G10B10A2_UNORM, UINT32_MAX)
         || book_encoding(DXGI_FORMAT_R16G16B16A16_FLOAT, UINT32_MAX) != 2u) return 16;
+    for (std::size_t size = 0; size < 3; ++size) {
+        const auto scaled = center_book(3440.0f, 1440.0f, size);
+        view.origin_x = scaled.left;
+        view.origin_y = scaled.top;
+        view.scale = scaled.scale;
+        // A client point normalized at half-resolution lands at the same
+        // book coordinate after resizing, including in a controller-opened frame.
+        const float x = (scaled.left + 90.0f * scaled.scale) / 2.0f;
+        const float y = (scaled.top + 140.0f * scaled.scale) / 2.0f;
+        const auto hotspot = view.book_point(3440.0f * (x / 1720.0f), 1440.0f * (y / 720.0f));
+        if (std::abs(hotspot.x - 90.0f) > .01f || std::abs(hotspot.y - 140.0f) > .01f) return 29;
+    }
 
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapEncoder> encoder;

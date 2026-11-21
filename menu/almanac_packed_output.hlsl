@@ -1,6 +1,6 @@
 #define BOOK_ROOT \
     "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," \
-    "RootConstants(num32BitConstants=1,b0,visibility=SHADER_VISIBILITY_PIXEL)," \
+    "RootConstants(num32BitConstants=2,b0,visibility=SHADER_VISIBILITY_PIXEL)," \
     "DescriptorTable(SRV(t0),visibility=SHADER_VISIBILITY_PIXEL)," \
     "StaticSampler(s0,filter=FILTER_MIN_MAG_MIP_LINEAR," \
     "addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP," \
@@ -8,7 +8,7 @@
 
 Texture2D<float4> almanac : register(t0);
 SamplerState book_sampler : register(s0);
-cbuffer Output : register(b0) { uint encoding; };
+cbuffer Output : register(b0) { uint encoding; uint cursor; };
 
 struct Fragment
 {
@@ -41,12 +41,8 @@ float3 encode_pq(float3 light)
     return pow((c1 + c2 * p) / (1 + c3 * p), m2);
 }
 
-[RootSignature(BOOK_ROOT)]
-float4 pixel_main(Fragment fragment) : SV_Target
+float4 draw_color(float3 rgb)
 {
-    // The book fills its viewport with opaque paper. The game remains
-    // visible around the viewport without sampling or copying its buffer.
-    const float3 rgb = almanac.Sample(book_sampler, fragment.uv).rgb;
     if (encoding == 1)
     {
         const float3x3 to_rec2020 = float3x3(
@@ -58,4 +54,23 @@ float4 pixel_main(Fragment fragment) : SV_Target
     if (encoding == 2)
         return float4(decode_srgb(rgb) * (203.0 / 80.0), 1);
     return float4(rgb, 1);
+}
+
+[RootSignature(BOOK_ROOT)]
+float4 pixel_main(Fragment fragment) : SV_Target
+{
+    if (cursor != 0)
+    {
+        // Outline and inset arrow share the same top-left hotspot.
+        const float2 p = fragment.uv;
+        const bool arrow = p.x < 0.09 || (p.x < p.y * 1.32 && p.y < 0.75 - 0.42 * p.x);
+        const bool stem = p.y >= 0.38 && p.y <= 0.99 && abs(p.x - 0.50 * p.y) < 0.12;
+        if (!arrow && !stem) discard;
+        const bool inset = p.x >= 0.07 && p.x < p.y * 1.32 - 0.10 && p.y < 0.66 - 0.42 * p.x;
+        const bool inset_stem = p.y >= 0.42 && p.y <= 0.92 && abs(p.x - 0.50 * p.y) < 0.05;
+        return draw_color(inset || inset_stem ? float3(0.98, 0.88, 0.62) : float3(0.06, 0.04, 0.03));
+    }
+    // Opaque book paper uses only the book texture. Pixels outside the book
+    // and cursor keep the game's original contents.
+    return draw_color(almanac.Sample(book_sampler, fragment.uv).rgb);
 }

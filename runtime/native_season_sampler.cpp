@@ -75,13 +75,26 @@ bool is_steam_26776744_world_climate_grid(
         && path.back() == 0 && std::ranges::equal(climate_path, std::span(path).first(climate_path.size()));
 }
 
-bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar) noexcept
+bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar,
+                             std::optional<std::array<float, 2>> world_position_xz) noexcept
 {
     if (!std::isfinite(native_high) || native_high < -50.0f || native_high > 50.0f
         || !std::isfinite(calendar.temperature_shift_c)) {
         return false;
     }
-    native_high = std::clamp(native_high + calendar.temperature_shift_c, -50.0f, 50.0f);
+    float shift = calendar.temperature_shift_c;
+    if (!calendar.day && calendar.season == Season::winter && world_position_xz) {
+        const auto [x, z] = *world_position_xz;
+        if (std::isfinite(x) && std::isfinite(z)) {
+            // The independently verified Nas Riverside cooling comparison used
+            // a 9x9 patch of 80-unit texels. Use the same cooling in its interior
+            // and blend the outer texel back into the general Winter setting.
+            const float distance = std::min({x + 10480.0f, -9760.0f - x, z + 4800.0f, -4080.0f - z});
+            const float weight = std::clamp(distance / 80.0f, 0.0f, 1.0f);
+            shift = std::lerp(shift, -40.0f, weight);
+        }
+    }
+    native_high = std::clamp(native_high + shift, -50.0f, 50.0f);
     return true;
 }
 

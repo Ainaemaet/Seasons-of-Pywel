@@ -84,12 +84,22 @@ void verify_season()
     require(reading.has_value(), "fixed winter unavailable");
     float temperature = 20.0f;
     require(apply_season_to_day_high(temperature, *reading) && temperature == -4.0f, "winter did not cool the sample");
+    constexpr std::array nas_riverside{-10141.0f, -4437.0f};
+    temperature = 26.0f;
+    require(apply_season_to_day_high(temperature, *reading, nas_riverside) && temperature == -14.0f,
+            "fixed winter did not reach the visible cooling comparison at Nas Riverside");
+    temperature = 26.0f;
+    require(apply_season_to_day_high(temperature, *reading, std::array{-10440.0f, -4437.0f})
+        && temperature == -6.0f, "winter cooling should blend across the edge");
+    temperature = 26.0f;
+    require(apply_season_to_day_high(temperature, *reading, std::array{-10481.0f, -4437.0f})
+        && temperature == 2.0f, "regional winter cooling leaked outside the comparison area");
     temperature = -45.0f;
     require(apply_season_to_day_high(temperature, *reading) && temperature == -50.0f, "winter exceeded native range");
     settings.fixed_season = Season::summer;
     reading = read_calendar(settings, std::nullopt);
     temperature = 20.0f;
-    require(reading && apply_season_to_day_high(temperature, *reading) && temperature == 24.0f,
+    require(reading && apply_season_to_day_high(temperature, *reading, nas_riverside) && temperature == 24.0f,
             "summer did not use a fresh native sample");
     temperature = 60.0f;
     require(!apply_season_to_day_high(temperature, *reading) && temperature == 60.0f,

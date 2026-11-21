@@ -14,7 +14,8 @@ bool is_steam_26776744_world_climate_grid(
     std::uint64_t image, std::uint64_t grid, NativeRangeReader read, void* context) noexcept;
 
 // The native sampler's first output is the daily high in degrees Celsius.
-bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar) noexcept;
+bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar,
+                              std::optional<std::array<float, 2>> world_position_xz = std::nullopt) noexcept;
 
 #ifdef _WIN32
 enum class NativeSeasonInstallation { unavailable, fixed, fixed_and_automatic };

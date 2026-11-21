@@ -33,24 +33,27 @@ public:
 
     void menu_cursor(bool visible) noexcept override
     {
-        if (visible && !show_calls_) {
+        if (visible && !hide_calls_) {
             have_clip_ = GetClipCursor(&clip_) != FALSE;
             if (have_clip_) ClipCursor(nullptr);
+            previous_cursor_ = SetCursor(nullptr);
             do {
-                ++show_calls_;
-            } while (ShowCursor(TRUE) < 0 && show_calls_ < 32);
+                ++hide_calls_;
+            } while (ShowCursor(FALSE) >= 0 && hide_calls_ < 32);
         }
         if (visible) {
-            SetCursor(LoadCursor(nullptr, IDC_ARROW));
-        } else if (show_calls_) {
-            while (show_calls_ > 0) {
-                ShowCursor(FALSE);
-                --show_calls_;
+            SetCursor(nullptr);
+        } else if (hide_calls_) {
+            while (hide_calls_ > 0) {
+                ShowCursor(TRUE);
+                --hide_calls_;
             }
-            if (have_clip_ && GetForegroundWindow() == cursor_window_) {
-                ClipCursor(&clip_);
+            if (GetForegroundWindow() == cursor_window_) {
+                SetCursor(previous_cursor_);
+                if (have_clip_) ClipCursor(&clip_);
             }
             have_clip_ = false;
+            previous_cursor_ = nullptr;
         }
         cursor_window_ = visible ? GetForegroundWindow() : nullptr;
     }
@@ -80,7 +83,8 @@ public:
 private:
     RECT clip_{};
     HWND cursor_window_ = nullptr;
-    int show_calls_ = 0;
+    int hide_calls_ = 0;
+    HCURSOR previous_cursor_ = nullptr;
     bool have_clip_ = false;
 };
 

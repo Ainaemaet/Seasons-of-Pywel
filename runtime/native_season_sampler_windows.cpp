@@ -143,7 +143,8 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
         if (selection.reading
             && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
                                                     read_process_bytes, nullptr)
-            && apply_season_to_day_high(result[0], *selection.reading)) {
+            && apply_season_to_day_high(result[0], *selection.reading,
+                position ? std::optional{std::array{position[0], position[1]}} : std::nullopt)) {
             if (selection.day != 0) {
                 sampled_day.store(selection.day, std::memory_order_release);
             }

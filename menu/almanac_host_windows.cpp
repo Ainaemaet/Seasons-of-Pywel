@@ -823,7 +823,7 @@ BOOL WINAPI game_clip_cursor(const RECT* rect)
 
 HCURSOR WINAPI game_set_cursor(HCURSOR cursor)
 {
-    return SetCursor(captures_game_window() ? LoadCursor(nullptr, IDC_ARROW) : cursor);
+    return SetCursor(captures_game_window() ? nullptr : cursor);
 }
 
 bool install_window_capture() noexcept

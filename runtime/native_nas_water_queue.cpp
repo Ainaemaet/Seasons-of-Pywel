@@ -136,7 +136,7 @@ std::optional<water_pami::Phase> NativeNasWaterDonors::observe_queue(
             return std::nullopt;
         }
         owner_.reset();
-        closed_ = released_ = forwarded_ = false;
+        closed_ = released_ = forwarded_ = entered_ = false;
     }
     if (owner_ && *owner_ != owner) {
         // A different world without its verified drain cannot release old leases.
@@ -153,12 +153,24 @@ std::optional<water_pami::Phase> NativeNasWaterDonors::observe_queue(
     return phase_;
 }
 
+bool NativeNasWaterDonors::abandon_unentered_queue(const NativeNasWaterOwner& owner) noexcept
+{
+    // The host first withdraws the capture window and checks its Scene lease.
+    // An interval that ran any native work still requires the normal drain.
+    if (!entered_ && !closed_ && interval_ == Interval::none && owner_ == owner) {
+        owner_.reset();
+        return true;
+    }
+    return false;
+}
+
 bool NativeNasWaterDonors::enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept
 {
     if (before != after || !observe_queue(before)) {
         return false;
     }
     interval_ = Interval::queue;
+    entered_ = true;
     return true;
 }
 
@@ -198,14 +210,11 @@ const water_pami::Owner* NativeNasWaterDonors::ice_donor(const water_pami::Phase
 
 bool NativeNasWaterDonors::enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept
 {
-    if (closed_ || !owner_) {
+    if (closed_ || !owner_ || owner_->thread != thread || owner_->lineage != lineage) {
         return false;
     }
     closed_ = true;
-    if (interval_ != Interval::none || !thread) {
-        return false;
-    }
-    if (owner_->thread != thread || owner_->lineage != lineage) {
+    if (interval_ != Interval::none) {
         return false;
     }
     interval_ = Interval::drain;
