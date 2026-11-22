@@ -12,16 +12,17 @@ inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6
 
 struct NativeNasWaterSceneTypes {
     std::uintptr_t scene, mesh, reference, collection, parent, child, container, descriptor, cold, summer;
+    std::size_t transform_offset;
 };
 
 inline constexpr NativeNasWaterSceneTypes nas_water_retained_scene_types{
     0x590d1b8, 0x601c330, 0x6015150, 0x60eaba0, 0x6096520, 0x610edb8,
-    0x5f93900, 0x590bcf8, 0x6094e38, 0x6093528,
+    0x5f93900, 0x590bcf8, 0x6094e38, 0x6093528, 0x1cc,
 };
 
 inline constexpr NativeNasWaterSceneTypes nas_water_26776744_scene_types{
     0x598e650, 0x609e650, 0x6097df0, 0x616c730, 0x61193b0, 0x61907c0,
-    0x6012b20, 0x598d178, 0x61161f0, 0x6116ef8,
+    0x6012b20, 0x598d178, 0x61161f0, 0x6116ef8, 0x1d0,
 };
 
 struct NativeNasWaterScene {

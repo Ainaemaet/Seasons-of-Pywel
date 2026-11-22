@@ -125,7 +125,7 @@ struct Reader {
 std::array<void*, 14> previous{}, base_methods{};
 std::array<void*, 15> worker_table{};
 std::array<void*, 12> map_table{};
-std::array<Reader, NasWaterResources::entry_count> readers{};
+std::array<Reader, NasWaterResources::capacity> readers{};
 const NasWaterResources* catalog = nullptr;
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> active{false};
@@ -227,7 +227,7 @@ bool filename(Map* map, const void*, NativeText** out)
 
 bool prepare_readers(const NasWaterResources& resources) noexcept
 {
-    if (resources.entries().size() != readers.size()) {
+    if (resources.entries().size() > readers.size()) {
         return false;
     }
     worker_table[1] = reinterpret_cast<void*>(no_destroy);
@@ -241,7 +241,7 @@ bool prepare_readers(const NasWaterResources& resources) noexcept
     map_table[9] = reinterpret_cast<void*>(ready);
     map_table[10] = map_table[11] = reinterpret_cast<void*>(no_operation);
 
-    for (std::size_t i = 0; i < readers.size(); ++i) {
+    for (std::size_t i = 0; i < resources.entries().size(); ++i) {
         const auto& asset = resources.entries()[i].resource;
         auto& reader = readers[i];
         if (asset.path.empty() || asset.path.size() > 32767 || (!asset.native_alias && !asset.bytes)) {
@@ -285,7 +285,7 @@ Worker* owner(std::uintptr_t handle) noexcept
         return nullptr;
     }
     const auto found = std::ranges::find_if(readers, [pointer](const Reader& reader) {
-        return &reader.worker == pointer;
+        return reader.map.asset && &reader.worker == pointer;
     });
     return found == readers.end() ? nullptr : &found->worker;
 }
@@ -479,6 +479,13 @@ NasWaterReaderProgress advance_nas_water_reader() noexcept
 const NasWaterResources* current_nas_water_resources() noexcept
 {
     return active.load(std::memory_order_acquire) && owns_reader_slots() ? catalog : nullptr;
+}
+
+const NasWaterResources* published_climate_catalog() noexcept
+{
+    // After publication the catalog and grids live for the life of this process.
+    // This accessor is only for reading immutable data and request status.
+    return active.load(std::memory_order_acquire) ? catalog : nullptr;
 }
 
 }  // namespace pywel

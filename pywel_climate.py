@@ -25,6 +25,10 @@ COMPARISON_RECEIPT = 'comparison.json'
 COMPARISON_PHASES = ('control', 'seasonal')
 INDEX_BYTES = 7530
 INDEX_SHA = 'c0587fa8439b3e8b6dc4f5cf16b305a1557bc790824876a0664ab385523f8a47'
+INDEX_IDENTITIES = {
+    (INDEX_BYTES, INDEX_SHA),
+    (7459, 'f257bf586aaebaac1f0bf89818959c224218752779ae80d668e136a56c7c50a3'),  # Steam 26776744
+}
 ENTRY_OFFSET = 1716240
 ENTRY_BYTES = 708682
 ENTRY_SHA = '5a2d6db70c72483ab0db2ffafdde437659238356aae3d814459c2fdb1af721d5'
@@ -40,7 +44,7 @@ def read_native_climate(game: Path) -> bytes:
     group = game / '0002'
     with (group / '0.pamt').open('rb') as file:
         index = file.read(INDEX_BYTES + 1)
-    if len(index) != INDEX_BYTES or digest(index) != INDEX_SHA:
+    if (len(index), digest(index)) not in INDEX_IDENTITIES:
         raise ValueError('Unrecognized climate archive index. Qualify this game build first.')
 
     with (group / '0.paz').open('rb') as file:

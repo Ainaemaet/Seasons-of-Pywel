@@ -1,6 +1,7 @@
 #include "nas_water_resources_windows.hpp"
 
 #include "nas_water_assets.hpp"
+#include "climate_grid.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <cmath>
 #include <optional>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -175,7 +177,8 @@ char normalized_resource_char(char c) noexcept
 std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
-    std::span<const std::uint8_t> prefab)
+    std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
+    bool (*winter_for_texture)() noexcept)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -215,6 +218,29 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
         }
     }
 
+    if (winter_for_texture && !climate.empty()) {
+        std::vector<std::uint8_t> dds(climate.begin(), climate.end());
+        for (unsigned variant = 0; variant < 2; ++variant) {
+            // Exact rectangle and first-channel conversion of the player-tested
+            // Nas Riverside DDS. Keep all other climate texels and channels.
+            if (variant == 1 && dds.size() == climate_dds_bytes) {
+                for (unsigned row = 307; row < 316; ++row) {
+                    for (unsigned col = 125; col < 134; ++col) {
+                        auto& high = dds[128 + 4 * (row * climate_side + col)];
+                        high = static_cast<std::uint8_t>((std::max)(0, int(high) - 102));
+                    }
+                }
+            }
+            auto grid = decode_climate_grid(dds);
+            if (!grid) return catalog;
+            const std::string name = variant ? "pywel/climate/nas-winter.dds" : "pywel/climate/nas-stock.dds";
+            auto file = materialize(cache_directory, {name, dds});
+            if (!file) return catalog;
+            catalog->entries_[next++] = {name, std::move(*file)};
+            catalog->climate_grids_[variant] = std::move(*grid);
+        }
+        catalog->winter_for_texture_ = winter_for_texture;
+    }
     return catalog;
 }
 
@@ -242,16 +268,41 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
     if (!path.empty() && normalized_resource_char(path.front()) == '/') {
         path.remove_prefix(1);
     }
-    for (const auto& entry : entries_) {
-        if (path.size() == entry.logical.size()
-            && std::equal(path.begin(), path.end(), entry.logical.begin(),
-                          [](char supplied, char canonical) {
-                              return normalized_resource_char(supplied) == canonical;
-                          })) {
+    const auto matches = [&](std::string_view name) {
+        return path.size() == name.size() && std::equal(path.begin(), path.end(), name.begin(),
+            [](char supplied, char canonical) { return normalized_resource_char(supplied) == canonical; });
+    };
+    if (winter_for_texture_ && matches("texture/climate_texture_1.dds")) {
+        const unsigned variant = winter_for_texture_() ? 1 : 0;
+        last_climate_.store(static_cast<int>(variant), std::memory_order_relaxed);
+        return &entries_[entry_count + variant].resource;
+    }
+    for (const auto& entry : std::span(entries_).first(entry_count)) {
+        if (matches(entry.logical)) {
             return &entry.resource;
         }
     }
     return nullptr;
+}
+
+float NasWaterResources::remove_loaded_cooling(float high, float x, float z, std::uintptr_t grid,
+                                               NativeRangeReader read, void* context) const noexcept
+{
+    // Package reads can precede or follow a profile save. Identify the map
+    // the CPU actually holds before correcting the native sampler.
+    if (!winter_for_texture_ || !read || !std::isfinite(high) || x < -10600 || x > -9600
+        || z < -4900 || z > -3950) return high;
+    constexpr std::size_t witness = (511 - 311) * climate_side + 129;
+    constexpr std::uintptr_t last = 0x00007fffffff0000;
+    std::array<std::uint8_t, 8> bytes{};
+    if (grid < 0x10000 || grid > last - 0x20 || read(context, grid + 0x18, bytes) != bytes.size()) return high;
+    const auto data = native_bytes::value_at<std::uintptr_t>(bytes, 0);
+    if (data < 0x10000 || data > last - climate_dds_bytes
+        || read(context, data + witness * 4, bytes) != bytes.size()
+        || std::memcmp(bytes.data(), climate_grids_[1].data() + witness, bytes.size()) != 0) return high;
+    const auto original = sample_climate_day_high(climate_grids_[0], x, z);
+    const auto loaded = sample_climate_day_high(climate_grids_[1], x, z);
+    return original && loaded ? std::clamp(high + (*original - *loaded), -50.0f, 50.0f) : high;
 }
 
 }  // namespace pywel

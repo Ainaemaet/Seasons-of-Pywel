@@ -59,6 +59,8 @@ try {
 
     AlmanacProfileSave calendar;
     AlmanacProfileSave water;
+    require(calendar_profile_saves().fixed_winter_or(true) && !calendar_profile_saves().fixed_winter_or(false),
+            "texture selection must follow the startup calendar until the first save");
     CalendarSettings winter;
     winter.fixed_season = Season::winter;
     winter.season_days = {27, 35, 23, 45};
@@ -70,6 +72,7 @@ try {
     require(read_calendar_profile_file(directory).profile.settings == winter, "saved calendar did not round-trip");
     require(read_water_profile_file(directory).preferences == inland, "saved water did not round-trip");
     const auto saved_winter = calendar_profile_saves().try_read_after(0);
+    require(calendar_profile_saves().fixed_winter_or(false), "a successful Winter save must select the cold texture");
     require(saved_winter && saved_winter->settings == winter, "confirmed calendar was not delivered");
 
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
@@ -121,6 +124,7 @@ try {
     }
     calendar.save(module, spring);
     require(wait_for_save(calendar) == SaveStatus::saved, "retry did not replace the existing profile");
+    require(!calendar_profile_saves().fixed_winter_or(true), "a successful Spring save must select the stock texture");
     require(read_calendar_profile_file(directory).profile.settings == spring, "replacement calendar did not round-trip");
     const auto saved_spring = calendar_profile_saves().try_read_after(saved_winter->revision);
     require(saved_spring && saved_spring->settings == spring

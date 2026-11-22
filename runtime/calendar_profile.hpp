@@ -41,17 +41,23 @@ public:
             return false;
         }
         latest_ = SavedCalendarProfile{latest_ ? latest_->revision + 1 : 1, settings};
+        fixed_winter_.store(settings.fixed_season == Season::winter, std::memory_order_release);
         revision_.store(latest_->revision, std::memory_order_release);
         return true;
     }
 
     std::uint64_t revision() const noexcept { return revision_.load(std::memory_order_acquire); }
+    bool fixed_winter_or(bool startup) const noexcept {
+        const int saved = fixed_winter_.load(std::memory_order_acquire);
+        return saved < 0 ? startup : saved != 0;
+    }
     std::optional<SavedCalendarProfile> try_read_after(std::uint64_t revision) const;
 
 private:
     mutable std::mutex mutex_;
     std::optional<SavedCalendarProfile> latest_;
     std::atomic<std::uint64_t> revision_{0};
+    std::atomic<int> fixed_winter_{-1};
 };
 
 // The Almanac and the game-thread observer share the same ASI instance.

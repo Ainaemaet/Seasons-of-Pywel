@@ -1,6 +1,10 @@
 #include "native_season_sampler.hpp"
 #include "calendar_profile.hpp"
 #include "native_clock.hpp"
+#ifdef PYWEL_NAS_WATER_READER
+#include "nas_water_reader_windows.hpp"
+#include "nas_water_resources_windows.hpp"
+#endif
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -163,9 +167,20 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
             }
             if (native_sample && selection.reading
                 && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
-                                                       read_process_bytes, nullptr)
-                && apply_season_to_day_high(result[0], *selection.reading,
+                                                       read_process_bytes, nullptr)) {
+                float high = result[0];
+#ifdef PYWEL_NAS_WATER_READER
+                if (const auto* catalog = published_climate_catalog(); catalog && position) {
+                    high = catalog->remove_loaded_cooling(high, position[0], position[1],
+                        reinterpret_cast<std::uintptr_t>(grid), read_process_bytes, nullptr);
+                }
+#endif
+                if (!apply_season_to_day_high(high, *selection.reading,
                     position ? std::optional{std::array{position[0], position[1]}} : std::nullopt)) {
+                    SetLastError(original_error);
+                    return native_sample;
+                }
+                result[0] = high;
                 if (selection.day != 0) {
                     sampled_day.store(selection.day, std::memory_order_release);
                 }
@@ -236,6 +251,19 @@ NativeSeasonInstallation install_native_season_sampler(
     const auto result = clock ? Installed::fixed_and_automatic : Installed::fixed;
     installation.store(result, std::memory_order_release);
     return result;
+}
+
+bool fixed_winter_texture_requested() noexcept
+{
+    return calendar_profile_saves().fixed_winter_or(startup_settings && startup_settings->fixed_season == Season::winter);
+}
+
+int last_nas_climate_texture_request() noexcept
+{
+#ifdef PYWEL_NAS_WATER_READER
+    if (const auto* catalog = published_climate_catalog()) return catalog->last_climate_request();
+#endif
+    return -1;
 }
 
 NativeSeasonObservation observe_native_season()

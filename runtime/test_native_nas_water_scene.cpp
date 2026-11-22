@@ -107,6 +107,27 @@ int main()
 {
     using State = NativeNasWaterSceneCapture::State;
     Memory memory;
+    {
+        const auto& current = nas_water_26776744_scene_types;
+        Memory updated;
+        updated.put(scene, image + current.scene);
+        updated.put(mesh, image + current.mesh);
+        updated.put(mesh + 0x138, image + current.reference);
+        const auto inspect_updated = [&] {
+            return inspect_nas_water_scene(image, scene, Memory::read, &updated, current);
+        };
+        need(!inspect_updated(), "current build rejects the preceding build's placement layout");
+        // The current game's transform accessor copies 32+8+4 bytes from
+        // Scene +0x1d0, +0x1f0 and +0x1f8. Keep the fixture independent of the profile.
+        updated.put(scene + 0x1cc, -1.0f);
+        updated.put(scene + 0x1d0, authored);
+        const auto actual = inspect_updated();
+        need(actual && actual->mesh == mesh && actual->transform.tileZ == -4,
+             "current build recognizes the authored placement at native height");
+        updated.put(scene + 0x1d0 + offsetof(water_scene_graph::TiledTransform, position) + sizeof(float),
+                    511.0f);
+        need(!inspect_updated(), "current build still rejects a different waterline");
+    }
     const auto inspect = [&] { return inspect_nas_water_scene(image, scene, Memory::read, &memory); };
     need(inspect() && inspect()->mesh == mesh, "exact authored Nas Scene and Mesh");
     memory.put(scene + 0x200, std::uint8_t{0});

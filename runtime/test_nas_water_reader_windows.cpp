@@ -143,7 +143,7 @@ struct FileHandle {
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 6) {
+    if (argc != 6 && argc != 7) {
         return 2;
     }
     check_dmm_publication();
@@ -151,7 +151,10 @@ int wmain(int argc, wchar_t** argv)
     const auto pami = read(argv[3]);
     const auto meshinfo = read(argv[4]);
     const auto prefab = read(argv[5]);
-    const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
+    const auto climate = argc == 7 ? read(argv[6]) : std::vector<std::uint8_t>{};
+    static bool winter = false;
+    const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
+        []() noexcept { return winter; });
     need(bool(catalog_fixture), "prepared exact catalog");
     need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
     need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");
@@ -190,7 +193,7 @@ int wmain(int argc, wchar_t** argv)
     need(GetLastError() == 8123, "last-error preservation");
     call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
 
-    for (const auto& entry : catalog_fixture->entries()) {
+    for (const auto& entry : catalog_fixture->entries().first(NasWaterResources::entry_count)) {
         input = {entry.logical.c_str(), static_cast<std::uint32_t>(entry.logical.size())};
         auto* reader = lookup(path);
         need(reader && reader->map.asset == &entry.resource, "exact resolved asset binding");
@@ -207,6 +210,24 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
+    if (argc == 7) {
+        constexpr char climate_name[] = "texture/climate_texture_1.dds";
+        input = {climate_name, sizeof(climate_name) - 1};
+        for (const auto cold : {true, false}) {
+            winter = cold;
+            auto* selected = lookup(path);
+            const auto index = NasWaterResources::entry_count + (cold ? 1 : 0);
+            need(selected == &readers[index], "climate request must select the saved season");
+            wanted[0] = reinterpret_cast<std::uintptr_t>(&selected->worker);
+            wanted[2] = path;
+            call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+            FileHandle opened{{}, &selected->worker};
+            winter = !cold;
+            need(owner(reinterpret_cast<std::uintptr_t>(&opened)) == &selected->worker,
+                "a saved season change must preserve the file chosen by an existing handle");
+        }
+        std::puts("Verified both climate routes through the compiled reader and per-open file ownership.");
+    }
     FileHandle handle{{}, &readers[0].worker};
     const auto handle_value = reinterpret_cast<std::uintptr_t>(&handle);
     wanted = {reinterpret_cast<std::uintptr_t>(&readers[0].worker), handle_value, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};

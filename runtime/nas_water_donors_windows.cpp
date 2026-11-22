@@ -743,6 +743,8 @@ void queue_entry(void* manager)
     const bool native_update = installed.load(std::memory_order_acquire) && callback_depth == 1
         && caller == image + profile->queue.queue_return && !foreign_shutdown.load(std::memory_order_acquire);
     const bool eligible = native_update && is_main(thread);
+    // The climate map can be requested before a river World has appeared.
+    const auto reader = eligible ? advance_nas_water_reader() : NasWaterReaderProgress::refused;
     const auto before = eligible ? current_lineage(thread) : std::nullopt;
     if (native_update && !before) {
         queue_progress.store(eligible ? QueueProgress::no_world : QueueProgress::foreign_thread,
@@ -751,7 +753,6 @@ void queue_entry(void* manager)
     const auto owner = reinterpret_cast<std::uintptr_t>(manager);
     std::optional<CaptureWindow> window;
     if (before) {
-        const auto reader = advance_nas_water_reader();
         if (reader != NasWaterReaderProgress::ready) {
             const auto progress = reader == NasWaterReaderProgress::waiting_for_dmm ? QueueProgress::waiting_for_dmm
                 : reader == NasWaterReaderProgress::lost ? QueueProgress::reader_lost : QueueProgress::reader_refused;

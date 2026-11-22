@@ -635,7 +635,13 @@ struct AlmanacBook::View {
             case NativeSeasonSamplerStatus::waiting_for_day: note = L"Waiting for the loaded field's game day."; break;
             case NativeSeasonSamplerStatus::waiting_for_sample: note = L"Waiting for the game to sample the saved season."; break;
             case NativeSeasonSamplerStatus::snow_sample_refused: note = L"Snow update reached. Its climate sample could not be verified."; break;
-            case NativeSeasonSamplerStatus::snow_sampled: note = L"The snow update sampled the saved season's temperature."; break;
+            case NativeSeasonSamplerStatus::snow_sampled: {
+                const auto texture = last_nas_climate_texture_request();
+                note = texture == 1 ? L"Temperature sampled. Last map request used Nas Winter."
+                    : texture == 0 ? L"Temperature sampled. Last map request used the native climate."
+                    : L"Temperature sampled. Waiting for the climate texture request.";
+                break;
+            }
             case NativeSeasonSamplerStatus::sampled:
                 if (observation.game_day && observation.season) {
                     std::swprintf(sampled, std::size(sampled), L"Game day %u  \u00b7  %ls temperature sampled",

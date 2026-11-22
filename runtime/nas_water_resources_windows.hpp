@@ -2,8 +2,10 @@
 
 #include "nas_water_assets.hpp"
 #include "native_water_pami_reference.hpp"
+#include "native_bytes.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -30,18 +32,26 @@ class NasWaterResources {
 public:
     static constexpr std::size_t mode_count = std::tuple_size_v<NasWaterResourceFamilies>;
     static constexpr std::size_t entry_count = 6 * mode_count;
+    static constexpr std::size_t capacity = entry_count + 2;
 
     static std::unique_ptr<const NasWaterResources> prepare(
         const std::filesystem::path& cache_directory,
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
-        std::span<const std::uint8_t> prefab);
+        std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
+        bool (*winter_for_texture)() noexcept = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
 
     // No allocation, file reads or wait on the lookup path.
     const NasWaterResolvedResource* resolve(std::string_view path) const noexcept;
-    std::span<const NasWaterResourceEntry> entries() const noexcept { return entries_; }
+    std::span<const NasWaterResourceEntry> entries() const noexcept {
+        return std::span(entries_).first(winter_for_texture_ ? capacity : entry_count);
+    }
+    // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
+    int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
+    float remove_loaded_cooling(float high, float x, float z, std::uintptr_t grid,
+                                NativeRangeReader read, void* context) const noexcept;
     const water_pami::Family* pami_family(int mode) const noexcept;
     bool contains(const water_pami::Family& family) const noexcept;
     std::string_view prefab_path(int mode) const noexcept;
@@ -49,7 +59,10 @@ public:
 private:
     NasWaterResources() = default;
 
-    std::array<NasWaterResourceEntry, entry_count> entries_;
+    std::array<NasWaterResourceEntry, capacity> entries_;
+    std::array<std::vector<std::uint32_t>, 2> climate_grids_;
+    bool (*winter_for_texture_)() noexcept = nullptr;
+    mutable std::atomic<int> last_climate_{-1};
     std::array<water_pami::Family, mode_count> families_{};
     std::array<std::string, mode_count> prefabs_;
 };

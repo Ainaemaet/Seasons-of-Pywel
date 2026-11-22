@@ -109,6 +109,19 @@ inline bool matches_nas_water_scene_image(
             return false;
         }
     }
+    if (profile.transform == nas_water_26776744_profile.transform) {
+        // The unparented accessor copies the complete tiled placement from the Scene.
+        constexpr std::array<std::uint8_t, 22> loads{
+            0x8b,0x81,0xf8,0x01,0,0,
+            0xc5,0xfc,0x10,0x81,0xd0,0x01,0,0,
+            0xc5,0xfb,0x10,0x89,0xf0,0x01,0,0,
+        };
+        std::array<std::uint8_t, loads.size()> observed{};
+        if (profile.types.transform_offset != native_bytes::value_at<std::uint32_t>(loads, 10)
+            || read(context, image + profile.transform + 0x95, observed) != observed.size() || observed != loads) {
+            return false;
+        }
+    }
     const auto slot = [&](std::uintptr_t table, std::uintptr_t offset, std::uintptr_t entry) {
         std::array<std::uint8_t, sizeof(std::uintptr_t)> bytes{};
         return read(context, image + table + offset, bytes) == bytes.size()

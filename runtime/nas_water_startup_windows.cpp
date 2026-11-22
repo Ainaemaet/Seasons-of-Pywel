@@ -2,6 +2,7 @@
 
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
+#include "climate_grid.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -124,6 +125,55 @@ std::optional<std::vector<std::uint8_t>> read_window(
     return bytes;
 }
 
+// This archive entry is a single LZ4 block following its 128-byte DDS header.
+// Only the pinned block reaches the decoder. Size and decoded identity are
+// checked independently before the renderer can receive either texture.
+std::vector<std::uint8_t> load_nas_climate_texture(const std::filesystem::path& root, const ArchiveHash& hash)
+{
+    const ArchiveWindow index{L"0002\\0.pamt", 0, 7459,
+        "f257bf586aaebaac1f0bf89818959c224218752779ae80d668e136a56c7c50a3"};
+    const ArchiveWindow data{L"0002\\0.paz", 1716240, 708682,
+        "5a2d6db70c72483ab0db2ffafdde437659238356aae3d814459c2fdb1af721d5"};
+    if (!read_window(root, index, hash)) return {};
+    const auto block = read_window(root, data, hash);
+    if (!block) return {};
+    std::vector<std::uint8_t> dds(climate_dds_bytes);
+    std::copy_n(block->begin(), 128, dds.begin());
+    std::fill(dds.begin() + 32, dds.begin() + 48, std::uint8_t{0});
+    std::size_t from = 128, written = 128;
+    const auto length = [&](unsigned nibble) {
+        std::size_t count = nibble;
+        if (nibble == 15) {
+            unsigned more = 255;
+            while (more == 255 && from < block->size()) {
+                more = (*block)[from++];
+                count += more;
+            }
+        }
+        return count;
+    };
+    while (from < block->size()) {
+        const auto token = (*block)[from++];
+        const auto literals = length(token >> 4);
+        if (literals > block->size() - from || literals > dds.size() - written) return {};
+        std::copy_n(block->data() + from, literals, dds.data() + written);
+        written += literals;
+        from += literals;
+        if (from == block->size()) break;
+        if (block->size() - from < 2) return {};
+        const std::size_t offset = (*block)[from] | ((*block)[from + 1] << 8);
+        from += 2;
+        const auto match = length(token & 15) + 4;
+        if (!offset || offset > written - 128 || match > dds.size() - written) return {};
+        for (std::size_t i = 0; i < match; ++i, ++written) dds[written] = dds[written - offset];
+    }
+    if (written != dds.size()
+        || !hash.matches(dds, "a58a5ecf8e2633eac561b8449a2913847d7ecb55fec0c087fd1ff161294ac707")) {
+        return {};
+    }
+    return dds;
+}
+
 using ChaChaState = std::array<std::uint32_t, 16>;
 
 void quarter_round(ChaChaState& state, std::size_t a, std::size_t b,
@@ -207,10 +257,12 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     if (!hash.matches(*pami, decoded_pami_sha)) {
         return std::nullopt;
     }
-    return NasWaterArchiveInputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab)};
+    return NasWaterArchiveInputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab),
+        profile == archive_profiles.end() - 1 ? load_nas_climate_texture(game_root, hash) : std::vector<std::uint8_t>{}};
 }
 
-std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue) noexcept
+std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
+                                        bool (*winter_for_texture)() noexcept) noexcept
 {
     try {
         const auto inputs = load_nas_water_inputs(game_root);
@@ -218,7 +270,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
             return "local archives refused";
         }
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
-            inputs->pami, inputs->meshinfo, inputs->prefab);
+            inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture);
         if (!resources) {
             return "paired resource cache refused";
         }
@@ -234,6 +286,9 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
         // Native worker handles borrow the catalog for the rest of the process.
         resources.release();
         if (activate_nas_water_reader()) {
+            return "paired reader active";
+        }
+        if (nas_water_reader_prepared() && advance_nas_water_reader() == NasWaterReaderProgress::ready) {
             return "paired reader active";
         }
         return nas_water_reader_prepared() ? "paired reader waiting for DMM" : "reader forwarding only";

@@ -886,7 +886,7 @@ void verify_updated_scene_and_guard()
         0x8b, 0x87, 0xa3, 0x55, 0x54, 0, 0x6f, 0x7a, 4,
     };
     state.put(original_scene, image + types.scene);
-    state.put(original_scene + 0x1cc, authored_transform);
+    state.put(original_scene + 0x1d0, authored_transform);
     state.put(original_scene + 0x200, placement);
     state.put(mesh, image + types.mesh);
     state.put(mesh + 0x58, std::uint8_t{1});

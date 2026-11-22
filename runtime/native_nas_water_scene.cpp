@@ -110,7 +110,7 @@ std::optional<NativeNasWaterScene> inspect_nas_water_scene(
         || !read.at(scene + 0x200, uuid) || uuid != placement
         || !read.at(scene + 0x3c, atomic) || atomic != 1
         || !read.at(scene + 0x3d, dead) || dead
-        || !read.at(scene + 0x1cc, source.transform) || !matches_transform(source.transform)
+        || !read.at(scene + types.transform_offset, source.transform) || !matches_transform(source.transform)
         || !read.at(scene + 0x218, count) || !count || count > entries.size()
         || !read.at(scene + 0x210, components)
         || !read(entries.data(), components, count * sizeof(entries.front()))) {

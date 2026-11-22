@@ -12,13 +12,15 @@ struct NasWaterArchiveInputs {
     std::vector<std::uint8_t> pami;
     std::vector<std::uint8_t> meshinfo;
     std::vector<std::uint8_t> prefab;
+    std::vector<std::uint8_t> climate;
 };
 
-// Reads only the two base archive indexes and three admitted asset windows.
+// Reads the admitted water assets and the current build's base climate texture.
 std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem::path& game_root);
 
 // Called by the ASI startup owner on the qualified deferred route. This
 // admits resource reads only. The water transaction has its own owner.
-std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue = false) noexcept;
+std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue = false,
+                                        bool (*winter_for_texture)() noexcept = nullptr) noexcept;
 
 }  // namespace pywel

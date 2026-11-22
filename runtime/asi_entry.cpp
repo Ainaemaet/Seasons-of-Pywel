@@ -116,8 +116,15 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 constexpr bool has_donor_queue = false;
 #endif
                 if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
+                    bool (*winter_for_texture)() noexcept = nullptr;
+#if defined(PYWEL_LIVE_SEASONS) && defined(PYWEL_FIXED_SEASONS_ONLY)
+                    if (build == pywel::AlmanacGameBuild::steam_26776744
+                        && status.season_sampler_status == "fixed seasons enabled") {
+                        winter_for_texture = pywel::fixed_winter_texture_requested;
+                    }
+#endif
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
-                        ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue)
+                        ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue, winter_for_texture)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";

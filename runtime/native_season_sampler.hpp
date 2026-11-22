@@ -31,6 +31,8 @@ struct NativeSeasonObservation {
 NativeSeasonInstallation install_native_season_sampler(
     AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept;
 NativeSeasonObservation observe_native_season();
+bool fixed_winter_texture_requested() noexcept;
+int last_nas_climate_texture_request() noexcept;
 #endif
 
 }  // namespace pywel
