@@ -210,7 +210,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     return NasWaterArchiveInputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab)};
 }
 
-std::string_view start_nas_water_reader(const std::filesystem::path& game_root) noexcept
+std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue) noexcept
 {
     try {
         const auto inputs = load_nas_water_inputs(game_root);
@@ -222,13 +222,21 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root) 
         if (!resources) {
             return "paired resource cache refused";
         }
-        if (!install_nas_water_reader(*resources)) {
+        const auto dmm_path = game_root / L"bin64" / L"DmmRuntime.asi";
+        const auto attributes = GetFileAttributesW(dmm_path.c_str());
+        const auto file_error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        const bool dmm_expected = GetModuleHandleW(L"DmmRuntime.asi") || (file_error != ERROR_FILE_NOT_FOUND
+            && file_error != ERROR_PATH_NOT_FOUND);
+        if (!install_nas_water_reader(*resources, has_donor_queue && dmm_expected)) {
             return "native reader slots refused";
         }
 
         // Native worker handles borrow the catalog for the rest of the process.
         resources.release();
-        return activate_nas_water_reader() ? "paired reader active" : "reader forwarding only";
+        if (activate_nas_water_reader()) {
+            return "paired reader active";
+        }
+        return nas_water_reader_prepared() ? "paired reader waiting for DMM" : "reader forwarding only";
     } catch (...) {
         return "resource preparation failed";
     }

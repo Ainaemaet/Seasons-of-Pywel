@@ -24,6 +24,8 @@ std::atomic<ClockProducer> original_clock_producer = nullptr;
 std::atomic<NativeSeasonInstallation> installation = NativeSeasonInstallation::unavailable;
 std::atomic<std::uint64_t> sampled_revision = 0;
 std::atomic<std::uint32_t> sampled_day = 0;
+std::atomic<std::uint64_t> snow_checked_revision = 0;
+std::atomic<std::uint64_t> snow_sampled_revision = 0;
 std::uint64_t image_base = 0;
 std::optional<CalendarSettings> startup_settings;
 
@@ -131,35 +133,53 @@ const SampleSelection& current_selection()
     return selection;
 }
 
+void record_sample(std::atomic<std::uint64_t>& observed, std::uint64_t revision) noexcept
+{
+    auto previous = observed.load(std::memory_order_relaxed);
+    while (previous < revision
+        && !observed.compare_exchange_weak(previous, revision, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+}
+
 bool __fastcall sample_season(const void* grid, const float* position, float* result) noexcept
 {
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - image_base;
+    // These sites read the temperature for the native snow accumulation
+    // update and the nearby snow temperature check, respectively.
+    const bool snow_consumer = caller == 0x847030 || caller == 0x414484f
+        || caller == 0x41448f0 || caller == 0x4144992;
     const auto forward = original_sampler.load(std::memory_order_acquire);
-    if (!forward || !forward(grid, position, result)) {
+    if (!forward) {
         return false;
     }
+    const bool native_sample = forward(grid, position, result);
     const auto original_error = GetLastError();
     try {
-        const auto& selection = current_selection();
-        if (selection.reading
-            && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
-                                                    read_process_bytes, nullptr)
-            && apply_season_to_day_high(result[0], *selection.reading,
-                position ? std::optional{std::array{position[0], position[1]}} : std::nullopt)) {
-            if (selection.day != 0) {
-                sampled_day.store(selection.day, std::memory_order_release);
-            }
+        if (native_sample || snow_consumer) {
+            const auto& selection = current_selection();
             const auto revision = selection.revision + 1;
-            auto previous = sampled_revision.load(std::memory_order_relaxed);
-            while (previous < revision
-                && !sampled_revision.compare_exchange_weak(previous, revision, std::memory_order_release,
-                                                           std::memory_order_relaxed)) {
+            if (snow_consumer && selection.reading) {
+                record_sample(snow_checked_revision, revision);
+            }
+            if (native_sample && selection.reading
+                && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
+                                                       read_process_bytes, nullptr)
+                && apply_season_to_day_high(result[0], *selection.reading,
+                    position ? std::optional{std::array{position[0], position[1]}} : std::nullopt)) {
+                if (selection.day != 0) {
+                    sampled_day.store(selection.day, std::memory_order_release);
+                }
+                record_sample(sampled_revision, revision);
+                if (snow_consumer) {
+                    record_sample(snow_sampled_revision, revision);
+                }
             }
         }
     } catch (...) {
         // The original sampler already returned a valid result.
     }
     SetLastError(original_error);
-    return true;
+    return native_sample;
 }
 
 template<class Callback>
@@ -206,9 +226,13 @@ NativeSeasonInstallation install_native_season_sampler(
                       reinterpret_cast<void*>(sample_season), original_sampler)) {
         return Installed::unavailable;
     }
+#ifdef PYWEL_FIXED_SEASONS_ONLY
+    constexpr bool clock = false;
+#else
     const bool clock = matches_steam_26776744_registered_clock(image, read_process_bytes, nullptr)
         && install_hook(reinterpret_cast<void*>(image + steam_26776744_field_clock_producer),
                         reinterpret_cast<void*>(PywelFieldClockProducer), original_clock_producer);
+#endif
     const auto result = clock ? Installed::fixed_and_automatic : Installed::fixed;
     installation.store(result, std::memory_order_release);
     return result;
@@ -225,7 +249,16 @@ NativeSeasonObservation observe_native_season()
     if (!selection.reading) {
         return {installed == NativeSeasonInstallation::fixed ? Status::clock_unavailable : Status::waiting_for_day};
     }
-    const bool sampled = sampled_revision.load(std::memory_order_acquire) == selection.revision + 1
+    const auto revision = selection.revision + 1;
+    if (selection.day == 0) {
+        if (snow_sampled_revision.load(std::memory_order_acquire) == revision) {
+            return {Status::snow_sampled, 0, selection.reading->season};
+        }
+        if (snow_checked_revision.load(std::memory_order_acquire) == revision) {
+            return {Status::snow_sample_refused, 0, selection.reading->season};
+        }
+    }
+    const bool sampled = sampled_revision.load(std::memory_order_acquire) == revision
         && (selection.day == 0 || sampled_day.load(std::memory_order_acquire) == selection.day);
     return {sampled ? Status::sampled : Status::waiting_for_sample, selection.day, selection.reading->season};
 }

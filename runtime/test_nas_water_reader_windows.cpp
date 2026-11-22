@@ -69,6 +69,46 @@ bool tables_match(const wchar_t* path)
 
 std::array<std::uintptr_t, 12> wanted{};
 
+void check_dmm_publication()
+{
+    using Progress = NasWaterReaderProgress;
+    constexpr std::uintptr_t game_base = 0x140000000;
+    constexpr std::uintptr_t dmm_base = 0x180000000;
+    const auto& game = reader_game_profiles.back();
+    const auto& dmm = reader_dmm_profiles.back();
+    std::array<void*, 14> methods{};
+    std::array<std::uintptr_t, reader_slots.size()> saved{};
+    for (std::size_t i = 0; i < reader_slots.size(); ++i) {
+        const auto slot = reader_slots[i];
+        saved[i] = game_base + game.package[slot];
+        methods[slot] = reinterpret_cast<void*>(saved[i]);
+    }
+    const auto read_saved = [](void* context, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        const auto& forwards = *static_cast<decltype(saved)*>(context);
+        const auto& sites = reader_dmm_profiles.back().saved_methods;
+        const auto it = std::ranges::find(sites, address - dmm_base);
+        if (it == sites.end() || bytes.size() != sizeof(std::uintptr_t)) {
+            return 0;
+        }
+        const auto value = forwards[static_cast<std::size_t>(it - sites.begin())];
+        std::memcpy(bytes.data(), &value, sizeof(value));
+        return sizeof(value);
+    };
+    const auto check = [&](std::uintptr_t module) {
+        return check_dmm_reader(game, game_base, methods, module, read_saved, &saved);
+    };
+    need(check(0) == Progress::waiting_for_dmm, "do not publish on native slots before DMM loads");
+    for (std::size_t i = 0; i < reader_slots.size(); ++i) {
+        need(check(dmm_base) == Progress::waiting_for_dmm, "wait for the entire DMM publication");
+        methods[reader_slots[i]] = reinterpret_cast<void*>(dmm_base + dmm.methods[i]);
+    }
+    need(check(dmm_base) == Progress::ready, "admit exact DMM methods with game-owned fallbacks");
+    saved.back() = reinterpret_cast<std::uintptr_t>(PywelNasWaterReaderSlot13);
+    need(check(dmm_base) == Progress::refused, "refuse fallback recursion through a Pywel hook");
+    methods[reader_slots.front()] = reinterpret_cast<void*>(PywelNasWaterReaderSlot2);
+    need(check(dmm_base) == Progress::refused, "refuse unrelated published method");
+}
+
 std::uintptr_t forward(std::uintptr_t a, std::uintptr_t b, std::uintptr_t c, std::uintptr_t d,
                        std::uintptr_t e, std::uintptr_t f, std::uintptr_t g, std::uintptr_t h,
                        std::uintptr_t i, std::uintptr_t j, std::uintptr_t k, std::uintptr_t l)
@@ -106,6 +146,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc != 6) {
         return 2;
     }
+    check_dmm_publication();
     need(tables_match(argv[1]), "exact non-executing native image tables");
     const auto pami = read(argv[3]);
     const auto meshinfo = read(argv[4]);

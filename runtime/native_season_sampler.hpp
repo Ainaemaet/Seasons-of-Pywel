@@ -19,7 +19,10 @@ bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar,
 
 #ifdef _WIN32
 enum class NativeSeasonInstallation { unavailable, fixed, fixed_and_automatic };
-enum class NativeSeasonSamplerStatus { unavailable, clock_unavailable, waiting_for_day, waiting_for_sample, sampled };
+enum class NativeSeasonSamplerStatus {
+    unavailable, clock_unavailable, waiting_for_day, waiting_for_sample, sampled,
+    snow_sample_refused, snow_sampled
+};
 struct NativeSeasonObservation {
     NativeSeasonSamplerStatus status;
     std::uint32_t game_day = 0;

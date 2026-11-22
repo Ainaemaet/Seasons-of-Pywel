@@ -110,9 +110,14 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 }
 #endif
 #ifdef PYWEL_NAS_WATER_READER
+#ifdef PYWEL_NAS_WATER_DONORS
+                constexpr bool has_donor_queue = true;
+#else
+                constexpr bool has_donor_queue = false;
+#endif
                 if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
-                        ? pywel::start_nas_water_reader(host.parent_path().parent_path())
+                        ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";
@@ -129,7 +134,8 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 }
 #endif
 #if defined(PYWEL_NAS_WATER_READER) && defined(PYWEL_NAS_WATER_DONORS)
-                if (status.nas_water_status == "paired reader active") {
+                if (status.nas_water_status == "paired reader active"
+                    || status.nas_water_status == "paired reader waiting for DMM") {
                     const auto& water = status.water_preferences;
                     const bool prepare_solid = water && water->fixed_ice == pywel::IceCover::solid
                         && water->fixed_level_offset.value_or(0) == 0;
@@ -141,9 +147,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #else
                     const bool live_changes = false;
 #endif
-                    status.nas_water_status = pywel::install_nas_water_donors(build, prepare_solid, live_changes)
-                        ? (live_changes ? "private Nas River controls active" : "paired reader and donor queue active")
-                        : "paired reader active, donor queue refused";
+                    if (!pywel::install_nas_water_donors(build, prepare_solid, live_changes)) {
+                        status.nas_water_status = "donor queue refused";
+                    } else if (status.nas_water_status == "paired reader active") {
+                        status.nas_water_status = live_changes
+                            ? "private Nas River controls active" : "paired reader and donor queue active";
+                    }
                 }
 #endif
             }

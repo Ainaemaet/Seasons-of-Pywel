@@ -56,7 +56,8 @@ constinit std::atomic<WaterChoice> choice{WaterChoice::unchanged};
 constinit std::atomic<WaterChoice> applied_choice{WaterChoice::unchanged};
 enum class FreezePreparation { queue, source, donor, stage, submission };
 enum class QueueProgress { waiting, foreign_thread, no_world, owner_refused,
-                           world_changed, world_unavailable_after, reader_lost, entered };
+                           world_changed, world_unavailable_after, reader_lost,
+                           waiting_for_dmm, reader_refused, entered };
 constinit std::atomic<QueueProgress> queue_progress{QueueProgress::waiting};
 constinit std::atomic<std::uintptr_t> admitted_physics_queue{0};
 constinit std::atomic<FreezePreparation> freeze_preparation{FreezePreparation::queue};
@@ -750,6 +751,16 @@ void queue_entry(void* manager)
     const auto owner = reinterpret_cast<std::uintptr_t>(manager);
     std::optional<CaptureWindow> window;
     if (before) {
+        const auto reader = advance_nas_water_reader();
+        if (reader != NasWaterReaderProgress::ready) {
+            const auto progress = reader == NasWaterReaderProgress::waiting_for_dmm ? QueueProgress::waiting_for_dmm
+                : reader == NasWaterReaderProgress::lost ? QueueProgress::reader_lost : QueueProgress::reader_refused;
+            queue_progress.store(progress, std::memory_order_relaxed);
+            set_capture_window(std::nullopt);
+            SetLastError(error);
+            previous_queue(manager);
+            return;
+        }
         if (const auto phase = donors.observe_queue({owner, thread, *before})) {
             // A drain for another queue must not retire this World.
             admitted_physics_queue.store(before->physics_queue, std::memory_order_release);
@@ -900,6 +911,8 @@ const char* nas_water_profile_status() noexcept
                 case QueueProgress::world_changed: return "Ice pending. The water World changed during the update.";
                 case QueueProgress::world_unavailable_after: return "Ice pending. The water World could not be verified after the update.";
                 case QueueProgress::reader_lost: return "Ice pending. The resource reader lost its connection after startup.";
+                case QueueProgress::waiting_for_dmm: return "Ice pending. Waiting for DMM's package reader.";
+                case QueueProgress::reader_refused: return "Ice pending. The package reader could not be verified.";
                 case QueueProgress::entered: return "Water update reached. Preparing the Nas River ice resource.";
                 case QueueProgress::waiting: return "Ice requested. Waiting for the game's water update.";
                 }
@@ -946,7 +959,7 @@ void request_nas_water_profile(const WaterPreferences& preferences) noexcept
 
 bool install_nas_water_donors(AlmanacGameBuild build, bool prepare_solid, bool live_changes) noexcept
 {
-    if (attempted.test_and_set(std::memory_order_acq_rel) || !current_nas_water_resources()) {
+    if (attempted.test_and_set(std::memory_order_acq_rel) || !nas_water_reader_prepared()) {
         return false;
     }
     image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));

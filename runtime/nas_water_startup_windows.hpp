@@ -19,6 +19,6 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
 
 // Called by the ASI startup owner on the qualified deferred route. This
 // admits resource reads only. The water transaction has its own owner.
-std::string_view start_nas_water_reader(const std::filesystem::path& game_root) noexcept;
+std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue = false) noexcept;
 
 }  // namespace pywel
