@@ -38,7 +38,7 @@ public:
         const std::filesystem::path& cache_directory,
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
-        bool (*winter_for_texture)() noexcept = nullptr);
+        bool (*winter_for_texture)() noexcept = nullptr, int startup_ice_mode = 0);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -50,6 +50,11 @@ public:
     }
     // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
     int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
+    int startup_ice_mode() const noexcept { return startup_ice_mode_; }
+    enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
+                              surface_file = 8, stock_collision = 16 };
+    void filename_requested(const NasWaterResolvedResource* resource) const noexcept;
+    unsigned startup_requests() const noexcept { return startup_requests_.load(std::memory_order_relaxed); }
     float remove_loaded_cooling(float high, float x, float z, std::uintptr_t grid,
                                 NativeRangeReader read, void* context) const noexcept;
     const water_pami::Family* pami_family(int mode) const noexcept;
@@ -63,6 +68,11 @@ private:
     std::array<std::vector<std::uint32_t>, 2> climate_grids_;
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
+    int startup_ice_mode_ = 0;
+    const NasWaterResourceEntry* startup_surface_ = nullptr;
+    const NasWaterResourceEntry* startup_geometry_ = nullptr;
+    const NasWaterResourceEntry* startup_collision_ = nullptr;
+    mutable std::atomic<unsigned> startup_requests_{0};
     std::array<water_pami::Family, mode_count> families_{};
     std::array<std::string, mode_count> prefabs_;
 };

@@ -10,6 +10,8 @@
 #include "nas_water_startup_windows.hpp"
 #ifdef PYWEL_NAS_WATER_DONORS
 #include "nas_water_donors_windows.hpp"
+#include "nas_water_reader_windows.hpp"
+#include "nas_water_resources_windows.hpp"
 #endif
 #endif
 
@@ -123,8 +125,17 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         winter_for_texture = pywel::fixed_winter_texture_requested;
                     }
 #endif
+                    int startup_ice = 0;
+#ifdef PYWEL_NAS_WATER_LIVE
+                    const auto& saved = status.water_preferences;
+                    if (build == pywel::AlmanacGameBuild::steam_26776744 && saved && saved->fixed_ice
+                        && saved->fixed_level_offset.value_or(0) == 0) {
+                        startup_ice = static_cast<int>(*saved->fixed_ice);
+                    }
+#endif
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
-                        ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue, winter_for_texture)
+                        ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue,
+                                                      winter_for_texture, startup_ice)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";
@@ -157,8 +168,13 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                     if (!pywel::install_nas_water_donors(build, prepare_solid, live_changes)) {
                         status.nas_water_status = "donor queue refused";
                     } else if (status.nas_water_status == "paired reader active") {
-                        status.nas_water_status = live_changes
-                            ? "private Nas River controls active" : "paired reader and donor queue active";
+                        const auto* catalog = pywel::published_climate_catalog();
+                        if (catalog && catalog->startup_ice_mode()) {
+                            status.nas_water_status = "authored Nas River ice selected for this launch";
+                        } else {
+                            status.nas_water_status = live_changes
+                                ? "private Nas River controls active" : "paired reader and donor queue active";
+                        }
                     }
                 }
 #endif

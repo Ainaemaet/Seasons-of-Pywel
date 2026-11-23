@@ -178,7 +178,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
-    bool (*winter_for_texture)() noexcept)
+    bool (*winter_for_texture)() noexcept, int startup_ice_mode)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -208,12 +208,19 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
             if (payload == &family->pami) {
                 donor.parent = entry.logical.c_str();
             }
+            if (nas_water_ice_mode(startup_ice_mode) && donor.mode == startup_ice_mode) {
+                if (payload == &family->pami) catalog->startup_surface_ = &entry;
+                if (payload == &family->meshinfo) catalog->startup_collision_ = &entry;
+                catalog->startup_ice_mode_ = donor.mode;
+            }
         }
         for (const auto& alias : family->geometry) {
             auto& entry = catalog->entries_[next++];
             entry = {alias.path, {std::string(alias.source), 0, true}};
             if (&alias == &family->geometry.front()) {
                 donor.child = entry.logical.c_str();
+                if (catalog->startup_surface_ && donor.mode == catalog->startup_ice_mode_)
+                    catalog->startup_geometry_ = &entry;
             }
         }
     }
@@ -277,12 +284,31 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
         last_climate_.store(static_cast<int>(variant), std::memory_order_relaxed);
         return &entries_[entry_count + variant].resource;
     }
+    // Bind the authored instance to the entire ice family. Its private geometry
+    // name resolves to the native mesh with mode-specific collision metadata.
+    // Stock geometry and collision names continue to forward normally.
+    if (startup_surface_ && matches(nas_water_original_path)) {
+        startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
+        return &startup_surface_->resource;
+    }
+    if (startup_surface_ && matches("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")) {
+        startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
+        return nullptr;
+    }
     for (const auto& entry : std::span(entries_).first(entry_count)) {
         if (matches(entry.logical)) {
+            if (&entry == startup_geometry_) startup_requests_.fetch_or(geometry, std::memory_order_relaxed);
+            if (&entry == startup_collision_) startup_requests_.fetch_or(collision, std::memory_order_relaxed);
             return &entry.resource;
         }
     }
     return nullptr;
+}
+
+void NasWaterResources::filename_requested(const NasWaterResolvedResource* resource) const noexcept
+{
+    if (startup_surface_ && resource == &startup_surface_->resource)
+        startup_requests_.fetch_or(surface_file, std::memory_order_relaxed);
 }
 
 float NasWaterResources::remove_loaded_cooling(float high, float x, float z, std::uintptr_t grid,

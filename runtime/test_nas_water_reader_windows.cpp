@@ -18,9 +18,9 @@ void need(bool value, const char* message)
     }
 }
 
-std::vector<std::uint8_t> read(const wchar_t* path)
+std::vector<std::uint8_t> read(const std::filesystem::path& path)
 {
-    std::ifstream file{std::filesystem::path(path), std::ios::binary};
+    std::ifstream file{path, std::ios::binary};
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
@@ -153,8 +153,11 @@ int wmain(int argc, wchar_t** argv)
     const auto prefab = read(argv[5]);
     const auto climate = argc == 7 ? read(argv[6]) : std::vector<std::uint8_t>{};
     static bool winter = false;
+    const auto liquid = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
+    need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->startup_requests(),
+         "Off on restart forwards the original river path");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
-        []() noexcept { return winter; });
+        []() noexcept { return winter; }, 2);
     need(bool(catalog_fixture), "prepared exact catalog");
     need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
     need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");
@@ -192,6 +195,39 @@ int wmain(int argc, wchar_t** argv)
     call(PywelNasWaterReaderSlot2, 1, 2, path, 4);
     need(GetLastError() == 8123, "last-error preservation");
     call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+
+    constexpr char natural[] = "\\LEVELDATA\\HDA\\HDA_55A3878B7A6F005440.PAMI";
+    const auto* thick = catalog_fixture->pami_family(2);
+    need(thick && !catalog_fixture->startup_requests(), "Thick selected, no authored request yet");
+    need(!catalog_fixture->resolve("dlc/dlc_01/leveldata/hda/hda_55a3878b7a6f005440.pami")
+        && !catalog_fixture->resolve("leveldata/hda/hda_55a3878b7a6f005440.pami.bak"),
+         "DLC and prefix matches forward");
+    input = {natural, sizeof(natural) - 1};
+    auto* authored = lookup(path);
+    need(authored && authored->map.asset == catalog_fixture->resolve(thick->parent)
+        && catalog_fixture->startup_requests() == NasWaterResources::authored_surface,
+        "the actual reader binds the authored request to the Thick material");
+    wanted[0] = reinterpret_cast<std::uintptr_t>(&authored->worker);
+    call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+    const auto surface = read(authored->map.asset->path);
+    const std::string xml(surface.begin(), surface.end());
+    need(xml.find(thick->child) != std::string::npos, "served material links the private mesh");
+    const auto* geometry = catalog_fixture->resolve(thick->child);
+    need(geometry && geometry->native_alias && geometry->path == "leveldata/hda/hda_55a3878b7a6f005440.pam",
+         "ice uses the original shaped river mesh");
+    const std::string child = thick->child;
+    const auto info_name = "pywel/bin__/" + child.substr(6, child.size() - 6 - 4) + ".meshinfo";
+    const auto* firm = catalog_fixture->resolve(info_name);
+    need(firm && !firm->native_alias && read(firm->path) != meshinfo && catalog_fixture->startup_requests() == 7,
+         "private collision lookup for the authored mesh uses the firm payload");
+    need(!catalog_fixture->resolve("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo"),
+         "independent stock meshinfo requests still forward");
+    NativeText* physical_ice = nullptr;
+    need(filename(&authored->map, nullptr, &physical_ice) && physical_ice == &authored->map.name
+         && (catalog_fixture->startup_requests() & NasWaterResources::surface_file)
+         && (catalog_fixture->startup_requests() & NasWaterResources::stock_collision),
+         "physical file resolution and stock collision lookup remain distinguishable after exit");
+    std::puts("Verified authored Thick route, native mesh, private collision, DLC isolation and Off forwarding.");
 
     for (const auto& entry : catalog_fixture->entries().first(NasWaterResources::entry_count)) {
         input = {entry.logical.c_str(), static_cast<std::uint32_t>(entry.logical.size())};

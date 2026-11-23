@@ -745,6 +745,17 @@ void queue_entry(void* manager)
     const bool eligible = native_update && is_main(thread);
     // The climate map can be requested before a river World has appeared.
     const auto reader = eligible ? advance_nas_water_reader() : NasWaterReaderProgress::refused;
+    // The game owns the authored ice instance for this launch. There is no
+    // liquid original for the separate donor transaction to retire.
+    if (reader == NasWaterReaderProgress::ready) {
+        const auto* resources = published_climate_catalog();
+        if (resources && resources->startup_ice_mode()) {
+            queue_progress.store(QueueProgress::entered, std::memory_order_relaxed);
+            SetLastError(error);
+            previous_queue(manager);
+            return;
+        }
+    }
     const auto before = eligible ? current_lineage(thread) : std::nullopt;
     if (native_update && !before) {
         queue_progress.store(eligible ? QueueProgress::no_world : QueueProgress::foreign_thread,
@@ -894,6 +905,21 @@ Function target(const NativeNasWaterEntry& entry) noexcept
 
 const char* nas_water_profile_status() noexcept
 {
+    if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {
+        if (queue_progress.load(std::memory_order_relaxed) == QueueProgress::reader_lost)
+            return "Ice pending. The resource reader lost its connection after startup.";
+        if (resources->startup_ice_mode() != static_cast<int>(choice.load(std::memory_order_acquire))) {
+            return "Water profile changed. Restart the game to load the new river surface.";
+        }
+        const auto requests = resources->startup_requests();
+        if (!(requests & NasWaterResources::authored_surface))
+            return "Ice selected for this launch. Waiting for the Nas river surface file.";
+        if (!(requests & NasWaterResources::geometry))
+            return "Nas ice surface requested. Waiting for its river mesh.";
+        if (!(requests & NasWaterResources::collision))
+            return "Nas ice mesh requested. Waiting for its collision data.";
+        return "Nas ice surface, mesh and collision data requested. Check the ice at the bank.";
+    }
     if (!installed.load(std::memory_order_acquire) || !enable_changes) {
         return "Live water changes are unavailable in this session.";
     }

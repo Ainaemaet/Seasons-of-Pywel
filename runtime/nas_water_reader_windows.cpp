@@ -222,6 +222,7 @@ bool filename(Map* map, const void*, NativeText** out)
         return false;
     }
     *out = &map->name;
+    if (catalog) catalog->filename_requested(map->asset);
     return true;
 }
 

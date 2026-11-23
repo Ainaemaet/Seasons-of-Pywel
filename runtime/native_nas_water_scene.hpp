@@ -2,13 +2,12 @@
 
 #include "native_bytes.hpp"
 #include "native_water_scene_graph.hpp"
+#include "nas_water_assets.hpp"
 
 #include <optional>
 #include <string_view>
 
 namespace pywel {
-
-inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
 
 struct NativeNasWaterSceneTypes {
     std::uintptr_t scene, mesh, reference, collection, parent, child, container, descriptor, cold, summer;

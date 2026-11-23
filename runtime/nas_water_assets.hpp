@@ -10,6 +10,8 @@
 
 namespace pywel {
 
+inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
+
 struct NasWaterResourcePayload {
     std::string path;
     std::vector<std::uint8_t> bytes;
