@@ -188,6 +188,61 @@ struct ScheduleCategoryEntry {
 };
 static_assert(sizeof(ScheduleArray) == 16 && sizeof(ScheduleCategoryEntry) == 16);
 
+struct ScheduleReader {
+    NativeRangeReader reader;
+    void* context;
+
+    template<class T>
+    bool operator()(std::uint64_t base, std::uint64_t offset, T& out) const noexcept {
+        static_assert(std::is_trivially_copyable_v<T>);
+        constexpr auto limit = (std::numeric_limits<std::uint64_t>::max)() - sizeof(out);
+        return base && offset <= limit && base <= limit - offset
+            && reader(context, base + offset, {reinterpret_cast<std::uint8_t*>(&out), sizeof(out)}) == sizeof(out);
+    }
+};
+
+using ScheduleIdentity = std::array<std::uint32_t, 3>; // Schedule key, packed handle, row index.
+
+struct PlacementRoute {
+    ScheduleIdentity selected{}, directory_entry{};
+    std::uint64_t table{}, row{};
+    ScheduleArray rows{}, directory{};
+    bool operator==(const PlacementRoute&) const = default;
+};
+
+std::optional<PlacementRoute> read_placement_route(std::uint64_t record, ScheduleReader copy) noexcept
+{
+    PlacementRoute result;
+    if (!copy(record, 0, result.selected) || result.selected[0] != 0x97669a74u
+        || !copy(record, 0x10, result.table) || !copy(result.table, 0x50, result.rows)
+        || !copy(result.table, 0xd0, result.directory)) return {};
+    const auto valid = [](ScheduleArray a) {
+        return a.data && a.size && a.size <= a.capacity && a.capacity <= 4096;
+    };
+    if (!valid(result.rows) || !valid(result.directory) || result.selected[2] >= result.rows.size) return {};
+
+    // The scheduler searches by the upper 30 bits of the handle. The row
+    // index comes from the matching directory entry, including for row 55.
+    const auto target = result.selected[1] >> 2;
+    std::uint32_t begin = 0, end = result.directory.size;
+    while (begin < end) {
+        const auto mid = begin + (end - begin) / 2;
+        auto& entry = result.directory_entry;
+        if (!copy(result.directory.data, sizeof(entry) * std::uint64_t{mid}, entry)) return {};
+        const auto handle = entry[1] >> 2;
+        if (handle < target) begin = mid + 1;
+        else if (handle > target) end = mid;
+        else {
+            if (entry[0] != result.selected[0] || entry[2] != result.selected[2]) return {};
+            const auto offset = 0x170ull * entry[2];
+            if (result.rows.data > (std::numeric_limits<std::uint64_t>::max)() - offset) return {};
+            result.row = result.rows.data + offset;
+            return result;
+        }
+    }
+    return {};
+}
+
 struct FishingPointSnapshot {
     NasShipyardRow row{};
     ScheduleArray points{}, tags{}, categories{};
@@ -201,14 +256,8 @@ struct FishingPointSnapshot {
 // shipyard source has exactly one category. The original game call may release
 // the row, so the whole lookup takes place before control returns to the game.
 std::optional<FishingPointSnapshot> read_fishing_point(NasShipyardArchive archive,
-    std::uint64_t image, std::uint64_t row, NativeRangeReader reader, void* context) noexcept
+    std::uint64_t image, std::uint64_t row, ScheduleReader copy) noexcept
 {
-    const auto copy = [&](std::uint64_t base, std::uint64_t offset, auto& out) {
-        static_assert(std::is_trivially_copyable_v<std::remove_reference_t<decltype(out)>>);
-        constexpr auto limit = (std::numeric_limits<std::uint64_t>::max)() - sizeof(out);
-        return base && offset <= limit && base <= limit - offset
-            && reader(context, base + offset, {reinterpret_cast<std::uint8_t*>(&out), sizeof(out)}) == sizeof(out);
-    };
     FishingPointSnapshot snap;
     std::array<std::uint32_t, 3> identity{};
     if (!copy(row, 0, identity) || !copy(row, 0x30, snap.points)
@@ -237,16 +286,59 @@ std::optional<FishingPointSnapshot> read_fishing_point(NasShipyardArchive archiv
     }
     return snap;
 }
+
+NasShipyardAssignment read_assignment(NasShipyardArchive archive, std::uint64_t image,
+    std::uint64_t row, ScheduleReader copy, const ScheduleIdentity* expected = nullptr) noexcept
+{
+    const auto first = read_fishing_point(archive, image, row, copy);
+    if (!first) return {};
+    const auto& id = first->row;
+    if (expected && *expected != ScheduleIdentity{id.schedule_key, id.handle, id.index}) return {};
+    if (read_fishing_point(archive, image, row, copy) != first) return {};
+    const std::array keys{first->entry.key};
+    return {archive, id, {id.schedule_key, 0, first->action, keys}};
+}
 }  // namespace
+
+bool NasAnglerPlacementFrame::valid() const noexcept
+{
+    // Relative differences avoid wrapping near either end of the address space.
+    return low && low <= transform && transform < high && transform - low >= 0x68
+        && high - transform > 0x450 && selected == transform - 0x68
+        && placed == selected + 4 && activity == transform + 0x450;
+}
+
+std::uint64_t NasAnglerPlacementFrame::result(std::uint64_t original, const NasShipyardAssignment& assignment,
+    NasFishingConditions current, NativeRangeReader read, void* context) const noexcept
+{
+    if ((original & 0xffu) != 1 || !assignment.has_fishing_point() || !current.winter_ice()
+        || !valid() || !read) return original;
+    const ScheduleReader copy{read, context};
+    AnglerPlacementSelection selection{};
+    std::array<float, 3> position{};
+    if (!copy(activity, 0, selection.activity) || selection.activity != 1
+        || !copy(selected, 0, selection.selected) || !copy(placed, 0, selection.placed)
+        || !copy(transform, 0x1c, position)) return original;
+    return assignment.placement_result(original, selection, position, current);
+}
 
 NasShipyardAssignment NasWaterResources::capture_loaded_angler_assignment(std::uint64_t image,
     std::uint64_t row, NativeRangeReader reader, void* context) const noexcept
 {
     if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
-    const auto first = read_fishing_point(shipyard_, image, row, reader, context);
-    if (!first || read_fishing_point(shipyard_, image, row, reader, context) != first) return {};
-    const std::array keys{first->entry.key};
-    return capture_angler_assignment(first->row, {first->row.schedule_key, 0, first->action, keys});
+    return read_assignment(shipyard_, image, row, {reader, context});
+}
+
+NasShipyardAssignment NasWaterResources::capture_angler_placement(std::uint64_t image,
+    std::uint64_t record, NativeRangeReader reader, void* context) const noexcept
+{
+    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    const ScheduleReader copy{reader, context};
+    const auto route = read_placement_route(record, copy);
+    if (!route) return {};
+    const auto assignment = read_assignment(shipyard_, image, route->row, copy, &route->directory_entry);
+    if (read_placement_route(record, copy) != route) return {};
+    return assignment;
 }
 
 std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(

@@ -27,6 +27,15 @@ struct NasWaterResourceEntry {
     NasWaterResolvedResource resource;
 };
 
+// The ordinary shipyard placement returns a transform and three selection
+// outputs in its caller's frame. The limits belong to that same thread.
+struct NasAnglerPlacementFrame {
+    std::uint64_t low, high, transform, selected, placed, activity;
+    bool valid() const noexcept;
+    std::uint64_t result(std::uint64_t original, const NasShipyardAssignment& assignment,
+                         NasFishingConditions current, NativeRangeReader read, void* context) const noexcept;
+};
+
 // Prepared off the game callback. A complete immutable catalog may be shared
 // by native reader callbacks. Keep it alive for as long as a reader owns it.
 class NasWaterResources {
@@ -66,6 +75,22 @@ public:
     }
     NasShipyardAssignment capture_loaded_angler_assignment(std::uint64_t image, std::uint64_t row,
                                                           NativeRangeReader read, void* context) const noexcept;
+    NasShipyardAssignment capture_angler_placement(std::uint64_t image, std::uint64_t record,
+                                                  NativeRangeReader read, void* context) const noexcept;
+
+    template<class Place, class Conditions>
+    std::uint64_t evaluate_angler_placement(std::uint64_t image, std::uint64_t record,
+        const NasAnglerPlacementFrame& frame, NativeRangeReader read, void* context,
+        Place original, Conditions conditions) const noexcept
+    {
+        NasShipyardAssignment assignment;
+        if (frame.valid() && conditions().winter_ice()) {
+            assignment = capture_angler_placement(image, record, read, context);
+        }
+        const std::uint64_t result = original();
+        if ((result & 0xffu) != 1 || !assignment.has_fishing_point()) return result;
+        return frame.result(result, assignment, conditions(), read, context);
+    }
     std::wstring_view waterfall_status() const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,

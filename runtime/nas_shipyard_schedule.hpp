@@ -57,6 +57,7 @@ inline std::span<const AnglerSchedulePoint> nas_shipyard_fishing_points(
 class NasShipyardAssignment {
 public:
     NasShipyardAssignment() noexcept = default;
+    bool has_fishing_point() const noexcept { return !points_.empty(); }
     NasShipyardAssignment(NasShipyardArchive archive, NasShipyardRow row,
                           const AnglerSchedulePoint& loaded_first) noexcept
     {

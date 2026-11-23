@@ -27,9 +27,11 @@ bool requested_winter() noexcept { return winter; }
 struct FishingScheduleFixture {
     static constexpr std::uint64_t image = 0x140000000, row = 0x80, point = 0x100;
     static constexpr std::uint64_t manager = 0x240, entries = 0x300, cached = 0x600;
-    std::array<std::uint8_t, 0x650> bytes{};
+    std::array<std::uint8_t, 0x8600> bytes{};
     unsigned directory_reads = 0;
     bool unload_on_second = false;
+    std::uint64_t unavailable = 0, interrupt_route = 0;
+    bool placement_returned = false, read_released_record = false;
     template<class T> void put(std::size_t offset, T value) {
         std::memcpy(bytes.data() + offset, &value, sizeof(value));
     }
@@ -46,6 +48,11 @@ struct FishingScheduleFixture {
     }
     static std::size_t read(void* ctx, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
         auto& f = *static_cast<FishingScheduleFixture*>(ctx);
+        if (f.placement_returned && (address < 0x8000 || address >= f.bytes.size())) {
+            f.read_released_record = true;
+            return 0;
+        }
+        if (address == f.unavailable || (address == f.interrupt_route && f.directory_reads >= 2)) return 0;
         if (address == image+0x726b278 && out.size() == sizeof(manager)) {
             if (++f.directory_reads == 2 && f.unload_on_second) return 0;
             std::memcpy(out.data(), &manager, sizeof(manager));
@@ -56,6 +63,98 @@ struct FishingScheduleFixture {
         return out.size();
     }
 };
+
+bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::filesystem::path& rows_file)
+{
+    using namespace pywel;
+    FishingScheduleFixture f;
+    constexpr std::uint64_t record = 0x680, table = 0x700, directory = 0x900, rows = 0x1000;
+    constexpr std::uint32_t key = 0x97669a74u;
+    constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
+    constexpr NasFishingConditions frozen{Season::winter,IceCover::thick}, thaw{Season::winter,IceCover::open};
+    constexpr std::uint64_t success = 0x65432101, blocked = success - 1;
+    const NasAnglerPlacementFrame frame{0x8000,0x8600,0x8100,0x8098,0x809c,0x8550};
+    f.put(record+0x10,table);
+    f.put(table+0x50,rows);
+    f.put(table+0x58,std::array<std::uint32_t,2>{60,60});
+    f.put(table+0xd0,directory);
+    f.put(table+0xd8,std::array<std::uint32_t,2>{60,60});
+    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0x75cc7cceu,356});
+    f.put(0x210,std::uint32_t{4});
+    f.put(frame.activity,std::uint8_t{1});
+    f.put(frame.transform+0x1c,bank);
+    struct Row { std::uint32_t handle, index, count, rod; };
+    std::array<Row,60> source{};
+    std::ifstream data(rows_file);
+    for (auto& r : source) {
+        if (!(data >> r.handle >> r.index >> r.count >> r.rod) || r.handle/4 >= 60 || r.index >= 60) return false;
+        const std::array id{key,r.handle,r.index};
+        f.put(directory+12*(r.handle/4),id);
+        const auto location = rows+0x170*r.index;
+        f.put(location,id);
+        f.put(location+0x30,std::uint64_t{0x200});
+        f.put(location+0x38,std::array{r.count,r.count});
+    }
+    const auto check = [&](const NasAnglerPlacementFrame& outputs, std::uint64_t original,
+                           NasFishingConditions before, NasFishingConditions after, std::uint64_t expected) {
+        unsigned calls = 0;
+        f.directory_reads=0;
+        f.placement_returned=false;
+        f.read_released_record=false;
+        const auto value = catalog.evaluate_angler_placement(f.image,record,outputs,f.read,&f,
+            [&] { ++calls; f.placement_returned=true; return original; },
+            [&] { return f.placement_returned ? after : before; });
+        return calls==1 && !f.read_released_record && value==expected;
+    };
+    auto cold = [&](std::uint64_t expected) { return check(frame,success,frozen,frozen,expected); };
+    for (const auto& r : source) {
+        f.put(f.point+0x10,r.rod);
+        for (std::uint32_t flag=0; flag<4; ++flag) {
+            f.put(record,std::array{key,r.handle|flag,r.index});
+            if (!cold(r.rod ? blocked : success)) return false;
+        }
+    }
+    f.put(record,std::array{key,225u,55u}); // Directory slot 56 resolves row 55.
+    f.put(f.point+0x10,std::uint32_t{0xec28f231});
+    if (!cold(blocked) || !check(frame,success,frozen,thaw,success) || !check(frame,success,thaw,frozen,success)
+        || !check(frame,success+1,frozen,frozen,success+1)) return false;
+    f.put(record+8,std::uint32_t{56});
+    if (!cold(success)) return false;
+    f.put(record+8,std::uint32_t{55});
+    f.put(directory+12*56+8,std::uint32_t{56});
+    if (!cold(success)) return false;
+    f.put(directory+12*56+8,std::uint32_t{55});
+    f.put(table+0x50,UINT64_MAX-3);
+    if (!cold(success)) return false;
+    f.put(table+0x50,rows);
+    f.put(table+0xd8,std::uint32_t{61}); // Larger than the loaded capacity.
+    if (!cold(success)) return false;
+    f.put(table+0xd8,std::uint32_t{60});
+    f.put(rows+0x170*55,std::array{key,48u,12u}); // Another eligible row, same action.
+    if (!cold(success)) return false;
+    f.put(rows+0x170*55,std::array{key,224u,55u});
+    f.interrupt_route=record;
+    if (!cold(success)) return false;
+    f.interrupt_route=0;
+    f.unavailable=frame.transform+0x1c;
+    if (!cold(success)) return false;
+    f.unavailable=0;
+    f.put(frame.activity,std::uint8_t{5});
+    if (!cold(success)) return false;
+    f.put(frame.activity,std::uint8_t{1});
+    f.put(frame.placed,std::uint8_t{1});
+    if (!cold(success)) return false;
+    f.put(frame.placed,std::uint8_t{0});
+    f.put(frame.transform+0x1c,std::array<float,3>{0,0,0});
+    if (!cold(success)) return false;
+    f.put(frame.transform+0x1c,bank);
+    auto invalid=frame;
+    invalid.high=invalid.activity;
+    if (!check(invalid,success,frozen,frozen,success)) return false;
+    invalid=frame;
+    invalid.placed=invalid.selected;
+    return cold(blocked) && check(invalid,success,frozen,frozen,success);
+}
 
 bool check_loaded_categories(const pywel::NasWaterResources& catalog,
                              const std::filesystem::path& directory)
@@ -393,6 +492,11 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
         std::puts("Verified resident and placement return polarity, concurrent thaw, opaque return bits and loaded schedule overrides.");
         if (argc == 11) {
+            if (!check_placement_routes(*shipyard,argv[9])) {
+                std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);
+                return 1;
+            }
+            std::puts("Verified 60 shipyard placement routes with four handle flags, native call count, bank transforms and thaw.");
             if (!check_loaded_categories(*shipyard, argv[10])) {
                 std::fputs("Loaded shipyard category or native fallback differed.\n", stderr);
                 return 1;
