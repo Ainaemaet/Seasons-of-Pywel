@@ -350,7 +350,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
 
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
                                         bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice,
-                                        WardrobeSeason wardrobe_season) noexcept
+                                        WardrobeSeason wardrobe_season, NasWaterfallSelection waterfall_selection) noexcept
 {
     try {
         const auto inputs = load_nas_water_inputs(game_root);
@@ -359,7 +359,8 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
         }
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
-            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season);
+            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season,
+            waterfall_selection);
         if (!resources) {
             return "paired resource cache refused";
         }

@@ -1009,6 +1009,13 @@ const char* nas_water_profile_status() noexcept
     return "";
 }
 
+bool nas_waterfall_freeze_requested(bool frozen_in_local_climate) noexcept
+{
+    const auto requested = choice.load(std::memory_order_acquire);
+    if (requested == WaterChoice::automatic) return frozen_in_local_climate;
+    return requested == WaterChoice::thick || requested == WaterChoice::solid;
+}
+
 void request_nas_water_profile(const WaterPreferences& preferences) noexcept
 {
     WaterChoice next = WaterChoice::unchanged;

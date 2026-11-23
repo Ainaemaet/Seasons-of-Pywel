@@ -392,7 +392,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
-    NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season)
+    NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
+    NasWaterfallSelection waterfall_selection)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -423,7 +424,6 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const auto pool_cover = cover_at(nas_water_authored_xz);
     const int startup_ice_mode = static_cast<int>(pool_cover.value_or(IceCover::open));
     catalog->startup_ice_from_climate_ = automatic_ice_season && pool_cover.has_value();
-    const auto lip_cover = waterfall ? cover_at(nas_waterfall_lip_xz) : std::nullopt;
     std::size_t next = 0;
     for (std::size_t variant = 0; variant < families->size(); ++variant) {
         const auto* family = &(*families)[variant];
@@ -486,8 +486,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     catalog->waterfall_begin_ = catalog->populated_;
     if (wardrobe_season && !wardrobe.empty())
         catalog->prepare_wardrobe(cache_directory, wardrobe, wardrobe_season);
-    catalog->waterfall_flowing_ = waterfall && (lip_cover == IceCover::open || lip_cover == IceCover::thin);
-    if (waterfall && (lip_cover == IceCover::thick || lip_cover == IceCover::solid)) {
+    if (waterfall) {
         next = catalog->waterfall_begin_;
         for (std::size_t i = 0; i < waterfall->size(); ++i) {
             const auto& payload = (*waterfall)[i];
@@ -498,6 +497,13 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
         }
         // Only publish the redirected level when both of its dependencies exist.
         catalog->populated_ = next;
+        catalog->waterfall_selection_ = waterfall_selection;
+        catalog->waterfall_authored_high_ = sample_climate_day_high(stock_grid,
+            nas_waterfall_lip_xz[0], nas_waterfall_lip_xz[1]);
+        if (automatic_ice_season) catalog->observe_waterfall_season(*automatic_ice_season);
+        catalog->waterfall_startup_frozen_ = fixed_ice
+            ? (*fixed_ice == IceCover::thick || *fixed_ice == IceCover::solid)
+            : catalog->waterfall_auto_frozen_.load(std::memory_order_relaxed);
     }
     return catalog;
 }
@@ -607,7 +613,14 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     }
     for (auto i = waterfall_begin_; i < populated_; ++i) {
         if (matches(entries_[i].logical)) {
-            waterfall_requests_.fetch_or(1u << (i - waterfall_begin_), std::memory_order_relaxed);
+            if (i == waterfall_begin_) {
+                const bool frozen = waterfall_frozen();
+                last_waterfall_root_.store(frozen ? 1 : 0, std::memory_order_relaxed);
+                if (!frozen) return {};
+            } else {
+                // A cold level already handed to the loader still owns these private dependencies.
+                waterfall_dependencies_.fetch_or(1u << (i - waterfall_begin_), std::memory_order_relaxed);
+            }
             return i;
         }
     }
@@ -621,15 +634,33 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     return {};
 }
 
+void NasWaterResources::observe_waterfall_season(const SeasonReading& season) const noexcept
+{
+    if (!waterfall_authored_high_) return;
+    float high = *waterfall_authored_high_;
+    if (!apply_season_to_day_high(high, season, nas_waterfall_lip_xz)) return;
+    if (const auto cover = choose_auto_ice(season.season, WaterKind::river, high))
+        waterfall_auto_frozen_.store(*cover == IceCover::thick || *cover == IceCover::solid, std::memory_order_relaxed);
+}
+
+bool NasWaterResources::waterfall_frozen() const noexcept
+{
+    return waterfall_selection_ ? waterfall_selection_(waterfall_auto_frozen_.load(std::memory_order_relaxed))
+                                : waterfall_startup_frozen_;
+}
+
 std::wstring_view NasWaterResources::waterfall_status() const noexcept
 {
-    if (waterfall_flowing_) return L"Nas waterfall uses its original flowing effect for this launch.";
     if (populated_ == waterfall_begin_) return {};
-    const auto requests = waterfall_requests_.load(std::memory_order_relaxed);
-    if (!(requests & 1u)) return L"Nas waterfall ice selected. Waiting for the game to request the level.";
-    if (!(requests & 2u)) return L"Nas waterfall level requested. Waiting for the curtain prefab.";
-    if (!(requests & 4u)) return L"Nas waterfall prefab requested. Waiting for the frozen effect.";
-    return L"Nas waterfall level, prefab and frozen effect requested.";
+    const bool frozen = waterfall_frozen();
+    if (last_waterfall_root_.load(std::memory_order_relaxed) != static_cast<int>(frozen))
+        return frozen ? L"Nas waterfall ice selected. Waiting for the game to request the level."
+                      : L"Flowing waterfall selected. Waiting for the game to request the level.";
+    if (!frozen) return L"The last Nas waterfall level request used the flowing version.";
+    const auto seen = waterfall_dependencies_.load(std::memory_order_relaxed);
+    if (!(seen & 2u)) return L"Frozen waterfall level requested. Waiting for the curtain prefab.";
+    if (!(seen & 4u)) return L"Frozen waterfall prefab requested. Waiting for the frozen effect.";
+    return L"Last level request used ice. Both frozen waterfall assets have been requested this session.";
 }
 
 void NasWaterResources::filename_requested(const NasWaterResolvedResource* resource) const noexcept

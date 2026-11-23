@@ -29,6 +29,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue = false,
                                         bool (*winter_for_texture)() noexcept = nullptr,
                                         NasWaterStartupIce ice = IceCover::open,
-                                        WardrobeSeason wardrobe_season = nullptr) noexcept;
+                                        WardrobeSeason wardrobe_season = nullptr,
+                                        NasWaterfallSelection waterfall_selection = nullptr) noexcept;
 
 }  // namespace pywel

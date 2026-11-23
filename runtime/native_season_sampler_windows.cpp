@@ -163,9 +163,11 @@ void observe_field_snow(const TimedFieldDay& frame)
     // automatic seasons, so the calendar never needs to reacquire the mutex.
     const auto& selection = current_selection(frame.day.day);
     const auto* catalog = published_climate_catalog();
+    const auto season = selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt;
+    if (catalog && season) catalog->observe_waterfall_season(*season);
     const auto stock = catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
     if (field_snow.update(frame.day, frame.updated_ms, selection.revision,
-        selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt, stock,
+        season, stock,
         AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr)) {
         if (!is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr))
             field_snow.clear();

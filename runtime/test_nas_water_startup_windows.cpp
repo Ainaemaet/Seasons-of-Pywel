@@ -415,13 +415,14 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
             inputs.prefab, climate, requested_winter, ice, assets);
         if (!catalog || catalog->startup_ice_mode() != static_cast<int>(pool)) return false;
         constexpr std::array<std::wstring_view, 4> milestones{
-            L"request the level", L"curtain prefab", L"frozen effect.", L"level, prefab and frozen effect requested",
+            L"request the level", L"curtain prefab", L"frozen effect.", L"Both frozen waterfall assets",
         };
+        const bool complete = assets && !assets->back().bytes.empty();
         for (std::size_t i = 0; i < nas_waterfall_paths.size(); ++i) {
             if (frozen && catalog->waterfall_status().find(milestones[i]) == std::wstring_view::npos) return false;
             const auto path = nas_waterfall_paths[i];
             const auto* file = catalog->resolve(path);
-            if (bool(file) != frozen) return false;
+            if (bool(file) != (i == 0 ? frozen : complete)) return false;
             if (file && (file->native_alias || read(file->path) != read(references / path))) return false;
         }
         if (frozen && catalog->waterfall_status().find(milestones.back()) == std::wstring_view::npos) return false;
@@ -443,7 +444,9 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
     CalendarSettings settings;
     settings.fixed_season = Season::winter;
     const auto cold = read_calendar(settings, std::nullopt);
-    if (!cold || !check(*cold, {}, &*inputs.waterfall, IceCover::open, false)) return false;
+    settings.fixed_season = Season::summer;
+    const auto warm = read_calendar(settings, std::nullopt);
+    if (!cold || !warm || !check(*cold, {}, &*inputs.waterfall, IceCover::open, false)) return false;
     // At the waterfall lip nearly all of the sample comes from column 128.
     // The receiving pool is farther east. Put a freeze boundary between them
     // and reverse its direction so a shared pool decision fails both cases.
@@ -456,6 +459,36 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
         }
         if (!check(*cold, climate, &*inputs.waterfall,
                    firm_at_lip ? IceCover::thin : IceCover::thick, firm_at_lip)) return false;
+        // Start warm, freeze, then forward a new level before the first
+        // level's prefab and effect are requested. Its reader stays valid.
+        static std::optional<bool> fixed;
+        fixed = false;
+        const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
+            inputs.prefab, climate, nullptr, IceCover::open, &*inputs.waterfall,
+            NasShipyardArchive::unavailable, {}, nullptr,
+            [](bool local) noexcept { return fixed.value_or(local); });
+        if (!catalog || catalog->resolve(nas_waterfall_paths[0])) return false;
+        fixed = true;
+        if (catalog->waterfall_status().find(L"Waiting") == std::wstring_view::npos) return false;
+        const auto index = catalog->resolve_index(nas_waterfall_paths[0]);
+        if (!index) return false;
+        const auto* first_level = &catalog->reader_resource(*index);
+        fixed = false;
+        if (catalog->resolve(nas_waterfall_paths[0])
+            || catalog->waterfall_status().find(L"flowing version") == std::wstring_view::npos) return false;
+        for (const auto path : {nas_waterfall_paths[1], nas_waterfall_paths[2]}) {
+            const auto* file = catalog->resolve(path);
+            if (!file || read(file->path) != read(references / path)) return false;
+        }
+        if (read(first_level->path) != read(references / nas_waterfall_paths[0])) return false;
+        fixed.reset();
+        catalog->observe_waterfall_season(*cold);
+        if (bool(catalog->resolve(nas_waterfall_paths[0])) != firm_at_lip) return false;
+        catalog->observe_waterfall_season(*warm);
+        if (catalog->resolve(nas_waterfall_paths[0])) return false;
+        fixed = true;
+        if (catalog->resolve(nas_waterfall_paths[0]) != first_level || catalog->resolve(nas_water_original_path))
+            return false;
     }
     return true;
 }
@@ -606,7 +639,7 @@ int wmain(int argc, wchar_t** argv)
             std::fputs("Placed waterfall eligibility, source bytes or headwater selection differed.\n", stderr);
             return 1;
         }
-        std::puts("Verified three exact waterfall files, four manual ice states, two opposed headwater/pool gradients and stock fallback.");
+        std::puts("Verified waterfall restreams in one catalog, delayed dependencies, stable handles, four startup ice states and opposing headwater/pool climates.");
     }
     if (argc >= 10) {
         const auto shipyard = pywel::NasWaterResources::prepare(scratch / L"cache",

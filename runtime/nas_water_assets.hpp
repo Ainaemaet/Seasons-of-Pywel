@@ -17,6 +17,7 @@ inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6
 inline constexpr std::array<float, 2> nas_water_authored_xz{-10175.39453125f, -4408.37255859375f};
 using NasWaterStartupIce = std::variant<IceCover, SeasonReading>;
 using WardrobeSeason = std::optional<Season> (*)() noexcept;
+using NasWaterfallSelection = bool (*)(bool frozen_in_local_climate) noexcept;
 
 struct NasWaterResourcePayload {
     std::string path;

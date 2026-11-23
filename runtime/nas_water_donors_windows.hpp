@@ -14,5 +14,6 @@ bool start_nas_fishing_schedule(AlmanacGameBuild build) noexcept;
 const char* nas_water_profile_status() noexcept;
 std::optional<IceCover> current_nas_fishing_cover() noexcept;
 void request_nas_water_profile(const WaterPreferences& preferences) noexcept;
+bool nas_waterfall_freeze_requested(bool frozen_in_local_climate) noexcept;
 
 }  // namespace pywel

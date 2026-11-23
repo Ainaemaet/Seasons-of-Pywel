@@ -55,7 +55,8 @@ public:
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
         bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
         const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
-        std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr);
+        std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr,
+        NasWaterfallSelection waterfall_selection = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -120,6 +121,7 @@ public:
         return frame.result(result, assignment, conditions(), read, context);
     }
     std::wstring_view waterfall_status() const noexcept;
+    void observe_waterfall_season(const SeasonReading& season) const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
                               surface_file = 8, stock_collision = 16 };
@@ -147,8 +149,13 @@ private:
     std::size_t populated_ = entry_count;
     NasShipyardArchive shipyard_ = NasShipyardArchive::unavailable;
     std::size_t waterfall_begin_ = entry_count;
-    bool waterfall_flowing_ = false;
-    mutable std::atomic<unsigned> waterfall_requests_{0};
+    bool waterfall_frozen() const noexcept;
+    NasWaterfallSelection waterfall_selection_ = nullptr;
+    std::optional<float> waterfall_authored_high_;
+    bool waterfall_startup_frozen_ = false;
+    mutable std::atomic<bool> waterfall_auto_frozen_{false};
+    mutable std::atomic<int> last_waterfall_root_{-1}; // -1 before the first level request
+    mutable std::atomic<unsigned> waterfall_dependencies_{0};
     std::array<std::vector<std::uint32_t>, 2> climate_grids_;
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
