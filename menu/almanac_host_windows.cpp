@@ -3,6 +3,9 @@
 
 #include "almanac_window_sink.hpp"
 #include "image_dispatch_slots_windows.hpp"
+#ifdef PYWEL_REGIONAL_SNOW
+#include "nas_snow_upload_windows.hpp"
+#endif
 #ifdef PYWEL_NAS_WATER_LIVE
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
@@ -49,7 +52,7 @@ struct Host {
     std::atomic_flag creating{};
     std::unique_ptr<WindowsImageDispatchSlots> controller_dispatch{};
     std::unique_ptr<WindowsImageDispatchSlots> window_dispatch{};
-    std::atomic<unsigned> logged{};
+    std::atomic<std::uint64_t> logged{};
 };
 using ControllerPoll = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
 std::atomic<ControllerPoll> previous_controller_poll{nullptr};
@@ -66,14 +69,15 @@ enum class RuntimeEvent : unsigned {
     renderer_ready, keyboard_attached, controller_sample, controller_captured, keyboard_opened,
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
-    river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision
+    river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
+    terrain_snow_copy
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::river_stock_collision) < 32);
+static_assert(static_cast<unsigned>(RuntimeEvent::terrain_snow_copy) < 64);
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
 #ifndef PYWEL_ALMANAC_HOST_REPLAY
-    const auto bit = 1u << static_cast<unsigned>(event);
+    const auto bit = std::uint64_t{1} << static_cast<unsigned>(event);
     if (!host || (host->logged.load(std::memory_order_relaxed) & bit)
         || (host->logged.fetch_or(bit, std::memory_order_relaxed) & bit)) {
         return;
@@ -719,6 +723,10 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
     if (scope && scope->kind == WrapperCall::present && receiver == scope->owner.chain) {
         auto& owner = scope->owner;
         const bool visible = owner.menu->input().visible();
+#ifdef PYWEL_REGIONAL_SNOW
+        if (nas_snow_copy_recorded())
+            log_runtime(RuntimeEvent::terrain_snow_copy, "Nas terrain snow copy recorded on game command list");
+#endif
 #ifdef PYWEL_NAS_WATER_LIVE
         if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {
             const auto requests = resources->startup_requests();

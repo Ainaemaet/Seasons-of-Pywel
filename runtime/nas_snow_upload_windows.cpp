@@ -1,0 +1,190 @@
+#define CINTERFACE
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "nas_snow_upload_windows.hpp"
+#include "d3d12_almanac_com.hpp"
+#include <MinHook.h>
+
+#include <atomic>
+#include <mutex>
+
+namespace pywel {
+namespace {
+
+using menu::d3d12::acquire_com;
+using menu::d3d12::ComOwner;
+constexpr UINT side = NasSnowTextureRows::side;
+constexpr UINT shades = 256, cells = side * side, pitch = shades * 4;
+constexpr UINT atlas_bytes = pitch * cells;
+constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr GUID atlas_key{0x4959d04c,0xe756,0x4f4d,{0x9e,0x87,0x55,0x27,0x4b,0xd1,0xe9,0x77}};
+using CopyMethod = decltype(ID3D12GraphicsCommandListVtbl::CopyTextureRegion);
+std::atomic<CopyMethod> forward_copy{};
+std::atomic<bool> recorded{};
+std::mutex atlas_mutex, install_mutex;
+thread_local bool inside_snow_copy = false;
+
+std::uint32_t stock_pixel(std::span<const std::uint32_t> stock, UINT cell) noexcept
+{
+    const auto row = climate_side - 1 - NasSnowTextureRows::top - cell / side;
+    return stock[row * climate_side + NasSnowTextureRows::left + cell % side];
+}
+
+// One immutable upload buffer per terrain texture. Its private COM reference
+// lives on the destination, so a later weather update or command-list reset
+// cannot overwrite or retire data still in use by an earlier submission.
+ComOwner<ID3D12Resource> upload_atlas(ID3D12Resource* target, std::span<const std::uint32_t> stock) noexcept
+{
+    const std::unique_lock lock(atlas_mutex, std::try_to_lock);
+    if (!lock) return {};
+    ID3D12Resource* existing = nullptr;
+    UINT size = sizeof(existing);
+    const auto lookup = target->lpVtbl->GetPrivateData(target, atlas_key, &size, &existing);
+    if (SUCCEEDED(lookup)) return ComOwner<ID3D12Resource>{existing};
+    if (lookup != DXGI_ERROR_NOT_FOUND) return {};
+
+    const auto device = menu::d3d12::device_of(target);
+    if (!device) return {};
+    D3D12_HEAP_PROPERTIES destination_heap{};
+    D3D12_HEAP_FLAGS flags{};
+    if (FAILED(target->lpVtbl->GetHeapProperties(target, &destination_heap, &flags))
+        || destination_heap.CreationNodeMask != 1 || destination_heap.VisibleNodeMask != 1) return {};
+    const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+        D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    const D3D12_RESOURCE_DESC buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, atlas_bytes, 1, 1, 1,
+        DXGI_FORMAT_UNKNOWN, {1,0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+    auto atlas = acquire_com<ID3D12Resource>([&](void** out) {
+        return device->lpVtbl->CreateCommittedResource(device.get(), &heap, D3D12_HEAP_FLAG_NONE, &buffer,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_ID3D12Resource, out);
+    });
+    if (!atlas) return {};
+    void* mapped = nullptr;
+    const D3D12_RANGE unread{};
+    if (FAILED(atlas->lpVtbl->Map(atlas.get(), 0, &unread, &mapped))) return {};
+    if (!mapped) {
+        atlas->lpVtbl->Unmap(atlas.get(), 0, &unread);
+        return {};
+    }
+    auto* bytes = static_cast<std::uint8_t*>(mapped);
+    for (UINT cell = 0; cell < cells; ++cell) {
+        const auto word = stock_pixel(stock, cell);
+        for (UINT red = 0; red < shades; ++red) {
+            *bytes++ = static_cast<std::uint8_t>(red);
+            *bytes++ = static_cast<std::uint8_t>(word >> 16);
+            *bytes++ = static_cast<std::uint8_t>(word >> 8);
+            *bytes++ = static_cast<std::uint8_t>(word);
+        }
+    }
+    const D3D12_RANGE written{0, atlas_bytes};
+    atlas->lpVtbl->Unmap(atlas.get(), 0, &written);
+    if (FAILED(target->lpVtbl->SetPrivateDataInterface(target, atlas_key,
+        reinterpret_cast<IUnknown*>(atlas.get())))) return {};
+    return atlas;
+}
+
+void STDMETHODCALLTYPE after_game_copy(ID3D12GraphicsCommandList* list,
+    const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+    const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box) noexcept
+{
+    const auto original = forward_copy.load(std::memory_order_acquire);
+    const auto named = inside_snow_copy ? 0 : nas_snow_texture_hint();
+    auto* target = nas_snow_write_target(dst, src, named);
+    if (!target) {
+        original(list, dst, x, y, z, src, box);
+        return;
+    }
+    inside_snow_copy = true;
+    original(list, dst, x, y, z, src, box);
+    const auto error = GetLastError();
+    auto rows = copy_nas_snow_texture_rows(named);
+    if (rows) limit_nas_snow_to_upload(*rows, x, y, z, src->PlacedFootprint.Footprint, box);
+    if (rows && record_nas_snow_copy(list, target, *rows, nas_snow_stock_grid()))
+        recorded.store(true, std::memory_order_relaxed);
+    inside_snow_copy = false;
+    SetLastError(error);
+}
+
+} // namespace
+
+ID3D12Resource* nas_snow_write_target(const D3D12_TEXTURE_COPY_LOCATION* dst,
+    const D3D12_TEXTURE_COPY_LOCATION* src, std::uintptr_t named) noexcept
+{
+    if (!named || !dst || reinterpret_cast<std::uintptr_t>(dst->pResource) != named ||
+        dst->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX || dst->SubresourceIndex != 0 ||
+        !src || !src->pResource || src->pResource == dst->pResource ||
+        src->Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) return nullptr;
+    return dst->pResource;
+}
+
+void limit_nas_snow_to_upload(NasSnowTextureRows& rows, UINT x, UINT y, UINT z,
+    const D3D12_SUBRESOURCE_FOOTPRINT& footprint, const D3D12_BOX* box) noexcept
+{
+    const auto area = box ? *box : D3D12_BOX{0,0,0,footprint.Width,footprint.Height,footprint.Depth};
+    if (z || x >= climate_side || y >= climate_side || area.front || area.back != 1 ||
+        area.left >= area.right || area.right > footprint.Width ||
+        area.top >= area.bottom || area.bottom > footprint.Height || !footprint.Depth ||
+        footprint.Format != format || area.right - area.left > climate_side - x ||
+        area.bottom - area.top > climate_side - y) {
+        rows.covered.reset();
+        return;
+    }
+    for (UINT i = 0; i < cells; ++i) {
+        const auto px = rows.left + i % side, py = rows.top + i / side;
+        if (px < x || px >= x + (area.right-area.left) || py < y || py >= y + (area.bottom-area.top))
+            rows.covered.reset(i);
+    }
+}
+
+bool record_nas_snow_copy(ID3D12GraphicsCommandList* list, ID3D12Resource* target,
+    const NasSnowTextureRows& rows, std::span<const std::uint32_t> stock) noexcept
+{
+    if (!list || !target || rows.covered.none() || stock.size() != climate_texels
+        || list->lpVtbl->GetType(list) != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
+    D3D12_RESOURCE_DESC desc{};
+    target->lpVtbl->GetDesc(target, &desc);
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width != climate_side
+        || desc.Height != climate_side || desc.DepthOrArraySize != 1 || desc.MipLevels != 1
+        || (desc.Format != format && desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS)
+        || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0) return false;
+    for (UINT i = 0; i < cells; ++i) {
+        if (!rows.covered[i]) continue;
+        const auto& c = rows.rgba[i];
+        const auto gba = (UINT{c[1]} << 16) | (UINT{c[2]} << 8) | c[3];
+        if (gba != (stock_pixel(stock,i) & 0xffffff)) return false;
+    }
+    const auto atlas = upload_atlas(target, stock);
+    if (!atlas) return false;
+    D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+    src.pResource = atlas.get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Footprint = {format, shades, cells, 1, pitch};
+    dst.pResource = target;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    for (UINT i = 0; i < cells; ++i) {
+        if (!rows.covered[i]) continue;
+        const UINT red = rows.rgba[i][0];
+        const D3D12_BOX pixel{red,i,0,red+1,i+1,1};
+        list->lpVtbl->CopyTextureRegion(list, &dst, static_cast<UINT>(rows.left) + i % side,
+            static_cast<UINT>(rows.top) + i / side, 0, &src, &pixel);
+    }
+    return true;
+}
+
+void observe_nas_snow_copies(ID3D12GraphicsCommandList* list) noexcept
+{
+    if (!list) return;
+    const std::lock_guard lock(install_mutex);
+    if (forward_copy.load(std::memory_order_acquire)) return;
+    auto* method = reinterpret_cast<void*>(list->lpVtbl->CopyTextureRegion);
+    void* original = nullptr;
+    if (MH_CreateHook(method, reinterpret_cast<void*>(after_game_copy), &original) != MH_OK) return;
+    forward_copy.store(reinterpret_cast<CopyMethod>(original), std::memory_order_release);
+    if (MH_EnableHook(method) != MH_OK) {
+        MH_RemoveHook(method);
+        forward_copy.store(nullptr, std::memory_order_release);
+    }
+}
+
+bool nas_snow_copy_recorded() noexcept { return recorded.load(std::memory_order_relaxed); }
+
+} // namespace pywel

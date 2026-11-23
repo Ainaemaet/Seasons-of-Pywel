@@ -58,6 +58,9 @@ private:
 };
 
 #if defined(_WIN32) && defined(PYWEL_REGIONAL_SNOW)
+// Fast rejection for unrelated graphics commands. Never dereference the hint.
+std::uint64_t nas_snow_texture_hint() noexcept;
+std::span<const std::uint32_t> nas_snow_stock_grid() noexcept;
 // The renderer supplies a resource it already owns. The captured game addresses
 // are compared by value only. This transfers neither COM ownership nor queue state.
 std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept;

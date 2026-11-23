@@ -50,6 +50,7 @@ std::optional<TimedFieldDay> field_day;
 constexpr std::uint64_t field_day_max_age_ms = 500;
 #ifdef PYWEL_REGIONAL_SNOW
 FieldSnowSession field_snow;
+std::atomic<std::uint64_t> snow_texture_hint{};
 void observe_field_snow(const TimedFieldDay& frame);
 #endif
 
@@ -101,6 +102,7 @@ extern "C" void __fastcall PywelObserveFieldClock(void* producer, float elapsed,
             field_day.reset();
 #ifdef PYWEL_REGIONAL_SNOW
             field_snow.clear();
+            snow_texture_hint.store(0, std::memory_order_relaxed);
 #endif
         }
     } catch (...) {
@@ -165,8 +167,13 @@ void observe_field_snow(const TimedFieldDay& frame)
     field_snow.update(frame.day, frame.updated_ms, selection.revision,
         selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt, stock,
         AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr);
-    if (field_snow.sample_time() != previous_time
-        && !is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr)) field_snow.clear();
+    if (field_snow.sample_time() != previous_time) {
+        if (!is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr))
+            field_snow.clear();
+        const auto target = field_snow.history() ? read_resident_climate_texture(
+            AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr) : std::nullopt;
+        snow_texture_hint.store(target ? target->resource : 0, std::memory_order_relaxed);
+    }
 }
 
 std::optional<float> surface_sample(std::uint64_t map, const WorldClimateGridLayout& grid,
@@ -283,6 +290,17 @@ bool install_hook(void* entry, void* detour, std::atomic<Callback>& original) no
 }  // namespace
 
 #ifdef PYWEL_REGIONAL_SNOW
+std::uint64_t nas_snow_texture_hint() noexcept
+{
+    return snow_texture_hint.load(std::memory_order_relaxed);
+}
+
+std::span<const std::uint32_t> nas_snow_stock_grid() noexcept
+{
+    const auto* catalog = published_climate_catalog();
+    return catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
+}
+
 std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept
 {
     if (!owned_resource || installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic)

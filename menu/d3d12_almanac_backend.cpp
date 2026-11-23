@@ -7,6 +7,9 @@
 
 #include "d3d12_almanac_backend.hpp"
 #include "d3d12_almanac_com.hpp"
+#ifdef PYWEL_REGIONAL_SNOW
+#include "nas_snow_upload_windows.hpp"
+#endif
 
 #include <cstring>
 #include <limits>
@@ -142,6 +145,9 @@ bool AlmanacD3D12Backend::prepare(std::uint64_t queue_address, std::uint64_t cha
     if (!commands || FAILED(commands->lpVtbl->Close(commands))) {
         return false;
     }
+#ifdef PYWEL_REGIONAL_SNOW
+    observe_nas_snow_copies(commands);
+#endif
     resources_ = std::move(next);
     return true;
 }
