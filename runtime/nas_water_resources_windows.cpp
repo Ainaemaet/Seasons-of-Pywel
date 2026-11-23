@@ -409,12 +409,14 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     catalog->shipyard_ = shipyard;
     const auto* fixed_ice = std::get_if<IceCover>(&ice);
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
-    auto stock_grid = (winter_for_texture || automatic_ice_season) && !climate.empty()
-        ? decode_climate_grid(climate) : std::nullopt;
+    // The field clock and snow renderer use the original grid even when the
+    // game reads its own DDS. Only the optional texture override needs two files.
+    if (auto grid = decode_climate_grid(climate)) catalog->climate_grids_[0] = std::move(*grid);
+    const auto& stock_grid = catalog->climate_grids_[0];
     const auto cover_at = [&](const std::array<float, 2>& position) -> std::optional<IceCover> {
         if (fixed_ice) return *fixed_ice;
-        if (!stock_grid || !automatic_ice_season) return std::nullopt;
-        auto high = sample_climate_day_high(*stock_grid, position[0], position[1]);
+        if (stock_grid.empty() || !automatic_ice_season) return std::nullopt;
+        auto high = sample_climate_day_high(stock_grid, position[0], position[1]);
         if (!high || !apply_season_to_day_high(*high, *automatic_ice_season, position)) return std::nullopt;
         return choose_auto_ice(automatic_ice_season->season, WaterKind::river, high);
     };
@@ -455,26 +457,26 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
         }
     }
 
-    if (winter_for_texture && !climate.empty()) {
+    if (winter_for_texture && !stock_grid.empty()) {
         std::vector<std::uint8_t> dds(climate.begin(), climate.end());
         for (unsigned variant = 0; variant < 2; ++variant) {
             // Exact rectangle and first-channel conversion of the player-tested
             // Nas Riverside DDS. Keep all other climate texels and channels.
-            if (variant == 1 && dds.size() == climate_dds_bytes) {
+            if (variant == 1) {
                 for (unsigned row = 307; row < 316; ++row) {
                     for (unsigned col = 125; col < 134; ++col) {
                         auto& high = dds[128 + 4 * (row * climate_side + col)];
                         high = static_cast<std::uint8_t>((std::max)(0, int(high) - 102));
                     }
                 }
+                auto grid = decode_climate_grid(dds);
+                if (!grid) break;
+                catalog->climate_grids_[1] = std::move(*grid);
             }
-            auto grid = variant == 0 ? std::move(stock_grid) : decode_climate_grid(dds);
-            if (!grid) break;
             const std::string name = variant ? "pywel/climate/nas-winter.dds" : "pywel/climate/nas-stock.dds";
             auto file = materialize(cache_directory, {name, dds});
             if (!file) break;
             catalog->entries_[next++] = {name, std::move(*file)};
-            catalog->climate_grids_[variant] = std::move(*grid);
         }
         if (next == entry_count + 2) {
             catalog->winter_for_texture_ = winter_for_texture;

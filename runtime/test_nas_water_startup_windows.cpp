@@ -576,6 +576,21 @@ int wmain(int argc, wchar_t** argv)
         return 1;
     }
     if (argc >= 8) {
+        // The clock-enabled build forwards the native DDS and still needs the
+        // decoded archive grid for regional snow, including with manual Thick ice.
+        const auto field = pywel::NasWaterResources::prepare(scratch / L"cache", inputs->pami,
+            inputs->meshinfo, inputs->prefab, inputs->climate, nullptr, pywel::IceCover::thick,
+            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe);
+        const auto stock = pywel::decode_climate_grid(read(argv[6]));
+        if (!field || !stock || stock->size() != pywel::climate_texels
+            || !std::ranges::equal(field->stock_climate_grid(), *stock)
+            || field->resolve("texture/climate_texture_1.dds")
+            || field->last_climate_request() != -1 || !field->resolve(pywel::nas_water_original_path)) {
+            std::fprintf(stderr, "Clock-build startup: expected %zu stock climate cells, got %zu.\n",
+                         pywel::climate_texels, field ? field->stock_climate_grid().size() : 0);
+            return 1;
+        }
+        std::puts("Clock-build startup supplied all 262144 stock climate cells and forwarded the native DDS with Thick ice.");
         if (!check_ice(*inputs, scratch / L"cache")) {
             std::fputs("Nas startup ice selection or authored resource routing differed.\n", stderr);
             return 1;

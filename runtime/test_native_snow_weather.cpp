@@ -2,6 +2,10 @@
 #include "climate_grid.hpp"
 #include "native_season_sampler.hpp"
 #include "nas_water_assets.hpp"
+#ifdef PYWEL_TEST_ARCHIVE_STARTUP
+#include "nas_water_startup_windows.hpp"
+#include "nas_water_resources_windows.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -161,7 +165,8 @@ void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitati
              <<" fully covered settlement texels at a fractional threshold. Thaw matched stock.\n";
 }
 
-void local_weather_route(Frame& f, const char* stock_path, const char* caps_path, SnowRenderTemperatures thresholds) {
+void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const char* caps_path,
+                         SnowRenderTemperatures thresholds, std::span<const std::uint32_t> stock_words) {
     constexpr std::uint64_t root=0x71000000, manager=0x73000000, weather=0x75000000, clock=0x76000000;
     constexpr std::uint64_t map=0x78000000, name=0x79000000, text=0x7a000000;
     constexpr char climate_name[] = "texture/climate_texture_1.dds";
@@ -251,8 +256,7 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
             {reinterpret_cast<const std::uint8_t*>(parts.data()),sizeof(parts)}}).value();
     };
     auto pack = RegionalSnow::start(time(0),0).value();
-    const auto stock=file(stock_path), caps=file(caps_path);
-    const auto stock_words=decode_climate_grid(stock).value();
+    const auto caps=file(caps_path);
     const ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
         512,512,1,0,0,2048,std::span(stock).subspan(128)};
     const std::vector<RegionClimate> regions(climate_texels,RegionClimate::temperate);
@@ -471,7 +475,7 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     check(pack.layers()[nas].depth==0 && pack.layers()[nas].ground_cover==0 && pack.layers()[hernand].depth==0,
           "local melt failed");
     const auto melted=render(560);
-    check(melted.cpu_words==stock_words && std::ranges::equal(melted.rgba_rows,std::span(stock).subspan(128)),
+    check(std::ranges::equal(melted.cpu_words, stock_words) && std::ranges::equal(melted.rgba_rows,stock.subspan(128)),
           "local thaw left stale CPU or render data");
     // At full cover a 1-ms thaw is smaller than one float ULP. A thousand
     // such observations must produce the same layers as a one-second update.
@@ -493,11 +497,27 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
 } // namespace
 
 int main(int argc,char** argv) {
+#ifdef PYWEL_TEST_ARCHIVE_STARTUP
+    check(argc==8,"expected snow fixtures, game root and scratch cache");
+#else
     check(argc==6,"expected native default quartet, stock DDS, cap map, retained snow and reference DDS");
+#endif
     Frame f;
     const auto t=verify_settings(f,argv[1]);
     const auto storm=verify_weather(f);
     replay(argv+2,t,storm);
-    local_weather_route(f,argv[2],argv[3],t);
+    const auto stock=file(argv[2]);
+#ifdef PYWEL_TEST_ARCHIVE_STARTUP
+    const auto inputs = load_nas_water_inputs(argv[6]);
+    check(inputs && inputs->climate == stock, "current archive climate differs from fixture");
+    const auto catalog = NasWaterResources::prepare(argv[7], inputs->pami, inputs->meshinfo, inputs->prefab,
+        inputs->climate, nullptr, IceCover::thick, inputs->waterfall ? &*inputs->waterfall : nullptr,
+        inputs->shipyard, inputs->wardrobe, []() noexcept { return std::optional{Season::winter}; });
+    check(catalog && catalog->stock_climate_grid().size() == climate_texels, "missing clock-build stock grid");
+    local_weather_route(f, stock, argv[3], t, catalog->stock_climate_grid());
+    std::cout << "Regional snow replay consumed the clock-build catalog from the private archive.\n";
+#else
+    local_weather_route(f,stock,argv[3],t,decode_climate_grid(stock).value());
+#endif
     std::cout<<"Native snow and precipitation checks passed.\n";
 }
