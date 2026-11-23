@@ -152,6 +152,22 @@ void verify_particle_route()
     }
     f.blocks[image+0xe9e6fa].pop_back();
     check(!matches(),"partial read qualified the rain helper");
+
+    const std::array<std::uint8_t,23> wind_entry{0x48,0x8b,0x41,0x60,0x41,0xb8,0x48,0,0,0,0x48,0x85,0xc0,
+        0x41,0xb9,0x60,0x01,0,0,0x48,0x8d,0x50,0x20};
+    const std::array<std::uint8_t,26> wind_inputs{0x49,0x8d,0x90,0xac,0x01,0,0,0x48,0x0f,0x44,0xd0,
+        0x49,0x8d,0x80,0x38,0x01,0,0,0x49,0x0f,0x44,0xc1,0x80,0x79,0x31,0};
+    const std::array<std::uint8_t,12> snow_consumer{0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
+    f.put(image+0x4147310,wind_entry);
+    f.put(image+0x4147336,wind_inputs);
+    f.put(image+0xe9e169,snow_consumer);
+    f.put(image+0x61c4340,60.0f);
+    f.put(image+0x61c42a8,20.0f);
+    f.put(image+0x61c42e8,30.0f);
+    const auto wind_matches = [&] { return matches_steam_26776744_heavy_snow_wind(image,Frame::read,&f); };
+    check(wind_matches(),"qualified snow wind consumer refused");
+    f.put(image+0x61c42a8,25.0f);
+    check(!wind_matches(),"different snow onset accepted");
 }
 
 void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitation storm) {
@@ -329,6 +345,42 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         f.put(weather+0x128,std::uint8_t{1});
         f.put(weather+0x16c,std::array{0.5f,0.0f});
         check(!projection(winter),"native snow was replaced without rain");
+        {
+            const auto xz=nas_water_authored_xz;
+            f.put(clock+0xc8,std::array{xz[0],100.0f,xz[1]});
+            f.put(weather,image+0x61378d0);
+            auto wind = [&](float speed, float extra) {
+                std::array<std::uint8_t,0x78> values{};
+                std::memcpy(values.data(),&speed,4);
+                std::memcpy(values.data()+0x74,&extra,4);
+                f.put(weather+0x138,values);
+            };
+            wind(18,2);
+            f.put(weather+0x16c,std::array{0.0f,0.88f});
+            projected=projection(winter);
+            check(projected && projected->amounts==LocalPrecipitation{0,0.88f}
+                  && projected->heavy_snow_wind==38.0f && !projection(summer),"cold storm did not reach heavy snow");
+            f.put(weather+0x16c,std::array{0.88f,0.0f});
+            projected=projection(winter);
+            check(projected && !projected->amounts && projected->heavy_snow_wind==38.0f,
+                  "native snowfall was replaced to drive the heavy effect");
+            wind(35,2);
+            check(projection(winter)->heavy_snow_wind==60.0f,"snow wind exceeded the stock ceiling");
+            wind(3,2);
+            check(!projection(winter),"still air was treated as a blizzard");
+            wind(18,2);
+            f.put(weather+0x16c,std::array{0.84f,0.0f});
+            check(!projection(winter),"weak snow invoked the heavy effect");
+            f.put(weather+0x16c,std::array{0.88f,0.0f});
+            f.change_on_second=weather+0x138; f.reads=0; f.change_byte=0; f.change_mask=1;
+            check(!projection(winter),"changing wind reading affected the storm");
+            f.change_on_second=0;
+            f.put(weather,image+0x61378d8);
+            check(!projection(winter),"an unrelated component affected the storm");
+            f.put(weather,image+0x61378d0);
+            locate(xz[0],xz[1]);
+            std::cout<<"Heavy snow replay passed for converted rain and native snow, weak storms, changed wind and the stock ceiling.\n";
+        }
         f.put(weather+0x16c,std::array{1.0f,0.5f});
         std::fill(mild.begin(), mild.end(), 100u<<24);
         check(!projection(winter),"stock freezing terrain was reinterpreted");

@@ -151,6 +151,24 @@ LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
             std::clamp(f.snow_rain[0] * scale, 0.0f, 1.0f)};
 }
 
+std::optional<float> heavy_snow_wind(const Reader& reader, std::uint64_t image, const WeatherFrame& frame) noexcept {
+    const auto read = [&]() -> std::optional<std::array<float,2>> {
+        std::uint64_t table{};
+        std::array<std::uint8_t,0x78> values{};
+        if (!reader.copy(frame.weather, 0, table) || table != image + 0x61378d0
+            || !reader.copy(frame.weather, 0x138, values)) return {};
+        return std::array{native_bytes::value_at<float>(values,0),native_bytes::value_at<float>(values,0x74)};
+    };
+    const auto input = read();
+    if (!input || input != read() || copy_weather(reader, image, true) != frame) return {};
+    const auto [wind, authored_boost] = *input;
+    if (!(wind > 0 && wind <= 60) || !std::isfinite(authored_boost)) return {};
+    const float stock = std::clamp(wind + authored_boost, 0.0f, 60.0f);
+    const float blizzard = std::clamp(2 * wind + authored_boost, 0.0f, 60.0f);
+    if (blizzard <= stock || blizzard <= 20.0f) return {}; // The stock emitter has a 20-unit onset.
+    return blizzard;
+}
+
 } // namespace
 
 bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
@@ -186,6 +204,25 @@ bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, Precipit
     });
 }
 
+bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+    const Reader reader{read, context};
+    constexpr std::array<std::uint8_t,23> wind_entry{
+        0x48,0x8b,0x41,0x60,0x41,0xb8,0x48,0,0,0,0x48,0x85,0xc0,0x41,0xb9,0x60,0x01,0,0,0x48,0x8d,0x50,0x20};
+    constexpr std::array<std::uint8_t,26> wind_inputs{
+        0x49,0x8d,0x90,0xac,0x01,0,0,0x48,0x0f,0x44,0xd0,0x49,0x8d,0x80,0x38,0x01,0,0,0x49,0x0f,0x44,0xc1,
+        0x80,0x79,0x31,0};
+    constexpr std::array<std::uint8_t,12> snow_consumer{
+        0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
+    const auto matches = [&](std::uint32_t rva, auto expected) {
+        auto observed = expected;
+        return reader.copy(image, rva, observed) && observed == expected;
+    };
+    return matches(steam_26776744_weather_effect_wind, wind_entry)
+        && matches(0x4147336, wind_inputs)
+        && matches(steam_26776744_heavy_snow_wind_return-12, snow_consumer)
+        && matches(0x61c4340, 60.0f) && matches(0x61c42a8, 20.0f) && matches(0x61c42e8, 30.0f);
+}
+
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
     const SeasonReading& season) noexcept {
@@ -193,11 +230,18 @@ std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild b
     const auto f = stable_weather(build, image, read, context, true);
     if (!f || f->direct) return {};
     auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
-    if (!high || *high <= 0 || !apply_season_to_day_high(*high, season, f->xz) || *high > 0) return {};
-    const auto amounts = precipitation(*f);
-    if (amounts.rain <= 0) return {};
-    // Use the stronger of the stock channels to avoid doubling an existing storm.
-    return ParticleWeather{f->manager, {0, std::max(amounts.rain, amounts.snow)}};
+    if (!high) return {};
+    const bool native_above_freezing = *high > 0;
+    if (!apply_season_to_day_high(*high, season, f->xz) || *high > 0) return {};
+    auto amounts = precipitation(*f);
+    const bool convert_rain = native_above_freezing && amounts.rain > 0;
+    if (convert_rain) {
+        // Use the stronger of the stock channels to avoid doubling an existing storm.
+        amounts = {0, std::max(amounts.rain, amounts.snow)};
+    }
+    const auto wind = amounts.snow >= 0.85f ? heavy_snow_wind(Reader{read, context}, image, *f) : std::nullopt;
+    if (!convert_rain && !wind) return {};
+    return ParticleWeather{f->manager, convert_rain ? std::optional{amounts} : std::nullopt, wind};
 }
 
 std::optional<LocalPrecipitation> read_local_precipitation(
