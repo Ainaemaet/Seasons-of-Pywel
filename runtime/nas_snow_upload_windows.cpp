@@ -19,8 +19,10 @@ constexpr UINT atlas_bytes = pitch * cells;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr GUID atlas_key{0x4959d04c,0xe756,0x4f4d,{0x9e,0x87,0x55,0x27,0x4b,0xd1,0xe9,0x77}};
 using CopyMethod = decltype(ID3D12GraphicsCommandListVtbl::CopyTextureRegion);
+using BarrierMethod = decltype(ID3D12GraphicsCommandListVtbl::ResourceBarrier);
 std::atomic<CopyMethod> forward_copy{};
-std::atomic<bool> recorded{};
+std::atomic<BarrierMethod> forward_barrier{};
+std::atomic<bool> recorded{}, shader_refresh_recorded{};
 std::mutex atlas_mutex, install_mutex;
 thread_local bool inside_snow_copy = false;
 
@@ -104,6 +106,37 @@ void STDMETHODCALLTYPE after_game_copy(ID3D12GraphicsCommandList* list,
     SetLastError(error);
 }
 
+void STDMETHODCALLTYPE before_shader_read(ID3D12GraphicsCommandList* list,
+    UINT count, const D3D12_RESOURCE_BARRIER* barriers) noexcept
+{
+    const auto original = forward_barrier.load(std::memory_order_acquire);
+    const auto named = inside_snow_copy ? 0 : nas_snow_texture_hint();
+    if (auto* target = nas_snow_shader_target(count, barriers, named)) {
+        const auto error = GetLastError();
+        inside_snow_copy = true;
+        const auto rows = copy_nas_snow_texture_rows(named);
+        if (rows && record_nas_snow_copy(list, target, *rows, nas_snow_stock_grid()))
+            shader_refresh_recorded.store(true, std::memory_order_relaxed);
+        inside_snow_copy = false;
+        SetLastError(error);
+    }
+    original(list, count, barriers);
+}
+
+template<class Method>
+void observe_method(Method entry, Method observer, std::atomic<Method>& forward) noexcept
+{
+    if (!entry || forward.load(std::memory_order_acquire)) return;
+    auto* method = reinterpret_cast<void*>(entry);
+    void* original = nullptr;
+    if (MH_CreateHook(method, reinterpret_cast<void*>(observer), &original) != MH_OK) return;
+    forward.store(reinterpret_cast<Method>(original), std::memory_order_release);
+    if (MH_EnableHook(method) != MH_OK) {
+        MH_RemoveHook(method);
+        forward.store(nullptr, std::memory_order_release);
+    }
+}
+
 } // namespace
 
 ID3D12Resource* nas_snow_write_target(const D3D12_TEXTURE_COPY_LOCATION* dst,
@@ -114,6 +147,28 @@ ID3D12Resource* nas_snow_write_target(const D3D12_TEXTURE_COPY_LOCATION* dst,
         !src || !src->pResource || src->pResource == dst->pResource ||
         src->Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) return nullptr;
     return dst->pResource;
+}
+
+ID3D12Resource* nas_snow_shader_target(UINT count, const D3D12_RESOURCE_BARRIER* barriers,
+    std::uintptr_t named) noexcept
+{
+    if (!named || !barriers) return nullptr;
+    ID3D12Resource* target = nullptr;
+    constexpr UINT shader_states = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+        | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    for (UINT i = 0; i < count; ++i) {
+        const auto& barrier = barriers[i];
+        // Preserve alias and ordering dependencies in mixed batches.
+        if (barrier.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) return nullptr;
+        const auto& step = barrier.Transition;
+        if (reinterpret_cast<std::uintptr_t>(step.pResource) != named) continue;
+        if (target || barrier.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE
+            || (step.Subresource != 0 && step.Subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES)
+            || step.StateBefore != D3D12_RESOURCE_STATE_COPY_DEST
+            || !step.StateAfter || (static_cast<UINT>(step.StateAfter) & ~shader_states)) return nullptr;
+        target = step.pResource;
+    }
+    return target;
 }
 
 void limit_nas_snow_to_upload(NasSnowTextureRows& rows, UINT x, UINT y, UINT z,
@@ -174,17 +229,11 @@ void observe_nas_snow_copies(ID3D12GraphicsCommandList* list) noexcept
 {
     if (!list) return;
     const std::lock_guard lock(install_mutex);
-    if (forward_copy.load(std::memory_order_acquire)) return;
-    auto* method = reinterpret_cast<void*>(list->lpVtbl->CopyTextureRegion);
-    void* original = nullptr;
-    if (MH_CreateHook(method, reinterpret_cast<void*>(after_game_copy), &original) != MH_OK) return;
-    forward_copy.store(reinterpret_cast<CopyMethod>(original), std::memory_order_release);
-    if (MH_EnableHook(method) != MH_OK) {
-        MH_RemoveHook(method);
-        forward_copy.store(nullptr, std::memory_order_release);
-    }
+    observe_method<CopyMethod>(list->lpVtbl->CopyTextureRegion, after_game_copy, forward_copy);
+    observe_method<BarrierMethod>(list->lpVtbl->ResourceBarrier, before_shader_read, forward_barrier);
 }
 
 bool nas_snow_copy_recorded() noexcept { return recorded.load(std::memory_order_relaxed); }
+bool nas_snow_shader_refresh_recorded() noexcept { return shader_refresh_recorded.load(std::memory_order_relaxed); }
 
 } // namespace pywel

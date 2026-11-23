@@ -70,9 +70,9 @@ enum class RuntimeEvent : unsigned {
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
     river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
-    terrain_snow_copy
+    terrain_snow_copy, terrain_shader_refresh
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::terrain_snow_copy) < 64);
+static_assert(static_cast<unsigned>(RuntimeEvent::terrain_shader_refresh) < 64);
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
@@ -726,6 +726,8 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
 #ifdef PYWEL_REGIONAL_SNOW
         if (nas_snow_copy_recorded())
             log_runtime(RuntimeEvent::terrain_snow_copy, "Nas terrain snow copy recorded on game command list");
+        if (nas_snow_shader_refresh_recorded())
+            log_runtime(RuntimeEvent::terrain_shader_refresh, "Nas terrain snow recorded before transition to shader read");
 #endif
 #ifdef PYWEL_NAS_WATER_LIVE
         if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {

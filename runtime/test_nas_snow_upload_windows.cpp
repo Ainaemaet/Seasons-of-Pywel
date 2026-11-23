@@ -116,6 +116,38 @@ void run(const char* dds)
     dst.SubresourceIndex = 1;
     check(!nas_snow_write_target(&dst,&src,named), "different subresource");
 
+    D3D12_RESOURCE_BARRIER transition{};
+    transition.Transition = {&texture, 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    auto other = transition;
+    other.Transition.pResource = &upload;
+    std::array batch{other,transition,other};
+    const auto target = [&]{ return nas_snow_shader_target(static_cast<UINT>(batch.size()),batch.data(),named); };
+    check(target()==&texture, "terrain transition in batch");
+    auto& step = batch[1];
+    step.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    step.Transition.StateAfter |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    check(target()==&texture, "whole texture going to both shader stages");
+    step.Transition.Subresource = 1;
+    check(!target(), "other mip admitted");
+    step = transition;
+    step.Flags = D3D12_RESOURCE_BARRIER_FLAG_END_ONLY;
+    check(!target(), "split transition admitted");
+    step = transition;
+    step.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    check(!target(), "assumed writable state");
+    step = transition;
+    step.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    check(!target(), "non-shader use admitted");
+    step = transition;
+    batch[2] = transition;
+    check(!target(), "multiple transitions for the named target");
+    batch[2].Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+    check(!target(), "aliasing batch reordered");
+    batch[2].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    check(!target(), "ordering barrier bypassed");
+    batch.fill(other);
+    check(!target(), "unrelated texture admitted");
+
     NasSnowTextureRows rows{};
     constexpr std::array<UINT,4> cells{0, 1, 40, 80};
     for (const auto i : cells) {
