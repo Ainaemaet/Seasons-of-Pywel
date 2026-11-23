@@ -59,7 +59,7 @@ private:
     std::optional<FieldClockInstant> sample_time_;
     std::uint64_t generation_{}, last_frame_ms_{}, last_sample_ms_{}, ordinal_{}, revision_{};
     std::bitset<NasSnowTextureRows::cells> observed_;
-    std::bitset<NasSnowTextureRows::cells> blanket_, blanket_footprint_;
+    std::bitset<NasSnowTextureRows::cells> blanket_, restoration_footprint_;
     std::array<std::uint8_t, NasSnowTextureRows::cells> display_{};
     ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};

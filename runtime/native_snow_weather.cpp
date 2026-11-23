@@ -178,8 +178,8 @@ void FieldSnowSession::clear() noexcept {
     ordinal_ = 0;
     observed_.reset();
     blanket_.reset();
-    // The game may reuse its terrain texture across field resets. Keep the
-    // footprint so the next valid field can restore those pixels from stock.
+    // Keep the terrain restoration footprint across resets. A replacement
+    // field can reuse the texture without uploading the original pixels again.
     display_map_ = display_words_ = 0;
 }
 
@@ -218,7 +218,7 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
     revision_ = revision;
     const bool terrain_known = elevations.size() == climate_texels;
-    if (!history_ && (observation || (f && terrain_known && (season->season == Season::winter || blanket_footprint_.any()))))
+    if (!history_ && f && (observation || restoration_footprint_.any() || (terrain_known && season->season == Season::winter)))
         history_ = RegionalSnow::start(*time, 0);
     if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace) && f && season
         && std::isfinite(season->temperature_shift_c)) {
@@ -232,15 +232,17 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
                 const float baseline = terrain_known ? winter_blanket(*season, elevations[cell]) : 0;
                 if (baseline > 0) {
                     blanket_.set(i);
-                    blanket_footprint_.set(i);
+                    restoration_footprint_.set(i);
                 }
-                if (!observed_[i] && !blanket_footprint_[i]) continue;
+                if (!observed_[i] && !restoration_footprint_[i]) continue;
                 auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
                     season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), depth_caps[i]);
                 if (!layers) continue;
                 // Baseline winter cover follows the calendar. Only actual snowfall feeds the weather history.
                 layers->ground_cover = std::max(layers->ground_cover, baseline);
-                display_[i] = snow_display_channel(static_cast<std::uint8_t>(stock[cell] >> 24), *layers, *thresholds);
+                const auto stock_red = static_cast<std::uint8_t>(stock[cell] >> 24);
+                display_[i] = snow_display_channel(stock_red, *layers, *thresholds);
+                if (display_[i] != stock_red) restoration_footprint_.set(i);
             }
             display_map_ = f->map;
             display_words_ = f->words;
@@ -284,7 +286,7 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
     std::uint64_t image, NativeRangeReader read, void* context) const noexcept {
     if (!owned_resource || !display_map_ || !display_words_ || revision != revision_
         || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
-        || (observed_.none() && blanket_footprint_.none())) return {};
+        || (observed_.none() && restoration_footprint_.none())) return {};
     const auto target = read_resident_climate_texture(build,image,read,context);
     if (!target || target->resource != owned_resource || target->world != display_world_) return {};
     const auto weather = stable_weather(build,image,read,context,true);
@@ -292,7 +294,7 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
         || weather->map != display_map_ || weather->words != display_words_) return {};
     NasSnowTextureRows rows{};
     for (std::size_t i = 0; i < rows.rgba.size(); ++i) {
-        if (!observed_[i] && !blanket_footprint_[i]) continue;
+        if (!observed_[i] && !restoration_footprint_[i]) continue;
         const auto col = i % rows.side;
         const auto output = (rows.side - 1 - i / rows.side) * rows.side + col;
         const auto file_row = rows.top + output / rows.side;

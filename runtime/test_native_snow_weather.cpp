@@ -13,9 +13,11 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 namespace {
 using namespace pywel;
@@ -27,6 +29,18 @@ std::vector<std::uint8_t> file(const char* name) {
     std::ifstream input(name, std::ios::binary);
     check(input.good(), "missing fixture");
     return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void write_terrain_replay(const std::string& path, std::initializer_list<const NasSnowTextureRows*> frames) {
+    std::ofstream replay(path,std::ios::binary);
+    for (const auto* rows : frames) {
+        for (std::size_t i=0;i<rows->rgba.size();++i) {
+            replay.put(rows->covered[i] ? 1 : 0);
+            replay.write(reinterpret_cast<const char*>(rows->rgba[i].data()),4);
+        }
+    }
+    replay.close();
+    check(replay.good(),"could not save the software-renderer replay");
 }
 
 struct Frame {
@@ -425,6 +439,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         for (const auto [col,row,cap] : std::array<SnowSite,9>{{
                  {129,200,25}, {130,200,50}, {123,207,0}, {117,209,75}, {117,210,100},
                  {122,199,0}, {120,199,25}, {131,206,0}, {131,208,25}}}) {
+            session = FieldSnowSession{}; // Each single-site survey starts with a fresh terrain texture.
             const float east = (static_cast<float>(col)-255.5f)*80;
             const float north = (static_cast<float>(row)-255.5f)*80;
             const auto cell = row*climate_side+col;
@@ -459,8 +474,8 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             check(session.history()->layers()[cell].ground_cover==0
                   && std::abs(query(east,north,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
                   "complete Summer thaw retained a display adjustment");
-            session.clear();
         }
+        session = FieldSnowSession{};
         locate((132.0f-255.5f)*80,(210.0f-255.5f)*80);
         frame(245000,0,stock_words);
         check(!session.history() && !texture(245000),"unused corner of terrain rectangle acquired snow");
@@ -561,18 +576,58 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(day(1).rgba==peak.rgba,"one-day Winter missed the lowlands");
         check(std::ranges::none_of(session.history()->layers(),[](auto v){return v.ground_cover || v.depth;}),
               "dry Winter produced precipitation history");
-        if (renderer_replay) {
-            std::ofstream replay_rows(renderer_replay,std::ios::binary);
-            for (const auto* rows : {&peak,&late,&spring}) {
-                for (std::size_t i=0;i<rows->rgba.size();++i) {
-                    replay_rows.put(rows->covered[i] ? 1 : 0);
-                    replay_rows.write(reinterpret_cast<const char*>(rows->rgba[i].data()),4);
-                }
-            }
-            replay_rows.close();
-            check(replay_rows.good(),"could not save the software-renderer replay");
-        }
+        if (renderer_replay) write_terrain_replay(renderer_replay,{&peak,&late,&spring});
         std::cout<<"Dry Winter blanket passed at 246 cells: elevation changeover, fixed seasons, CPU/render agreement and stock thaw.\n";
+    }
+    if (!elevations.empty()) {
+        // Late in this eight-day Winter the retreating snowline is above the Nas lowland.
+        // Its locally fallen snow can nevertheless reach the resident terrain texture.
+        for (const bool with_heights : {true, false}) {
+            FieldSnowSession session;
+            RegisteredFieldDay field{{1,2,3,4,5},6,3,6,0};
+            CalendarSettings calendar;
+            calendar.first_season = Season::winter;
+            calendar.season_days = {30,30,30,8};
+            calendar.changeover_days = 4;
+            unsigned revision = 1;
+            auto advance = [&](unsigned minute, std::uint64_t wall) {
+                field.millisecond_of_day = minute*60000;
+                session.update(field,wall,revision,read_calendar(calendar,field.day),stock_words,build,image,
+                               Frame::read,&f,SnowPace::normal,with_heights ? elevations : std::span<const std::uint16_t>{});
+            };
+            auto rows_at = [&](std::uint64_t wall) {
+                return session.texture_rows(resource,revision,wall,stock_words,build,image,Frame::read,&f);
+            };
+            locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+            f.put(weather+0x16c,std::array{1.0f,0.5f});
+            advance(0,0);
+            constexpr unsigned file_row = 511-200;
+            constexpr auto pixel = (file_row-NasSnowTextureRows::top)*NasSnowTextureRows::side+128-NasSnowTextureRows::left;
+            const auto stock_pixel = stock.subspan(128+4*(file_row*512+128),4);
+            const auto dry = rows_at(0).value();
+            check(dry.covered[pixel] && std::ranges::equal(dry.rgba[pixel],stock_pixel),"wet replay began with blanket at Nas");
+            for (unsigned minute=1; minute<=120; ++minute) advance(minute,250*minute);
+            const auto wet = rows_at(30000).value();
+            check(wet.covered[pixel] && wet.rgba[pixel][0]<stock_pixel[0]
+                  && session.history()->layers()[nas].ground_cover>0,"precipitation did not reach lowland terrain");
+
+            ++field.registration;
+            ++revision;
+            calendar.fixed_season = Season::summer;
+            locate((140.0f-255.5f)*80,(210.0f-255.5f)*80);
+            advance(120,30250);
+            const auto reset = rows_at(30250);
+            if (renderer_replay && with_heights && reset) {
+                write_terrain_replay(std::string(renderer_replay)+".wet-reset",{&wet,&*reset});
+            }
+            check(reset && reset->covered[pixel] && std::ranges::equal(reset->rgba[pixel],stock_pixel),
+                  "reused terrain lost the stock restore for precipitation-only Nas snow after field replacement");
+            check(session.history()->layers()[nas].ground_cover==0 && !session.position_sample(),
+                  "the replacement field inherited old weather or reported a Nas visit");
+            check(!session.snow_sample(map,0x7b000000,revision,30250,stock_words,-10200,-4440,25,29),
+                  "terrain restoration replaced the new field's seasonal temperature");
+        }
+        std::cout<<"Precipitation-only Nas cover restored after field replacement away from the river, with and without elevation data.\n";
     }
     auto render = [&](unsigned minute) {
         return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();
@@ -635,7 +690,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
 }
 } // namespace
 
-int main(int argc,char** argv) {
+int main(int argc,char** argv) try {
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
     check(argc>=8 && argc<=10,"expected snow fixtures, game root, scratch cache and optional terrain reference and replay path");
 #else
@@ -668,4 +723,8 @@ int main(int argc,char** argv) {
     local_weather_route(f,stock,argv[3],t,decode_climate_grid(stock).value());
 #endif
     std::cout<<"Native snow and precipitation checks passed.\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }
