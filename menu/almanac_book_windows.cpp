@@ -668,8 +668,8 @@ struct AlmanacBook::View {
                 std::swprintf(local, std::size(local), L"%ls  \u00b7  %.1f \u00b0C daily high%ls",
                               conditions, field_weather->day_high, ground);
 #ifdef PYWEL_SEASONAL_PRECIPITATION
-                // The reading describes the source weather, before seasonal particle selection.
-                canvas->text(L"Weather source", box(424, 18, 160, 23), Text::caption, muted);
+                const auto label = field_weather->projected_precipitation ? L"Seasonal weather estimate" : L"Weather source";
+                canvas->text(label, box(424, 18, 280, 23), Text::caption, muted);
 #endif
                 canvas->text(local, box(424, 45, 552, 34), Text::caption, muted);
             }

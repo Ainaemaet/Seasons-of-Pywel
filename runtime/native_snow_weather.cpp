@@ -151,6 +151,13 @@ LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
             std::clamp(f.snow_rain[0] * scale, 0.0f, 1.0f)};
 }
 
+std::optional<LocalPrecipitation> convert_rain_to_snow(
+    LocalPrecipitation source, float native_high, float seasonal_high) noexcept {
+    if (!(native_high > 0 && seasonal_high <= 0 && source.rain > 0)) return {};
+    // Use the stronger of the stock channels to avoid doubling a storm.
+    return LocalPrecipitation{0, std::max(source.rain, source.snow)};
+}
+
 struct WindInput {
     float authored, boost, fallback;
     bool operator==(const WindInput&) const = default;
@@ -326,14 +333,11 @@ std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild b
     if (!f || f->direct) return {};
     auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
     if (!high) return {};
-    const bool native_above_freezing = *high > 0;
+    const float native_high = *high;
     if (!apply_season_to_day_high(*high, season, f->xz)) return {};
-    auto amounts = precipitation(*f);
-    const bool convert_rain = *high <= 0 && native_above_freezing && amounts.rain > 0;
-    if (convert_rain) {
-        // Use the stronger of the stock channels to avoid doubling an existing storm.
-        amounts = {0, std::max(amounts.rain, amounts.snow)};
-    }
+    const auto source = precipitation(*f);
+    const auto replacement = convert_rain_to_snow(source, native_high, *high);
+    const auto amounts = replacement.value_or(source);
     const Reader reader{read, context};
     const auto percent = local_wind_percent(wind_settings, regions.size() == climate_texels ? regions[f->cell] : 0);
     const bool strong_snow = *high <= 0 && amounts.snow >= 0.85f;
@@ -347,8 +351,8 @@ std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild b
         const float storm_speed = climate_wind->speed(2*multiplier);
         if (strong_snow && storm_speed > scaled && storm_speed > 20) wind = storm_speed;
     }
-    if (!convert_rain && !wind && !regional) return {};
-    return ParticleWeather{f->manager, convert_rain ? std::optional{amounts} : std::nullopt,
+    if (!replacement && !wind && !regional) return {};
+    return ParticleWeather{f->manager, replacement,
         wind, wind ? storm_fog(reader, *f, *wind) : std::nullopt, regional};
 }
 
@@ -403,7 +407,7 @@ void FieldSnowSession::clear() noexcept {
 bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
     const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, SnowPace pace,
-    std::span<const std::uint16_t> elevations) {
+    std::span<const std::uint16_t> elevations, bool seasonal_precipitation) {
     if (field_ && (field_->route != field.route || field_->field_index != field.field_index
         || field_->registration != field.registration || wall_ms - last_frame_ms_ > 500
         || field.day < field_->day
@@ -426,10 +430,13 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (season && stock.size() == climate_texels) {
         f = stable_weather(build, image, read, context, true);
         if (f) {
-            auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
+            const auto native_high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
+            auto high = native_high;
             if (high && apply_season_to_day_high(*high, *season, f->xz)) {
                 const auto local = precipitation(*f);
-                weather_ = SeasonalFieldWeather{local, *high, {}};
+                const auto projected = seasonal_precipitation && !f->direct
+                    ? convert_rain_to_snow(local, *native_high, *high) : std::nullopt;
+                weather_ = SeasonalFieldWeather{projected.value_or(local), *high, {}, projected.has_value()};
                 weather_world_ = *f;
                 observation = LocalSnowReading{f->cell, *high, std::max(local.rain, local.snow),
                     f->clock, f->map, f->words, f->weather, snow_patch_cell(f->cell).has_value()};

@@ -67,6 +67,7 @@ struct SeasonalFieldWeather {
     LocalPrecipitation precipitation;
     float day_high;
     std::optional<SeasonalGroundSnow> ground;
+    bool projected_precipitation{};
 };
 
 // Supply the build identified by the host and a bounded, read-only provider.
@@ -97,7 +98,8 @@ public:
     bool update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t calendar_revision,
         const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
         AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context,
-        SnowPace pace = SnowPace::normal, std::span<const std::uint16_t> elevations = {});
+        SnowPace pace = SnowPace::normal, std::span<const std::uint16_t> elevations = {},
+        bool seasonal_precipitation = false);
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
     const std::optional<NasSnowPosition>& position_sample() const noexcept { return position_; }

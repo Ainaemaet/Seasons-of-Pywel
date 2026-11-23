@@ -374,6 +374,27 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         auto projected=projection(winter);
         check(projected && projected->manager==manager && projected->amounts==LocalPrecipitation{0,0.4f},
               "seasonal cooling lost the altitude-faded rain strength");
+        const auto active = read_steam_26776744_weather_layer(image,Frame::read,&f).value();
+        const auto caption = [&](const SeasonReading& season, bool presentation) {
+            FieldSnowSession session;
+            const RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
+            session.update(field,0,5,season,mild,build,image,Frame::read,&f,SnowPace::normal,{},presentation);
+            return session.nearby_weather(active,5,0).value();
+        };
+        const auto winter_caption = caption(winter,true);
+        const auto summer_caption = caption(summer,true);
+        const auto stock_caption = caption(winter,false);
+        check(winter_caption.projected_precipitation && winter_caption.precipitation == *projected->amounts,
+              "Almanac weather estimate disagreed with projected snowfall");
+        check(!summer_caption.projected_precipitation && summer_caption.precipitation == LocalPrecipitation{0.4f,0}
+              && !stock_caption.projected_precipitation && stock_caption.precipitation == summer_caption.precipitation,
+              "Almanac overrode the warm or unhooked weather source");
+        f.put(manager+0x31,std::uint8_t{1});
+        const auto direct_caption = caption(winter,true);
+        check(!direct_caption.projected_precipitation && direct_caption.precipitation == LocalPrecipitation{0.8f,0},
+              "Almanac converted direct authored rain");
+        f.put(manager+0x31,std::uint8_t{0});
+        std::cout<<"Almanac seasonal estimate matched the projected snowfall; direct, unhooked and warm weather displayed source conditions.\n";
         check(!projection(summer) && !project(winter, AlmanacGameBuild::steam_26636972),
               "summer or a foreign build changed stock precipitation");
         f.put(weather+0x16c,std::array{1.0f,0.8f});

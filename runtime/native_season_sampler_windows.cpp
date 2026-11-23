@@ -296,11 +296,16 @@ void observe_field_snow(const TimedFieldDay& frame)
     const auto season = selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt;
     if (catalog && season) catalog->observe_waterfall_season(*season);
     const auto stock = catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+    const bool project_precipitation = particle_weather_installed.load(std::memory_order_acquire);
+#else
+    constexpr bool project_precipitation = false;
+#endif
     if (field_snow.update(frame.day, frame.updated_ms, selection.revision,
         season, stock,
         AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr,
         selection.settings ? selection.settings->snow_pace : SnowPace::normal,
-        catalog ? catalog->terrain_elevations() : std::span<const std::uint16_t>{})) {
+        catalog ? catalog->terrain_elevations() : std::span<const std::uint16_t>{}, project_precipitation)) {
         if (!is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr))
             field_snow.clear();
         const auto target = field_snow.history() ? read_resident_climate_texture(
