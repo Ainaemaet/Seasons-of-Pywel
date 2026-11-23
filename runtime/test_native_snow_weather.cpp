@@ -309,6 +309,61 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     }
     std::cout<<"Remote and local warm melt agreed at all three paces in rain and dry weather at millisecond cadence.\n";
     {
+        // One 80-unit cell has a cold center and a warm eastern edge. Keep
+        // the storm, field and calendar identical on all three approaches.
+        const float cx = (128.0f - 255.5f) * 80;
+        const float cz = (200.0f - 255.5f) * 80;
+        std::vector<std::uint32_t> gradient(climate_texels, 110u << 24);
+        gradient[nas+1] = 206u << 24;
+        const SeasonReading spring{Season::spring, Season::spring, std::nullopt, 1.0f, 0.0f};
+        auto one_hour = [&](float x, float z, const SeasonReading& season, std::span<const std::uint32_t> grid) {
+            locate(x,z);
+            FieldSnowSession session;
+            RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
+            for (unsigned minute=0; minute<=60; ++minute) {
+                field.millisecond_of_day=minute*60000;
+                session.update(field,minute*250,1,season,grid,build,image,Frame::read,&f,SnowPace::normal);
+            }
+            return session;
+        };
+        for (const auto [dx, expected] : std::array{std::pair{0.f,0.2f}, std::pair{16.f,0.1f}, std::pair{32.f,0.f}}) {
+            check(climate_cell_at(cx+dx,cz)==nas,"gradient fixture left the target cell");
+            const auto session=one_hour(cx+dx,cz,spring,gradient);
+            check(session.history() && std::abs(session.history()->layers()[nas].depth-expected)<1e-6f
+                  && std::abs(session.history()->layers()[nas].ground_cover-expected*2.5f)<1e-6f,
+                  "field snow used one temperature across a sloping climate cell");
+            const auto rows=session.texture_rows(resource,1,15000,gradient,build,image,Frame::read,&f);
+            constexpr auto pixel=(511-200-NasSnowTextureRows::top)*NasSnowTextureRows::side+128-NasSnowTextureRows::left;
+            const float cover=expected*2.5f;
+            check(rows && rows->covered[pixel] && rows->rgba[pixel][0]==snow_display_channel(110,{0,cover},thresholds)
+                  && session.nearby_ground(1,15000)==SeasonalGroundSnow{static_cast<std::uint8_t>(cover*255+0.5f),0},
+                  "gradient snowpack did not reach the terrain and local ground reading");
+        }
+        std::cout<<"One storm in one climate cell produced full buildup, half buildup and bare ground at three positions.\n";
+        CalendarSettings fixed;
+        fixed.fixed_season=Season::winter;
+        const auto winter=read_calendar(fixed,91).value();
+        constexpr auto bank=212*climate_side+117;
+        std::array<NasSnowTextureRows,2> terrain;
+        for (int i=0;i<2;++i) {
+            const float x=-11080.0f-32*i, z=-3480.0f-32*i;
+            auto high=sample_climate_day_high(stock_words,x,z).value();
+            check(climate_cell_at(x,z)==bank && apply_season_to_day_high(high,winter,std::array{x,z})
+                  && std::abs(high-(i ? -2.957f : 0.118f))<0.002f,"current Winter climate gradient");
+            const auto session=one_hour(x,z,winter,stock_words);
+            const float depth=i ? 0.2f : 0.1f;
+            check(session.history() && std::abs(session.history()->layers()[bank].depth-depth)<1e-6f,
+                  "current Winter map lost its below-freezing corner");
+            terrain[i]=session.texture_rows(resource,1,15000,stock_words,build,image,Frame::read,&f).value();
+        }
+        constexpr auto bank_pixel=(511-212-NasSnowTextureRows::top)*NasSnowTextureRows::side;
+        check(terrain[0].covered[bank_pixel] && terrain[1].covered[bank_pixel]
+              && terrain[1].rgba[bank_pixel][0]<terrain[0].rgba[bank_pixel][0],"current Winter terrain lost its gradient");
+        if (renderer_replay)
+            write_terrain_replay(std::string(renderer_replay)+".winter-gradient",{&terrain[0],&terrain[1]});
+        std::cout<<"Current Winter map: 0.118 C center and -2.957 C corner yielded different depth and terrain rows.\n";
+    }
+    {
         // Compare the same warm, previously snowy cell while standing still,
         // crossing its boundary repeatedly, or experiencing intermittent rain.
         LocalSnowReading here{nas,-8,1,clock,map,0x7b000000,weather};
@@ -348,8 +403,12 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               "a crossing inferred cold weather history");
         auto arrival = seed;
         arrival.observe_local(time(60),63,across,SnowPace::normal,warm_high);
+        auto cold_arrival=arrival;
+        cold_arrival.observe_local(time(61),64,here,SnowPace::normal,cool_high);
+        check(cold_arrival.layers()[nas].depth==seeded_depth,"arrival melted without a warm regional high");
         arrival.observe_local(time(61),64,here,SnowPace::normal,[](std::size_t){return 5.0f;});
-        check(arrival.layers()[nas].depth==seeded_depth,"arrival melted without a matching regional high");
+        check(std::abs(arrival.layers()[nas].depth-(seeded_depth-0.1f/60))<1e-6f,
+              "warm arrival did not use the cooler of local and regional temperatures");
     }
     auto pack = RegionalSnow::start(time(0),0).value();
     const auto caps=file(caps_path);

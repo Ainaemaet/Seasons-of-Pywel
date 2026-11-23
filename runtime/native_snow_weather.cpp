@@ -211,10 +211,10 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (season && stock.size() == climate_texels) {
         f = stable_weather(build, image, read, context, true, &xz);
         if (f) {
-            const auto high = local_seasonal_high(stock[f->cell], f->cell, *season);
-            if (std::isfinite(high)) {
+            auto high = sample_climate_day_high(stock, xz[0], xz[1]);
+            if (high && apply_season_to_day_high(*high, *season, xz)) {
                 const auto local = precipitation(*f);
-                observation = LocalSnowReading{f->cell, high, std::max(local.rain, local.snow),
+                observation = LocalSnowReading{f->cell, *high, std::max(local.rain, local.snow),
                     f->clock, f->map, f->words, f->weather, snow_patch_cell(f->cell).has_value()};
             }
         }

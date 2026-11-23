@@ -193,10 +193,13 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
             // high still melts existing warm snow there, just as it did before arrival.
             // A stationary cell is advanced by the local interval below.
             if (cell == reading->cell && (cell == last_local_->cell || !reading->accumulate_here)) continue;
-            const float temp = regional_high(cell);
+            float temp = regional_high(cell);
             if (!high(temp) || temp < 3) continue;
-            if ((cell == reading->cell && temp != reading->day_high)
-                || (cell == last_local_->cell && last_local_->day_high < 3)) continue;
+            // A bank and its cell center can have different highs. Across a
+            // boundary, apply only the warmth supported by both readings.
+            if (cell == reading->cell) temp = std::min(temp, reading->day_high);
+            if (cell == last_local_->cell) temp = std::min(temp, last_local_->day_high);
+            if (temp < 3) continue;
             auto& pack = current->second;
             warm_step.update(pack.depth, pack.cover, temp);
             cells_[cell] = {static_cast<float>(pack.depth), static_cast<float>(pack.cover)};
