@@ -354,6 +354,15 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
             || route.resident_result(0,0,inland,ice,thaw) != 0
             || route.placement_result(1,{1,{0,0},{0,0}},inland,ice) != 1
             || original_schedule.resident_result(0,0,inland,ice,ice) != 0) return false;
+        if (row.index == 8) {
+            constexpr std::array<float,3> walking{-10099.7998046875f,516.8665771484375f,-4385.13525390625f};
+            constexpr std::array<float,3> above{walking[0],walking[1] + 20.0f,walking[2]};
+            if (route.resident_result(0,0,walking,ice,ice) != 1
+                || route.resident_result(0,1,walking,ice,ice) != 0
+                || route.resident_result(0,0,walking,ice,thaw) != 0
+                || route.resident_result(0,0,above,ice,ice) != 0
+                || original_schedule.resident_result(0,0,walking,ice,ice) != 0) return false;
+        }
         if (!check_fishing_verdicts(available,row,loaded,action != 0)
             || !check_fishing_verdicts(fallback,row,loaded,false)) return false;
         if (action) {
@@ -784,7 +793,7 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             }
             std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor, and return on thaw.");
-            std::puts("Seven lower Nas rod schedules decline the return from their shared inland stop during ice and allow it on thaw; alternate activity and fresh placement forward.");
+            std::puts("Seven lower Nas rod schedules decline the rod at their shared inland stop during ice. An outbound route point also declines it. Thaw, alternative activity and fresh placement forward.");
             if (!check_placement_routes(*shipyard,argv[9])) {
                 std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);
                 return 1;

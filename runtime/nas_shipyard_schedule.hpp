@@ -1,8 +1,41 @@
 #pragma once
 
 #include "nas_angler_schedule.hpp"
+#include "nas_angler_routes_26776744.hpp"
 
 namespace pywel {
+
+namespace detail {
+
+inline bool on_nas_angler_route(const NasAnglerRoute& route, std::array<float,3> world) noexcept
+{
+    if (!std::ranges::all_of(world, [](float coordinate) { return std::isfinite(coordinate); })) return false;
+    for (const auto leg : {route.outbound, route.returning}) {
+        for (std::size_t i = 1; i < leg.size(); ++i) {
+            const auto& start = nas_angler_waypoints[leg[i - 1]];
+            const auto& finish = nas_angler_waypoints[leg[i]];
+            std::array<double,3> delta{}, segment{};
+            double length_squared = 0.0, projection = 0.0;
+            for (std::size_t axis = 0; axis < world.size(); ++axis) {
+                delta[axis] = double(world[axis]) - start[axis];
+                segment[axis] = double(finish[axis]) - start[axis];
+                length_squared += segment[axis] * segment[axis];
+                projection += delta[axis] * segment[axis];
+            }
+            const double t = length_squared > 0.0 ? std::clamp(projection / length_squared, 0.0, 1.0) : 0.0;
+            double distance_squared = 0.0;
+            for (std::size_t axis = 0; axis < world.size(); ++axis) {
+                const double distance = delta[axis] - t * segment[axis];
+                distance_squared += distance * distance;
+            }
+            // Keep the two-metre tolerance from the shared inland stop.
+            if (distance_squared <= 4.0) return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace detail
 
 enum class NasShipyardArchive { unavailable, build_26776744, build_26776744_with_paths };
 
@@ -68,12 +101,12 @@ public:
             && loaded_first.point_type == first.point_type
             && std::ranges::equal(loaded_first.category_keys, first.category_keys)) {
             points_ = known;
-            // These rows have an authored round trip between the lower Nas
-            // fishing bank and the same inland point. Other rod rows use
-            // different destinations or have no second point.
+            // Only the archive-qualified row can use its authored round trip.
+            // Other rod rows use a different destination or have no alternate.
             if (archive == NasShipyardArchive::build_26776744_with_paths) {
-                constexpr std::array<unsigned,7> local{8,11,12,13,15,16,55};
-                returns_to_nas_ = std::ranges::find(local, row.index) != local.end();
+                const auto route = std::ranges::find(detail::lower_nas_angler_routes, row.index,
+                                                    &detail::NasAnglerRoute::row);
+                if (route != std::end(detail::lower_nas_angler_routes)) route_ = route;
             }
         }
     }
@@ -87,15 +120,9 @@ public:
     {
         if ((original & 0xffu) != 0 || !before.winter_ice() || !after.winter_ice() || selected >= points_.size())
             return original;
-        if (returns_to_nas_) {
-            // At its inland stop a resident can consider the fishing point
-            // before stepping onto the return path. Limit this additional
-            // check to two metres around the shared XYZ in the path archive.
-            const double dx = double(position[0]) + 10102.173828125;
-            const double dy = double(position[1]) - 521.5;
-            const double dz = double(position[2]) + 4349.38427734375;
-            if (dx*dx + dy*dy + dz*dz <= 4.0) return original | 1u;
-        }
+        // If the scheduler considers the rod during either leg, use the
+        // current ice state, including a refreeze before the actor returns.
+        if (route_ && detail::on_nas_angler_route(*route_,position)) return original | 1u;
         return allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice)
             ? original : original | 1u;
     }
@@ -114,7 +141,7 @@ public:
 
 private:
     std::span<const AnglerSchedulePoint> points_{};
-    bool returns_to_nas_ = false;
+    const detail::NasAnglerRoute* route_ = nullptr;
 };
 
 }  // namespace pywel
