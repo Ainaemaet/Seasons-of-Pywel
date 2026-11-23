@@ -23,8 +23,8 @@ struct Reader {
     }
 };
 
-struct WeatherFrame {
-    std::uint64_t root{}, core{}, manager{}, layers{}, weather{}, clock{}, atmosphere{};
+struct WeatherFrame : ActiveWeatherLayer {
+    std::uint64_t clock{}, atmosphere{};
     std::uint8_t direct{};
     std::array<float, 2> snow_rain{};
     float altitude{}, cloud_height{};
@@ -60,15 +60,11 @@ float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonRead
 }
 
 std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate) noexcept {
-    WeatherFrame f{};
-    std::uint64_t table{};
+    const auto world = read_steam_26776744_weather_layer(image, reader.read, reader.context);
+    if (!world) return {};
+    WeatherFrame f{*world};
     std::uint8_t retiring{};
-    if (!reader.copy(image, 0x71662e0, f.root) || !reader.copy(f.root, 0, table)
-        || table != image + 0x61a2a28 || !reader.copy(f.root, 0x60, f.core)
-        || !reader.copy(f.core, 0xf70, f.manager) || !reader.copy(f.manager, 0x31, f.direct)
-        || !reader.copy(f.manager, 0x60, f.layers) || !reader.copy(f.layers, 0x20, f.weather)
-        || !reader.copy(f.weather, 0x15, retiring) || retiring
-        || !reader.copy(f.weather, 0x16c, f.snow_rain)) return {};
+    if (!reader.copy(f.manager, 0x31, f.direct) || !reader.copy(f.weather, 0x16c, f.snow_rain)) return {};
     if ((locate || !f.direct) && !reader.copy(f.manager, 0x100, f.clock)) return {};
     if (locate) {
         std::uint8_t enabled{};
@@ -199,6 +195,7 @@ void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
             }
             display_map_ = f->map;
             display_words_ = f->words;
+            display_world_ = *f;
         }
     }
     last_sample_ms_ = wall_ms;
@@ -236,9 +233,10 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
         || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
         || observed_.none()) return {};
     const auto target = read_resident_climate_texture(build,image,read,context);
-    if (!target || target->resource != owned_resource) return {};
+    if (!target || target->resource != owned_resource || target->world != display_world_) return {};
     const auto weather = stable_weather(build,image,read,context,true);
-    if (!weather || weather->map != display_map_ || weather->words != display_words_) return {};
+    if (!weather || target->world != *weather
+        || weather->map != display_map_ || weather->words != display_words_) return {};
     NasSnowTextureRows rows{};
     for (std::size_t i = 0; i < rows.rgba.size(); ++i) {
         if (!observed_[i]) continue;

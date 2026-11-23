@@ -174,7 +174,8 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     put(0x38,512u); put(0x3c,512u);
     f.put(root,image+0x61a2a28); f.put(manager+0xd8,map);
     f.put(map,object); f.put(name,text); f.put(text,climate_name);
-    constexpr std::uint64_t named_reference=image+0x757bcc0, outer=0x80000000, inner=0x81000000, resource=0x82000000;
+    constexpr std::uint64_t layer_table=0x74000000, named_reference=weather+0x18;
+    constexpr std::uint64_t outer=0x80000000, inner=0x81000000, resource=0x82000000;
     std::array<std::uint8_t,0x38> ref{}, owner{};
     std::array<std::uint8_t,0x108> graphics{};
     const auto pointer = [](auto& bytes, std::size_t offset, std::uint64_t value) {
@@ -184,10 +185,22 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     pointer(ref,0x28,name); pointer(ref,0x30,outer); pointer(owner,0x30,inner);
     pointer(graphics,0,image+0x61b4bc8); pointer(graphics,0x10,outer);
     pointer(graphics,0x100,resource); graphics[0xae]=1;
-    f.put(named_reference,ref); f.put(outer,owner); f.put(inner,graphics);
+    const auto put_layer = [&](std::uint64_t node) {
+        f.put(node-0x28,image+0x61399f8);
+        f.put(node,image+0x61378d0);
+        f.put(node+0x15,std::uint8_t{0});
+        f.put(node+0x18,ref);
+    };
+    put_layer(weather);
+    f.put(layer_table,image+0x6139228);
+    f.put(outer,owner); f.put(inner,graphics);
+    // Even a fully resolved copy of the reflection default cannot qualify an inactive layer.
+    f.put(image+0x757bcc0,ref);
     auto named = [&]{ return read_resident_climate_texture(build,image,Frame::read,&f); };
-    check(named()==ResidentClimateTexture{name,text,outer,inner,resource},"named terrain resource route");
-    for (const auto [address,offset] : std::array<std::pair<std::uint64_t,std::size_t>,7>{{
+    const ActiveWeatherLayer world{root,0x72000000,manager,layer_table,weather};
+    check(named()==ResidentClimateTexture{world,name,text,outer,inner,resource},"active terrain resource route");
+    for (const auto [address,offset] : std::array<std::pair<std::uint64_t,std::size_t>,12>{{
+        {root,0},{layer_table,0},{weather-0x28,0},{weather,0},{weather+0x15,0},
         {named_reference,0},{named_reference,0x28},{named_reference,0x30},{outer,0x30},{inner,0},{inner,0x10},{inner,0xae}}}) {
         f.blocks[address][offset]^=1;
         check(!named(),"invalid or incomplete terrain texture accepted");
@@ -195,7 +208,16 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     }
     f.change_on_second=inner; f.reads=0; f.change_byte=0x100;
     check(!named(),"terrain resource replaced during capture");
+    // A replacement world layer can legally resolve the very same graphics resource.
+    put_layer(weather+0x100);
+    f.change_on_second=layer_table+0x20; f.change_byte=1; f.reads=0;
+    check(!named(),"replacement weather layer accepted because its texture was shared");
     f.change_on_second=0;
+    f.put(layer_table+0x20,std::uint64_t{0});
+    check(!named(),"reflection default accepted without loaded weather");
+    f.put(layer_table+0x20,weather);
+    check(named().has_value(),"loaded weather did not recover");
+    std::cout<<"Active weather texture passed: reflection default ignored; retiring and replaced layers rejected.\n";
     f.put(weather+0x128,std::uint8_t{1}); f.put(manager+0x31,std::uint8_t{0});
     f.put(weather+0x16c,std::array{1.0f,0.5f});
     auto locate = [&](float x, float z) { f.put(clock+0xc8,std::array{x,125.0f,z}); };
@@ -275,6 +297,12 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
                   "render patch touched a neighbor, wrong row or climate channel");
         };
         verify_pixel(texture(30250).value(),128,200,covered->rgba_rows);
+        f.put(layer_table+0x20,weather+0x100);
+        f.put(weather+0x100+0x128,std::uint8_t{1});
+        f.put(weather+0x100+0x16c,std::array{1.0f,0.5f});
+        check(named()->world.weather==weather+0x100 && read().has_value() && !texture(30250),
+              "an active replacement weather layer reused snow rows sampled from its predecessor");
+        f.put(layer_table+0x20,weather);
         check(!texture(30751) && !session.texture_rows(resource+8,revision,30250,stock_words,build,image,Frame::read,&f),
               "stale or foreign destination received snow rows");
         put(0x18,storage+8); f.put(map,object);

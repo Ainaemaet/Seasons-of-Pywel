@@ -29,6 +29,13 @@ std::optional<std::uint64_t> named_path(std::uint64_t name, NativeRangeReader re
     return text;
 }
 
+std::uint64_t pointer_at(NativeRangeReader read, void* context, std::uint64_t base, std::uint32_t offset) noexcept
+{
+    std::array<std::uint8_t, 8> bytes{};
+    if (!base || base > UINT64_MAX - offset || !copy(read, context, base + offset, bytes)) return 0;
+    return native_bytes::value_at<std::uint64_t>(bytes, 0);
+}
+
 }  // namespace
 
 bool matches_steam_26776744_climate_sampler(std::uint64_t image, NativeRangeReader read, void* context) noexcept
@@ -87,16 +94,39 @@ bool is_steam_26776744_world_climate_grid(
     return named;
 }
 
+std::optional<ActiveWeatherLayer> read_steam_26776744_weather_layer(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    if (!image || image > UINT64_MAX - 0x71662e8) return {};
+    ActiveWeatherLayer world;
+    world.root = pointer_at(read, context, image, 0x71662e0);
+    if (pointer_at(read, context, world.root, 0) != image + 0x61a2a28) return {};
+    world.core = pointer_at(read, context, world.root, 0x60);
+    world.manager = pointer_at(read, context, world.core, 0xf70);
+    world.layers = pointer_at(read, context, world.manager, 0x60);
+    world.weather = pointer_at(read, context, world.layers, 0x20);
+    std::array<std::uint8_t, 1> retiring{};
+    if (!world.weather || world.weather > UINT64_MAX - 0x15
+        || !copy(read, context, world.weather + 0x15, retiring) || retiring[0]) return {};
+    return world;
+}
+
 std::optional<ResidentClimateTexture> read_resident_climate_texture(
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept
 {
     using native_bytes::value_at;
-    constexpr std::uint64_t reference = 0x757bcc0;
-    if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX-reference) return {};
+    if (build != AlmanacGameBuild::steam_26776744) return {};
     const auto capture = [&]() -> std::optional<ResidentClimateTexture> {
+        const auto world = read_steam_26776744_weather_layer(image, read, context);
+        if (!world || world->weather < 0x28 || world->weather > UINT64_MAX - 0x18
+            || pointer_at(read, context, world->layers, 0) != image + 0x6139228
+            || pointer_at(read, context, world->weather - 0x28, 0) != image + 0x61399f8
+            || pointer_at(read, context, world->weather, 0) != image + 0x61378d0) return {};
+        // The active weather interface starts at instance+0x28. The constructor
+        // places the named climate_texture_1 reference at instance+0x40.
         std::array<std::uint8_t, 0x38> ref{}, owner{};
         std::array<std::uint8_t, 0x108> graphics{};
-        if (!copy(read, context, image+reference, ref)
+        if (!copy(read, context, world->weather + 0x18, ref)
             || value_at<std::uint64_t>(ref,0) != image+0x60763e8) return {};
         const auto name = value_at<std::uint64_t>(ref,0x28);
         const auto text = named_path(name,read,context);
@@ -107,7 +137,7 @@ std::optional<ResidentClimateTexture> read_resident_climate_texture(
             || value_at<std::uint64_t>(graphics,0x10) != outer || !graphics[0xae]) return {};
         const auto resource = value_at<std::uint64_t>(graphics,0x100);
         if (!resource) return {};
-        return ResidentClimateTexture{name,*text,outer,inner,resource};
+        return ResidentClimateTexture{*world,name,*text,outer,inner,resource};
     };
     const auto first = capture();
     return first && first == capture() ? first : std::nullopt;

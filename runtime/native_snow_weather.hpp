@@ -1,6 +1,7 @@
 #pragma once
 
 #include "almanac_game_build.hpp"
+#include "native_season_sampler.hpp"
 #include "regional_snow.hpp"
 #include <bitset>
 
@@ -54,6 +55,7 @@ private:
     std::uint64_t generation_{}, last_frame_ms_{}, last_sample_ms_{}, ordinal_{}, revision_{};
     std::bitset<81> observed_;
     std::array<std::uint8_t, 81> display_{};
+    ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};
 };
 

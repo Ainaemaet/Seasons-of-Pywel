@@ -14,9 +14,16 @@ struct WorldClimateGridLayout {
     std::uint64_t words;
     float spacing_x, spacing_z;
 };
-// Borrowed identities from the game's named reference. The graphics consumer
+struct ActiveWeatherLayer {
+    std::uint64_t root{}, core{}, manager{}, layers{}, weather{};
+    bool operator==(const ActiveWeatherLayer&) const = default;
+};
+std::optional<ActiveWeatherLayer> read_steam_26776744_weather_layer(
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+// Borrowed identities from the loaded world's named reference. The graphics consumer
 // must already own any D3D12 resource it compares with this observation.
 struct ResidentClimateTexture {
+    ActiveWeatherLayer world;
     std::uint64_t name, text, owner, graphics, resource;
     bool operator==(const ResidentClimateTexture&) const = default;
 };
