@@ -188,7 +188,6 @@ private:
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
     int startup_ice_mode_ = 0;
-    std::optional<IceCover> river_cover(const std::optional<NasWaterStartupIce>& ice) const noexcept;
     NasRiverSelection river_selection_ = nullptr;
     std::optional<float> river_authored_high_;
     std::array<std::size_t, mode_count> river_roots_{};

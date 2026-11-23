@@ -567,6 +567,25 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
         }
         if (!check(*cold, climate, &*inputs.waterfall,
                    firm_at_lip ? IceCover::thin : IceCover::thick, firm_at_lip)) return false;
+        // The level can stream between a calendar change and the next field
+        // update, including while the calendar has no registered day.
+        static std::optional<NasWaterStartupIce> selection;
+        const auto streamed = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
+            inputs.prefab, climate, nullptr, *cold, &*inputs.waterfall, NasShipyardArchive::unavailable,
+            {}, nullptr, [](bool local) noexcept { return local; }, {}, {}, []() noexcept { return selection; });
+        if (!streamed) return false;
+        const auto expect_level = [&](std::optional<NasWaterStartupIce> choice, bool frozen) {
+            selection = choice;
+            return bool(streamed->resolve(nas_waterfall_paths[0])) == frozen;
+        };
+        streamed->observe_waterfall_season(*cold);
+        if (!expect_level(*warm, false) || !expect_level(*cold, firm_at_lip)
+            || !expect_level({}, false) || !expect_level(IceCover::solid, true)
+            || !expect_level(IceCover::thin, false) || !expect_level(IceCover::thick, true)
+            || !expect_level(IceCover::open, false)) {
+            std::fputs("Waterfall root used an outdated choice between field updates.\n", stderr);
+            return false;
+        }
         // Start warm, freeze, then forward a new level before the first
         // level's prefab and effect are requested. Its reader stays valid.
         static std::optional<bool> fixed;
@@ -747,7 +766,7 @@ int wmain(int argc, wchar_t** argv)
             std::fputs("Placed waterfall eligibility, source bytes or headwater selection differed.\n", stderr);
             return 1;
         }
-        std::puts("Verified waterfall restreams in one catalog, delayed dependencies, stable handles, four startup ice states and opposing headwater/pool climates.");
+        std::puts("Verified waterfall restreams between field updates, unavailable day, four ice states, delayed dependencies, stable handles and opposing headwater/pool climates.");
     }
     if (argc >= 10) {
         const auto shipyard = pywel::NasWaterResources::prepare(scratch / L"cache",

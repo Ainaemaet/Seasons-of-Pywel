@@ -326,6 +326,22 @@ std::optional<ResidentPosition> read_resident_position(ScheduleReader copy, std:
         || !copy(p.transform,0xb4,p.local) || !copy(p.transform,0xc0,p.grid)) return {};
     return p;
 }
+std::optional<IceCover> cover_at(const std::optional<NasWaterStartupIce>& ice,
+                                 std::optional<float> high, const std::array<float, 2>& xz) noexcept
+{
+    if (!ice) return {};
+    if (const auto* mode = std::get_if<IceCover>(&*ice)) {
+        return valid_ice_cover(*mode) ? std::optional{*mode} : std::nullopt;
+    }
+    const auto& season = std::get<SeasonReading>(*ice);
+    if (!high || !apply_season_to_day_high(*high, season, xz)) return {};
+    return choose_auto_ice(season.season, WaterKind::river, high);
+}
+
+bool firm_cover(std::optional<IceCover> mode) noexcept
+{
+    return mode == IceCover::thick || mode == IceCover::solid;
+}
 }  // namespace
 
 bool NasAnglerPlacementFrame::valid() const noexcept
@@ -411,7 +427,6 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     catalog->shipyard_ = shipyard;
     if (elevations.size() == climate_texels) catalog->elevations_ = std::move(elevations);
-    const auto* fixed_ice = std::get_if<IceCover>(&ice);
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
     // The field clock and snow renderer use the original grid even when the
     // game reads its own DDS. Only the optional texture override needs two files.
@@ -419,7 +434,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const auto& stock_grid = catalog->climate_grids_[0];
     catalog->river_selection_ = river_selection;
     catalog->river_authored_high_ = sample_climate_day_high(stock_grid, nas_water_authored_xz[0], nas_water_authored_xz[1]);
-    const auto pool_cover = catalog->river_cover(ice);
+    const auto pool_cover = cover_at(ice, catalog->river_authored_high_, nas_water_authored_xz);
     const int startup_ice_mode = static_cast<int>(pool_cover.value_or(IceCover::open));
     catalog->startup_ice_from_climate_ = automatic_ice_season && pool_cover.has_value();
     std::size_t next = 0;
@@ -511,10 +526,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
         catalog->waterfall_selection_ = waterfall_selection;
         catalog->waterfall_authored_high_ = sample_climate_day_high(stock_grid,
             nas_waterfall_lip_xz[0], nas_waterfall_lip_xz[1]);
-        if (automatic_ice_season) catalog->observe_waterfall_season(*automatic_ice_season);
-        catalog->waterfall_startup_frozen_ = fixed_ice
-            ? (*fixed_ice == IceCover::thick || *fixed_ice == IceCover::solid)
-            : catalog->waterfall_auto_frozen_.load(std::memory_order_relaxed);
+        catalog->waterfall_startup_frozen_ = firm_cover(cover_at(ice, catalog->waterfall_authored_high_, nas_waterfall_lip_xz));
+        if (automatic_ice_season) catalog->waterfall_auto_frozen_.store(catalog->waterfall_startup_frozen_, std::memory_order_relaxed);
     }
     return catalog;
 }
@@ -638,7 +651,7 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     // name resolves to the native mesh with mode-specific collision metadata.
     // Stock geometry and collision names continue to forward normally.
     if (river_selection_ && matches(nas_water_original_path)) {
-        const auto mode = river_cover(river_selection_()).value_or(IceCover::open);
+        const auto mode = cover_at(river_selection_(), river_authored_high_, nas_water_authored_xz).value_or(IceCover::open);
         last_river_root_.store(static_cast<int>(mode), std::memory_order_release);
         if (mode == IceCover::open) return {};
         return river_roots_[static_cast<std::size_t>(mode)];
@@ -677,22 +690,9 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     return {};
 }
 
-std::optional<IceCover> NasWaterResources::river_cover(const std::optional<NasWaterStartupIce>& ice) const noexcept
-{
-    if (!ice) return {};
-    if (const auto* mode = std::get_if<IceCover>(&*ice)) {
-        if (*mode == IceCover::open || nas_water_ice_mode(static_cast<int>(*mode))) return *mode;
-        return {};
-    }
-    auto high = river_authored_high_;
-    const auto& season = std::get<SeasonReading>(*ice);
-    if (!high || !apply_season_to_day_high(*high, season, nas_water_authored_xz)) return {};
-    return choose_auto_ice(season.season, WaterKind::river, high);
-}
-
 const char* NasWaterResources::river_status() const noexcept
 {
-    const auto desired = river_selection_ ? river_cover(river_selection_()) : std::nullopt;
+    const auto desired = river_selection_ ? cover_at(river_selection_(), river_authored_high_, nas_water_authored_xz) : std::nullopt;
     if (!desired) return "Nas uses stock water on its next request until an ice choice at authored height or local climate is available.";
     if (authored_fishing_cover() != desired) return "Waiting for the game to request the Nas river surface with this setting.";
     switch (*desired) {
@@ -706,15 +706,16 @@ const char* NasWaterResources::river_status() const noexcept
 
 void NasWaterResources::observe_waterfall_season(const SeasonReading& season) const noexcept
 {
-    if (!waterfall_authored_high_) return;
-    float high = *waterfall_authored_high_;
-    if (!apply_season_to_day_high(high, season, nas_waterfall_lip_xz)) return;
-    if (const auto cover = choose_auto_ice(season.season, WaterKind::river, high))
-        waterfall_auto_frozen_.store(*cover == IceCover::thick || *cover == IceCover::solid, std::memory_order_relaxed);
+    if (!waterfall_selection_ || river_selection_) return;
+    if (const auto cover = cover_at(season, waterfall_authored_high_, nas_waterfall_lip_xz))
+        waterfall_auto_frozen_.store(firm_cover(cover), std::memory_order_relaxed);
 }
 
 bool NasWaterResources::waterfall_frozen() const noexcept
 {
+    // The water profile supplies the current season directly at level load.
+    // The upper stream has its own temperature even when the pool is frozen.
+    if (river_selection_) return firm_cover(cover_at(river_selection_(), waterfall_authored_high_, nas_waterfall_lip_xz));
     return waterfall_selection_ ? waterfall_selection_(waterfall_auto_frozen_.load(std::memory_order_relaxed))
                                 : waterfall_startup_frozen_;
 }
