@@ -394,7 +394,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
     NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
     NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions,
-    std::vector<std::uint16_t> elevations, NasRiverSelection river_selection)
+    std::vector<std::uint16_t> elevations, NasRiverSelection river_selection,
+    const SnowFootprintAssets* snow_footprints)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -480,6 +481,18 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
             catalog->winter_for_texture_ = winter_for_texture;
             catalog->populated_ = next;
         }
+    }
+    catalog->footprints_begin_ = catalog->populated_;
+    if (snow_footprints) {
+        next = catalog->footprints_begin_;
+        for (std::size_t i = 0; i < snow_footprints->size(); ++i) {
+            const auto& payload = (*snow_footprints)[i];
+            if (payload.path != snow_footprint_paths[i] || payload.bytes.empty()) break;
+            auto file = materialize(cache_directory, payload);
+            if (!file) break;
+            catalog->entries_[next++] = {payload.path, std::move(*file)};
+        }
+        if (next - catalog->footprints_begin_ == snow_footprints->size()) catalog->populated_ = next;
     }
     catalog->waterfall_begin_ = catalog->populated_;
     if (wardrobe_season && !wardrobe.empty())
@@ -637,6 +650,9 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     if (startup_surface_ && matches("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")) {
         startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
         return {};
+    }
+    for (auto i = footprints_begin_; i < waterfall_begin_; ++i) {
+        if (matches(entries_[i].logical)) return i;
     }
     for (auto i = waterfall_begin_; i < populated_; ++i) {
         if (matches(entries_[i].logical)) {

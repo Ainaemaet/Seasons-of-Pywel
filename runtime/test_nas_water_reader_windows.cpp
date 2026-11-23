@@ -259,7 +259,7 @@ int wmain(int argc, wchar_t** argv)
          "physical file resolution and stock collision lookup remain distinguishable after exit");
     std::puts("Verified authored Thick route, native mesh, private collision, DLC isolation and Off forwarding.");
 
-    if (argc == 8) need(catalog_fixture->entries().size() == NasWaterResources::capacity,
+    if (argc == 8) need(catalog_fixture->entries().size() == NasWaterResources::entry_count + 2 + waterfall.size(),
                         "all private waterfall handles populated");
     for (const auto& entry : catalog_fixture->entries()) {
         // The two private climate files are only reachable via the native DDS name.

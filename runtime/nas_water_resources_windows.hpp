@@ -48,7 +48,7 @@ class NasWaterResources {
 public:
     static constexpr std::size_t mode_count = std::tuple_size_v<NasWaterResourceFamilies>;
     static constexpr std::size_t entry_count = 6 * mode_count;
-    static constexpr std::size_t capacity = entry_count + 2 + nas_waterfall_paths.size();
+    static constexpr std::size_t capacity = entry_count + 2 + nas_waterfall_paths.size() + snow_footprint_paths.size();
 
     static std::unique_ptr<const NasWaterResources> prepare(
         const std::filesystem::path& cache_directory,
@@ -58,7 +58,8 @@ public:
         const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
         std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr,
         NasWaterfallSelection waterfall_selection = nullptr, const WardrobeExclusions& exclusions = {},
-        std::vector<std::uint16_t> elevations = {}, NasRiverSelection river_selection = nullptr);
+        std::vector<std::uint16_t> elevations = {}, NasRiverSelection river_selection = nullptr,
+        const SnowFootprintAssets* snow_footprints = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -174,6 +175,7 @@ private:
     std::size_t populated_ = entry_count;
     NasShipyardArchive shipyard_ = NasShipyardArchive::unavailable;
     std::size_t waterfall_begin_ = entry_count;
+    std::size_t footprints_begin_ = entry_count;
     bool waterfall_frozen() const noexcept;
     NasWaterfallSelection waterfall_selection_ = nullptr;
     std::optional<float> waterfall_authored_high_;

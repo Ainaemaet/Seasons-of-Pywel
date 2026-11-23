@@ -35,6 +35,14 @@ inline constexpr std::array<std::string_view, 3> nas_waterfall_paths{
 };
 using NasWaterfallAssets = std::array<NasWaterResourcePayload, nas_waterfall_paths.size()>;
 
+inline constexpr std::array<std::string_view, 4> snow_footprint_paths{
+    "effect/binary__/releasebin/fx_action_footprint_snow_a.pae",
+    "effect/binary__/releasebin/fx_action_footprint_snow_a__animal.pae",
+    "effect/binary__/releasebin/fx_action_footprint_snow_a__human_left.pae",
+    "effect/binary__/releasebin/fx_action_footprint_snow_a__human_right.pae",
+};
+using SnowFootprintAssets = std::array<NasWaterResourcePayload, snow_footprint_paths.size()>;
+
 struct NasWaterResourceAlias {
     std::string path;
     std::string_view source;

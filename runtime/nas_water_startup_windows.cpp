@@ -154,27 +154,61 @@ NasShipyardArchive identify_nas_shipyard(const std::filesystem::path& root, cons
                                          : NasShipyardArchive::build_26776744;
 }
 
+struct EmbeddedAsset { WORD id; DWORD size; std::string_view sha256; };
+
+std::vector<std::uint8_t> embedded_bytes(const EmbeddedAsset& asset, const ArchiveHash& hash)
+{
+    const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
+    const auto info = FindResourceW(module, MAKEINTRESOURCEW(asset.id), MAKEINTRESOURCEW(10));
+    if (!info || SizeofResource(module, info) != asset.size) return {};
+    const auto data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
+    if (!data) return {};
+    std::vector<std::uint8_t> bytes(data, data + asset.size);
+    if (!hash.matches(bytes, asset.sha256)) return {};
+    return bytes;
+}
+
+std::optional<SnowFootprintAssets> load_snow_footprints(const std::filesystem::path& root, const ArchiveHash& hash)
+{
+    constexpr std::array<EmbeddedAsset, 4> assets{{
+        {325, 35394, "7ed228333f470999045489d02128dcb79e2248d25262eb6f1a8de42ea3e80598"},
+        {326, 21997, "39be5d44a0d67780e1bfcc1db80596ca86441faf0d4458fc9c73aeabb063205a"},
+        {327, 21963, "6e693b18fb821b4602fadd159fb389f890b03204f475d09809e89a6e5ce3834c"},
+        {328, 21964, "1eea3e8bd934e1e890efaf0fbb26a6196c456a145f4cc7e3348f7d4f09b3afcb"},
+    }};
+    SnowFootprintAssets result;
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        result[i].bytes = embedded_bytes(assets[i], hash);
+        if (result[i].bytes.empty()) return {};
+        result[i].path = snow_footprint_paths[i];
+    }
+    constexpr ArchiveWindow windows[]{
+        {L"0007/0.pamt", 0, 410085, "8fdc56fe1d695efccdafcd98805183325faaadf6879599cb7efe6711d953ad31"},
+        {L"dlc/dlc_01/0007/0.pamt", 0, 33, "96b4b349172bb5ec6489c537191df16b49ecee826587d6f20e521ba6e183b653"},
+        {L"0007/0.paz", 14434304, 11841, "db8d9f5e18bffe79004652830f060e385dcf2974ca74922863c6cde3f0fb0fea"},
+        {L"0007/1.paz", 259698656, 9538, "f9353831295a903bacc110374aecad7824e9d3ef9beb503cbf26a8155ec3d792"},
+        {L"0007/1.paz", 259708208, 9576, "2ef70f106800314d5db7e8779edaa51212a3401669395eb232b2f2f6238c76bd"},
+        {L"0007/1.paz", 259717792, 9571, "e50157a28a7eebc174a7ac817404e02406b8b9adad145c66f4c7339b01c74435"},
+    };
+    for (const auto& window : windows)
+        if (!read_window(root, window, hash)) return {};
+    return result;
+}
+
 // Optional private resources for the one placed Nas curtain. The ordinary
 // build can omit the complete group. Resolve the assets from this ASI itself.
 std::optional<NasWaterfallAssets> load_nas_waterfall(
     const std::filesystem::path& root, const ArchiveHash& hash)
 {
-    struct EmbeddedAsset { WORD id; DWORD size; std::string_view sha256; };
     constexpr std::array<EmbeddedAsset, 3> assets{{
         {321, 39165, "1f58021eb4f639e60fc2e3ab80cab624608b7430526d65b0ac42f9e30de6cf11"},
         {322, 6338, "8378a0591e0e89dce3cbefdb9f0b18ca6408a831d8d7bb040c5226d37c632a2b"},
         {323, 25202, "89368a75ea0e881bf4ab5b3d8e5d1abd626ae7eb8f4149403853a6c605691a2b"},
     }};
     NasWaterfallAssets result;
-    const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
     for (std::size_t i = 0; i < assets.size(); ++i) {
-        const auto& asset = assets[i];
-        const auto info = FindResourceW(module, MAKEINTRESOURCEW(asset.id), MAKEINTRESOURCEW(10));
-        if (!info || SizeofResource(module, info) != asset.size) return std::nullopt;
-        const auto data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
-        if (!data) return std::nullopt;
-        result[i].bytes.assign(data, data + asset.size);
-        if (!hash.matches(result[i].bytes, asset.sha256)) return std::nullopt;
+        result[i].bytes = embedded_bytes(assets[i], hash);
+        if (result[i].bytes.empty()) return std::nullopt;
         result[i].path = nas_waterfall_paths[i];
     }
     // The caller has qualified the base object and level indexes. Confirm the
@@ -364,6 +398,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
         inputs.waterfall = load_nas_waterfall(game_root, hash);
         inputs.shipyard = identify_nas_shipyard(game_root, hash);
         inputs.wardrobe = load_wardrobe(game_root, hash);
+        inputs.snow_footprints = load_snow_footprints(game_root, hash);
     }
     return inputs;
 }
@@ -395,7 +430,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
             inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season,
             waterfall_selection, wardrobe_season && !inputs->wardrobe.empty()
                 ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{},
-            std::move(inputs->elevations), river_selection);
+            std::move(inputs->elevations), river_selection, inputs->snow_footprints ? &*inputs->snow_footprints : nullptr);
         if (!resources) {
             return "paired resource cache refused";
         }
