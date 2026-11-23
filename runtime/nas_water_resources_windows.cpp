@@ -393,7 +393,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
     NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
-    NasWaterfallSelection waterfall_selection)
+    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -485,7 +485,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     }
     catalog->waterfall_begin_ = catalog->populated_;
     if (wardrobe_season && !wardrobe.empty())
-        catalog->prepare_wardrobe(cache_directory, wardrobe, wardrobe_season);
+        catalog->prepare_wardrobe(cache_directory, wardrobe, wardrobe_season, exclusions);
     if (waterfall) {
         next = catalog->waterfall_begin_;
         for (std::size_t i = 0; i < waterfall->size(); ++i) {
@@ -534,36 +534,59 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
 }
 
 void NasWaterResources::prepare_wardrobe(const std::filesystem::path& directory,
-    std::span<const std::uint8_t> data, WardrobeSeason season)
+    std::span<const std::uint8_t> data, WardrobeSeason season, const WardrobeExclusions& exclusions)
 {
-    if (data.size() < 12 || std::memcmp(data.data(), "PWGAR001", 8) != 0) return;
+    if (data.size() < 12) return;
+    const bool has_sources = std::memcmp(data.data(), "PWGAR002", 8) == 0;
+    if (!has_sources && std::memcmp(data.data(), "PWGAR001", 8) != 0) return;
+    const std::size_t header = has_sources ? 8 : 7;
     const auto count = native_bytes::value_at<std::uint32_t>(data, 8);
     if (!count || count > data.size() / 8 || count > 5000) return;
     data = data.subspan(12);
     std::vector<Garment> files;
     files.reserve(count);
+    std::set<std::string_view> excluded_looks;
+    std::string_view previous;
     unsigned used = 0;
     for (unsigned i = 0; i < count; ++i) {
-        if (data.size() < 7) return;
+        if (data.size() < header) return;
         const auto name_size = native_bytes::value_at<std::uint16_t>(data, 0);
         const unsigned mask = data[2];
         const auto bytes = native_bytes::value_at<std::uint32_t>(data, 3);
-        data = data.subspan(7);
+        const std::size_t source_size = has_sources ? data[7] : 0;
+        data = data.subspan(header);
         if (!name_size || name_size >= 256 || name_size > data.size() || !bytes
-            || bytes > data.size() - name_size || !mask || (mask & ~13u)) return;
-        const std::string name(reinterpret_cast<const char*>(data.data()), name_size);
+            || source_size > data.size() - name_size || bytes > data.size() - name_size - source_size
+            || !mask || (mask & ~13u)) return;
+        const std::string_view name(reinterpret_cast<const char*>(data.data()), name_size);
         data = data.subspan(name_size);
+        const std::string_view source(reinterpret_cast<const char*>(data.data()), source_size);
+        if (source_size && (mask != 8 || !northern_wardrobe_source(source))) return;
+        data = data.subspan(source_size);
         if (!name.starts_with("character/appearance/3_npc/") || !name.ends_with(".app_xml")
-            || (!files.empty() && files.back().file.logical > name)) return;
-        if (files.empty() || files.back().file.logical != name) used = 0;
+            || previous > name) return;
+        if (previous != name) used = 0;
+        previous = name;
         if (used & mask) return;
         used |= mask;
-        auto file = materialize(directory, {name, {data.begin(), data.begin() + bytes}});
-        if (!file) return;
-        files.push_back({{name, std::move(*file)}, mask});
+        if (!source.empty() && exclusions.contains(source)) {
+            excluded_looks.insert(name);
+        } else {
+            std::string logical(name);
+            auto file = materialize(directory, {logical, {data.begin(), data.begin() + bytes}});
+            if (!file) return;
+            files.push_back({{std::move(logical), std::move(*file)}, mask});
+        }
         data = data.subspan(bytes);
     }
     if (!data.empty()) return;
+    // These autumn variants preserve this exact NPC's garments and add one fitted cloak.
+    // A look without that qualified layer falls through to its native clothes.
+    if (!excluded_looks.empty()) {
+        for (auto& garment : files) {
+            if ((garment.seasons & 4u) && excluded_looks.contains(garment.file.logical)) garment.seasons |= 8u;
+        }
+    }
     wardrobe_ = std::move(files);
     wardrobe_season_ = season;
 }

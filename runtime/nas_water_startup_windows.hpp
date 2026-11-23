@@ -2,6 +2,7 @@
 
 #include "nas_water_assets.hpp"
 #include "nas_shipyard_schedule.hpp"
+#include "wardrobe_learning.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -23,6 +24,7 @@ struct NasWaterArchiveInputs {
 
 // Reads the admitted water assets and the current build's base climate texture.
 std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem::path& game_root);
+WardrobeExclusions load_wardrobe_exclusions(const std::filesystem::path& plugin_directory);
 
 // Called by the ASI startup owner on the qualified deferred route. This
 // admits resource reads only. The water transaction has its own owner.

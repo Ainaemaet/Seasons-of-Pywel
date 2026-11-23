@@ -35,11 +35,12 @@ void loose() {}
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
+    const auto exclusions = argc == 5 ? load_wardrobe_exclusions(argv[4]) : WardrobeExclusions{};
     const auto input = load_nas_water_inputs(argv[1]);
     check(input && !input->wardrobe.empty(), "embedded and current wardrobe inputs");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], input->pami, input->meshinfo, input->prefab,
-        input->climate, nullptr, IceCover::thick, nullptr, input->shipyard, input->wardrobe, season);
+        input->climate, nullptr, IceCover::thick, nullptr, input->shipyard, input->wardrobe, season, nullptr, exclusions);
     check(catalog_fixture && catalog_fixture->reader_count() > catalog_fixture->entries().size(), "prepared wardrobe");
     check(prepare_readers(*catalog_fixture), "prepare wardrobe reader handles");
     previous.fill(reinterpret_cast<void*>(ordinary));
@@ -50,6 +51,7 @@ int wmain(int argc, wchar_t** argv) {
     BCRYPT_ALG_HANDLE algorithm{};
     check(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0, "SHA256 provider");
     unsigned counts[4]{};
+    unsigned forwarded = 0;
     std::string row;
     while (std::getline(manifest, row)) {
         const auto first = row.find('|'), last = row.rfind('|');
@@ -64,6 +66,12 @@ int wmain(int argc, wchar_t** argv) {
         selected = when == "winter" ? Season::winter : when == "spring" ? Season::spring : Season::autumn;
         ++counts[static_cast<unsigned>(*selected)];
         std::uintptr_t args[]{1, 2, arg, 4};
+        if (row.substr(last + 1) == "stock") {
+            check(*selected == Season::winter && PywelNasWaterReaderDispatch(13, args)
+                == reinterpret_cast<void*>(ordinary) && args[0] == 1 && !lookup(arg), "excluded donor must forward");
+            ++forwarded;
+            continue;
+        }
         check(PywelNasWaterReaderDispatch(13, args) == reinterpret_cast<void*>(loose), "seasonal request");
         auto* reader = lookup(arg);
         check(reader && args[0] == reinterpret_cast<std::uintptr_t>(&reader->worker), "seasonal reader identity");
@@ -83,5 +91,7 @@ int wmain(int argc, wchar_t** argv) {
     BCryptCloseAlgorithmProvider(algorithm, 0);
     check(counts[0] == 1062 && counts[1] == 0 && counts[2] == 1062 && counts[3] == 1340, "all qualified assignments");
     check(catalog_fixture->resolve(nas_water_original_path) != nullptr, "Thick Nas surface");
-    std::cout << (counts[0] + counts[2] + counts[3]) << " native wardrobe requests matched independent ZIP hashes; Summer/unknown forwarded; outstanding cold handles retained.\n";
+    std::cout << (counts[0] + counts[2] + counts[3] - forwarded)
+              << " native wardrobe requests matched independent ZIP hashes; " << forwarded
+              << " excluded Winter assignments forwarded; Summer/unknown forwarded; outstanding cold handles retained.\n";
 }

@@ -4,6 +4,7 @@
 #include "nas_shipyard_schedule.hpp"
 #include "native_water_pami_reference.hpp"
 #include "native_bytes.hpp"
+#include "wardrobe_learning.hpp"
 
 #include <array>
 #include <atomic>
@@ -56,7 +57,7 @@ public:
         bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
         const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
         std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr,
-        NasWaterfallSelection waterfall_selection = nullptr);
+        NasWaterfallSelection waterfall_selection = nullptr, const WardrobeExclusions& exclusions = {});
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -141,7 +142,7 @@ private:
         unsigned seasons;
     };
     void prepare_wardrobe(const std::filesystem::path& directory, std::span<const std::uint8_t> data,
-                         WardrobeSeason season);
+                         WardrobeSeason season, const WardrobeExclusions& exclusions);
     std::vector<Garment> wardrobe_;
     WardrobeSeason wardrobe_season_ = nullptr;
 

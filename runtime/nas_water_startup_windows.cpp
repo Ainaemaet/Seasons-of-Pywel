@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
+#include "local_profile_windows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -192,7 +193,7 @@ std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const
 {
     const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
     const auto info = FindResourceW(module, MAKEINTRESOURCEW(324), MAKEINTRESOURCEW(10));
-    if (!info || SizeofResource(module, info) != 2005891) return {};
+    if (!info || SizeofResource(module, info) != 2025278) return {};
     constexpr ArchiveWindow indexes[]{
         {L"0009/0.pamt", 0, 9189015, "addd4fea10a493ff826a257c039238174ffb42fa2f08e688972f89644cce04f4"},
         {L"dlc/dlc_01/0009/0.pamt", 0, 326883, "d37cf9b5f851df2f8c41d25296ab3c7785d61918b82ae7bd01d2bcf4e3d4aada"},
@@ -202,7 +203,7 @@ std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const
     const auto* data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
     if (!data) return {};
     std::vector<std::uint8_t> bytes(data, data + SizeofResource(module, info));
-    if (!hash.matches(bytes, "709893ca62c997a4e94909f9082d8f75b36a6e36534ba4006c5f7680919ba8c8")) return {};
+    if (!hash.matches(bytes, "d6e21b5840041da737e4faf286ddb399780e74d29466adbc4f409434af2d915d")) return {};
     return bytes;
 }
 
@@ -348,6 +349,18 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     return inputs;
 }
 
+WardrobeExclusions load_wardrobe_exclusions(const std::filesystem::path& plugin_directory)
+{
+    WardrobeExclusions result;
+    constexpr std::size_t limit = 65536;
+    for (const auto* name : {L"Seasons/data/npcgarb.bad", L"PywelClimate.wardrobe.bad"}) {
+        const auto file = read_local_profile_bytes<limit>(plugin_directory / name);
+        if (file.status == LocalProfileFileStatus::loaded && file.size <= limit)
+            merge_wardrobe_exclusions(file.view(), result);
+    }
+    return result;
+}
+
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
                                         bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice,
                                         WardrobeSeason wardrobe_season, NasWaterfallSelection waterfall_selection) noexcept
@@ -360,7 +373,8 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
             inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season,
-            waterfall_selection);
+            waterfall_selection, wardrobe_season && !inputs->wardrobe.empty()
+                ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{});
         if (!resources) {
             return "paired resource cache refused";
         }
