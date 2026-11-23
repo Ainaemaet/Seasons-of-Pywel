@@ -188,6 +188,24 @@ std::optional<NasWaterfallAssets> load_nas_waterfall(
     return result;
 }
 
+std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const ArchiveHash& hash)
+{
+    const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
+    const auto info = FindResourceW(module, MAKEINTRESOURCEW(324), MAKEINTRESOURCEW(10));
+    if (!info || SizeofResource(module, info) != 1834436) return {};
+    constexpr ArchiveWindow indexes[]{
+        {L"0009/0.pamt", 0, 9189015, "addd4fea10a493ff826a257c039238174ffb42fa2f08e688972f89644cce04f4"},
+        {L"dlc/dlc_01/0009/0.pamt", 0, 326883, "d37cf9b5f851df2f8c41d25296ab3c7785d61918b82ae7bd01d2bcf4e3d4aada"},
+    };
+    for (const auto& index : indexes)
+        if (!read_window(root, index, hash)) return {};
+    const auto* data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
+    if (!data) return {};
+    std::vector<std::uint8_t> bytes(data, data + SizeofResource(module, info));
+    if (!hash.matches(bytes, "e2176ca8fe4337db068ffda072f5db6da9e2389dc205eb0bf09dfee5f516429c")) return {};
+    return bytes;
+}
+
 // This archive entry is a single LZ4 block following its 128-byte DDS header.
 // Only the pinned block reaches the decoder. Size and decoded identity are
 // checked independently before the renderer can receive either texture.
@@ -325,12 +343,14 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
         inputs.climate = load_nas_climate_texture(game_root, hash);
         inputs.waterfall = load_nas_waterfall(game_root, hash);
         inputs.shipyard = identify_nas_shipyard(game_root, hash);
+        inputs.wardrobe = load_wardrobe(game_root, hash);
     }
     return inputs;
 }
 
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
-                                        bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice) noexcept
+                                        bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice,
+                                        WardrobeSeason wardrobe_season) noexcept
 {
     try {
         const auto inputs = load_nas_water_inputs(game_root);
@@ -339,7 +359,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
         }
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
-            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard);
+            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season);
         if (!resources) {
             return "paired resource cache refused";
         }

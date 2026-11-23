@@ -2,3 +2,6 @@
 321 RCDATA "nas-waterfall-level.bin"
 322 RCDATA "nas-waterfall-prefab.bin"
 323 RCDATA "nas-waterfall-effect.bin"
+#ifdef PYWEL_PRIVATE_WARDROBE
+324 RCDATA "wardrobe.bin"
+#endif

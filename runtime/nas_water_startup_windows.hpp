@@ -18,6 +18,7 @@ struct NasWaterArchiveInputs {
     std::vector<std::uint8_t> climate;
     std::optional<NasWaterfallAssets> waterfall;
     NasShipyardArchive shipyard = NasShipyardArchive::unavailable;
+    std::vector<std::uint8_t> wardrobe;
 };
 
 // Reads the admitted water assets and the current build's base climate texture.
@@ -27,6 +28,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
 // admits resource reads only. The water transaction has its own owner.
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue = false,
                                         bool (*winter_for_texture)() noexcept = nullptr,
-                                        NasWaterStartupIce ice = IceCover::open) noexcept;
+                                        NasWaterStartupIce ice = IceCover::open,
+                                        WardrobeSeason wardrobe_season = nullptr) noexcept;
 
 }  // namespace pywel

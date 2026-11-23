@@ -392,7 +392,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
-    NasShipyardArchive shipyard)
+    NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -482,6 +482,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
         }
     }
     catalog->waterfall_begin_ = catalog->populated_;
+    if (wardrobe_season && !wardrobe.empty())
+        catalog->prepare_wardrobe(cache_directory, wardrobe, wardrobe_season);
     catalog->waterfall_flowing_ = waterfall && (lip_cover == IceCover::open || lip_cover == IceCover::thin);
     if (waterfall && (lip_cover == IceCover::thick || lip_cover == IceCover::solid)) {
         next = catalog->waterfall_begin_;
@@ -519,6 +521,47 @@ bool NasWaterResources::contains(const water_pami::Family& family) const noexcep
 
 const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path) const noexcept
 {
+    const auto index = resolve_index(path);
+    return index ? &reader_resource(*index) : nullptr;
+}
+
+void NasWaterResources::prepare_wardrobe(const std::filesystem::path& directory,
+    std::span<const std::uint8_t> data, WardrobeSeason season)
+{
+    if (data.size() < 12 || std::memcmp(data.data(), "PWGAR001", 8) != 0) return;
+    const auto count = native_bytes::value_at<std::uint32_t>(data, 8);
+    if (!count || count > data.size() / 8 || count > 5000) return;
+    data = data.subspan(12);
+    std::vector<Garment> files;
+    files.reserve(count);
+    unsigned used = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (data.size() < 7) return;
+        const auto name_size = native_bytes::value_at<std::uint16_t>(data, 0);
+        const unsigned mask = data[2];
+        const auto bytes = native_bytes::value_at<std::uint32_t>(data, 3);
+        data = data.subspan(7);
+        if (!name_size || name_size >= 256 || name_size > data.size() || !bytes
+            || bytes > data.size() - name_size || !mask || (mask & ~13u)) return;
+        const std::string name(reinterpret_cast<const char*>(data.data()), name_size);
+        data = data.subspan(name_size);
+        if (!name.starts_with("character/appearance/3_npc/") || !name.ends_with(".app_xml")
+            || (!files.empty() && files.back().file.logical > name)) return;
+        if (files.empty() || files.back().file.logical != name) used = 0;
+        if (used & mask) return;
+        used |= mask;
+        auto file = materialize(directory, {name, {data.begin(), data.begin() + bytes}});
+        if (!file) return;
+        files.push_back({{name, std::move(*file)}, mask});
+        data = data.subspan(bytes);
+    }
+    if (!data.empty()) return;
+    wardrobe_ = std::move(files);
+    wardrobe_season_ = season;
+}
+
+std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view path) const noexcept
+{
     if (!path.empty() && normalized_resource_char(path.front()) == '/') {
         path.remove_prefix(1);
     }
@@ -526,36 +569,54 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
         return path.size() == name.size() && std::equal(path.begin(), path.end(), name.begin(),
             [](char supplied, char canonical) { return normalized_resource_char(supplied) == canonical; });
     };
+    constexpr std::string_view prefix = "character/appearance/3_npc/";
+    if (wardrobe_season_ && path.size() >= prefix.size() && path.size() < 256
+        && std::equal(prefix.begin(), prefix.end(), path.begin(),
+            [](char a, char b) { return a == normalized_resource_char(b); })) {
+        std::array<char, 256> buffer;
+        std::transform(path.begin(), path.end(), buffer.begin(), normalized_resource_char);
+        const std::string_view key(buffer.data(), path.size());
+        const auto first = std::lower_bound(wardrobe_.begin(), wardrobe_.end(), key,
+            [](const Garment& a, std::string_view b) { return a.file.logical < b; });
+        if (first == wardrobe_.end() || first->file.logical != key) return {};
+        const auto season = wardrobe_season_();
+        if (!season || *season == Season::summer || *season > Season::winter) return {};
+        const unsigned mask = 1u << static_cast<unsigned>(*season);
+        for (auto it = first; it != wardrobe_.end() && it->file.logical == key; ++it) {
+            if (it->seasons & mask) return populated_ + static_cast<std::size_t>(it - wardrobe_.begin());
+        }
+        return {};
+    }
     if (winter_for_texture_ && matches("texture/climate_texture_1.dds")) {
         const unsigned variant = winter_for_texture_() ? 1 : 0;
         last_climate_.store(static_cast<int>(variant), std::memory_order_relaxed);
-        return &entries_[entry_count + variant].resource;
+        return entry_count + variant;
     }
     // Bind the authored instance to the entire ice family. Its private geometry
     // name resolves to the native mesh with mode-specific collision metadata.
     // Stock geometry and collision names continue to forward normally.
     if (startup_surface_ && matches(nas_water_original_path)) {
         startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
-        return &startup_surface_->resource;
+        return static_cast<std::size_t>(startup_surface_ - entries_.data());
     }
     if (startup_surface_ && matches("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")) {
         startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
-        return nullptr;
+        return {};
     }
     for (auto i = waterfall_begin_; i < populated_; ++i) {
         if (matches(entries_[i].logical)) {
             waterfall_requests_.fetch_or(1u << (i - waterfall_begin_), std::memory_order_relaxed);
-            return &entries_[i].resource;
+            return i;
         }
     }
     for (const auto& entry : std::span(entries_).first(entry_count)) {
         if (matches(entry.logical)) {
             if (&entry == startup_geometry_) startup_requests_.fetch_or(geometry, std::memory_order_relaxed);
             if (&entry == startup_collision_) startup_requests_.fetch_or(collision, std::memory_order_relaxed);
-            return &entry.resource;
+            return static_cast<std::size_t>(&entry - entries_.data());
         }
     }
-    return nullptr;
+    return {};
 }
 
 std::wstring_view NasWaterResources::waterfall_status() const noexcept

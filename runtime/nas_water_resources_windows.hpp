@@ -54,13 +54,19 @@ public:
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
         bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
-        const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable);
+        const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
+        std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
 
     // No allocation, file reads or wait on the lookup path.
     const NasWaterResolvedResource* resolve(std::string_view path) const noexcept;
+    std::optional<std::size_t> resolve_index(std::string_view path) const noexcept;
+    std::size_t reader_count() const noexcept { return populated_ + wardrobe_.size(); }
+    const NasWaterResolvedResource& reader_resource(std::size_t index) const noexcept {
+        return index < populated_ ? entries_[index].resource : wardrobe_[index - populated_].file.resource;
+    }
     std::span<const NasWaterResourceEntry> entries() const noexcept {
         return std::span(entries_).first(populated_);
     }
@@ -125,6 +131,15 @@ public:
 
 private:
     NasWaterResources() = default;
+
+    struct Garment {
+        NasWaterResourceEntry file;
+        unsigned seasons;
+    };
+    void prepare_wardrobe(const std::filesystem::path& directory, std::span<const std::uint8_t> data,
+                         WardrobeSeason season);
+    std::vector<Garment> wardrobe_;
+    WardrobeSeason wardrobe_season_ = nullptr;
 
     std::array<NasWaterResourceEntry, capacity> entries_;
     std::size_t populated_ = entry_count;

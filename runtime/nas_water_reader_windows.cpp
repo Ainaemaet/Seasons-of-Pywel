@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -125,7 +126,7 @@ struct Reader {
 std::array<void*, 14> previous{}, base_methods{};
 std::array<void*, 15> worker_table{};
 std::array<void*, 12> map_table{};
-std::array<Reader, NasWaterResources::capacity> readers{};
+std::vector<Reader> readers;
 const NasWaterResources* catalog = nullptr;
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> active{false};
@@ -228,7 +229,10 @@ bool filename(Map* map, const void*, NativeText** out)
 
 bool prepare_readers(const NasWaterResources& resources) noexcept
 {
-    if (resources.entries().size() > readers.size()) {
+    if (active.load(std::memory_order_acquire)) return false;
+    try {
+        readers.resize(resources.reader_count());
+    } catch (...) {
         return false;
     }
     worker_table[1] = reinterpret_cast<void*>(no_destroy);
@@ -242,8 +246,8 @@ bool prepare_readers(const NasWaterResources& resources) noexcept
     map_table[9] = reinterpret_cast<void*>(ready);
     map_table[10] = map_table[11] = reinterpret_cast<void*>(no_operation);
 
-    for (std::size_t i = 0; i < resources.entries().size(); ++i) {
-        const auto& asset = resources.entries()[i].resource;
+    for (std::size_t i = 0; i < readers.size(); ++i) {
+        const auto& asset = resources.reader_resource(i);
         auto& reader = readers[i];
         if (asset.path.empty() || asset.path.size() > 32767 || (!asset.native_alias && !asset.bytes)) {
             return false;
@@ -269,12 +273,8 @@ Reader* lookup(std::uintptr_t argument) noexcept
         || !copy_native(name.data(), text.data, std::size_t(text.length) + 1) || name[text.length]) {
         return nullptr;
     }
-    const auto* asset = catalog->resolve({name.data(), text.length});
-    if (!asset) {
-        return nullptr;
-    }
-    const auto found = std::ranges::find_if(readers, [asset](const Reader& reader) { return reader.map.asset == asset; });
-    return found == readers.end() ? nullptr : &*found;
+    const auto index = catalog->resolve_index({name.data(), text.length});
+    return index ? &readers[*index] : nullptr;
 }
 
 Worker* owner(std::uintptr_t handle) noexcept
@@ -285,10 +285,14 @@ Worker* owner(std::uintptr_t handle) noexcept
         || !copy_native(&pointer, reinterpret_cast<const void*>(handle + owner_offset), sizeof(pointer))) {
         return nullptr;
     }
-    const auto found = std::ranges::find_if(readers, [pointer](const Reader& reader) {
-        return reader.map.asset && &reader.worker == pointer;
-    });
-    return found == readers.end() ? nullptr : &found->worker;
+    static_assert(offsetof(Reader, worker) == 0);
+    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    const auto base = reinterpret_cast<std::uintptr_t>(readers.data());
+    if (address < base) return nullptr;
+    const auto delta = address - base;
+    const auto index = delta / sizeof(Reader);
+    if (index >= readers.size() || delta % sizeof(Reader)) return nullptr;
+    return &readers[index].worker;
 }
 
 bool publish_reader(const ReaderGameProfile& game, std::uintptr_t base,

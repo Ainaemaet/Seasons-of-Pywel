@@ -119,6 +119,11 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #endif
                 if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
                     bool (*winter_for_texture)() noexcept = nullptr;
+                    pywel::WardrobeSeason wardrobe_season = nullptr;
+#ifdef PYWEL_LIVE_SEASONS
+                    if (build == pywel::AlmanacGameBuild::steam_26776744)
+                        wardrobe_season = pywel::current_npc_schedule_season;
+#endif
 #if defined(PYWEL_LIVE_SEASONS) && defined(PYWEL_FIXED_SEASONS_ONLY)
                     if (build == pywel::AlmanacGameBuild::steam_26776744
                         && status.season_sampler_status == "fixed seasons enabled") {
@@ -139,7 +144,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #endif
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
                         ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue,
-                                                      winter_for_texture, startup_ice)
+                                                      winter_for_texture, startup_ice, wardrobe_season)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";
