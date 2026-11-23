@@ -125,12 +125,16 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         winter_for_texture = pywel::fixed_winter_texture_requested;
                     }
 #endif
-                    int startup_ice = 0;
+                    pywel::NasWaterStartupIce startup_ice = pywel::IceCover::open;
 #ifdef PYWEL_NAS_WATER_LIVE
                     const auto& saved = status.water_preferences;
-                    if (build == pywel::AlmanacGameBuild::steam_26776744 && saved && saved->fixed_ice
+                    if (build == pywel::AlmanacGameBuild::steam_26776744 && saved
                         && saved->fixed_level_offset.value_or(0) == 0) {
-                        startup_ice = static_cast<int>(*saved->fixed_ice);
+                        if (saved->fixed_ice) {
+                            startup_ice = *saved->fixed_ice;
+                        } else if (status.water == pywel::StartupWaterStatus::profile_loaded && status.fixed) {
+                            startup_ice = *status.fixed;
+                        }
                     }
 #endif
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()

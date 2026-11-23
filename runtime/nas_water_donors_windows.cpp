@@ -48,7 +48,7 @@ NativeNasWaterRetirement::Api retirement_api{};
 enum class Cycle { idle, registering_ice, canceling_ice, retiring_original, frozen,
                    registering_liquid, retiring_ice, thawed, canceled, stopped };
 enum class Removal { none, original, solid, rollback };
-enum class WaterChoice : int { unchanged = -1, off = 0, thin = 1, thick = 2, solid = 3 };
+enum class WaterChoice : int { automatic = -2, unchanged = -1, off = 0, thin = 1, thick = 2, solid = 3 };
 constinit std::atomic<Cycle> cycle{Cycle::idle};
 Removal pending_removal = Removal::none;
 bool enable_changes = false;
@@ -749,7 +749,7 @@ void queue_entry(void* manager)
     // liquid original for the separate donor transaction to retire.
     if (reader == NasWaterReaderProgress::ready) {
         const auto* resources = published_climate_catalog();
-        if (resources && resources->startup_ice_mode()) {
+        if (resources && (resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
             queue_progress.store(QueueProgress::entered, std::memory_order_relaxed);
             SetLastError(error);
             previous_queue(manager);
@@ -905,11 +905,22 @@ Function target(const NativeNasWaterEntry& entry) noexcept
 
 const char* nas_water_profile_status() noexcept
 {
-    if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {
+    if (const auto* resources = published_climate_catalog();
+        resources && (resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
         if (queue_progress.load(std::memory_order_relaxed) == QueueProgress::reader_lost)
             return "Ice pending. The resource reader lost its connection after startup.";
-        if (resources->startup_ice_mode() != static_cast<int>(choice.load(std::memory_order_acquire))) {
+        const auto startup_choice = resources->startup_ice_from_climate()
+            ? WaterChoice::automatic : static_cast<WaterChoice>(resources->startup_ice_mode());
+        if (startup_choice != choice.load(std::memory_order_acquire)) {
             return "Water profile changed. Restart the game to load the new river surface.";
+        }
+        if (resources->startup_ice_from_climate()) {
+            switch (static_cast<IceCover>(resources->startup_ice_mode())) {
+            case IceCover::open: return "Auto selected open water at Nas on launch. Restart after changing seasons.";
+            case IceCover::thin: return "Auto selected Thin ice at Nas on launch. Restart after changing seasons.";
+            case IceCover::thick: return "Auto selected Thick ice at Nas on launch. Restart after changing seasons.";
+            case IceCover::solid: return "Auto selected Solid ice at Nas on launch. Restart after changing seasons.";
+            }
         }
         const auto requests = resources->startup_requests();
         if (!(requests & NasWaterResources::authored_surface))
@@ -979,6 +990,8 @@ void request_nas_water_profile(const WaterPreferences& preferences) noexcept
             next = WaterChoice::thick;
         } else if (preferences.fixed_ice == IceCover::open) {
             next = WaterChoice::off;
+        } else if (!preferences.fixed_ice) {
+            next = WaterChoice::automatic;
         }
     }
     choice.store(next, std::memory_order_release);

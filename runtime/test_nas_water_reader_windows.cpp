@@ -157,7 +157,7 @@ int wmain(int argc, wchar_t** argv)
     need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->startup_requests(),
          "Off on restart forwards the original river path");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
-        []() noexcept { return winter; }, 2);
+        []() noexcept { return winter; }, IceCover::thick);
     need(bool(catalog_fixture), "prepared exact catalog");
     need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
     need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");

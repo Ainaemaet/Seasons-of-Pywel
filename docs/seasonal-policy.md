@@ -1,5 +1,28 @@
 # Regional temperature and freshwater ice
 
+## Nas River on Steam build 26776744
+
+The player saw Thick ice, walked Kliff onto it, saved Off, and saw liquid
+water again on the next launch. The accepted build is commit
+`36ccabdca41a`. Its reader handles the game's original request for
+`leveldata/hda/hda_55a3878b7a6f005440.pami`. The request selects a private
+Build 199 material that refers back to the shaped Nas river mesh and selects
+the matching collision metadata. Previously the reader recognized private
+donor names and waited for a scene placement that never appeared in the
+failed runs. Off forwards the original surface on the next launch.
+
+With a saved Auto water profile at authored height and a fixed season,
+the startup reader samples the stock climate map at that river placement
+and applies the game's local seasonal temperature calculation once. The
+current archive gives a Summer high of 29.08 °C and a Winter high of
+−14.92 °C, selecting open water and Thick respectively in the Windows
+fixture. Thin retains fluid physics. Thick and Solid select firm collision.
+Player confirmation currently covers manual Thick and Off across launches.
+Day-driven Auto, in-session transitions and other waterways need separate
+runtime evidence.
+
+## Regional policy
+
 The regional policy combines a qualified native daytime-high sample, the
 calendar shift, a supplied sum of regional adjustments, a nonpositive
 cold-wave adjustment and up to six degrees of eligible winter snow cooling.

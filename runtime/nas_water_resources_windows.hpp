@@ -38,7 +38,7 @@ public:
         const std::filesystem::path& cache_directory,
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
-        bool (*winter_for_texture)() noexcept = nullptr, int startup_ice_mode = 0);
+        bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -51,6 +51,7 @@ public:
     // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
     int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
     int startup_ice_mode() const noexcept { return startup_ice_mode_; }
+    bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
                               surface_file = 8, stock_collision = 16 };
     void filename_requested(const NasWaterResolvedResource* resource) const noexcept;
@@ -69,6 +70,7 @@ private:
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
     int startup_ice_mode_ = 0;
+    bool startup_ice_from_climate_ = false;
     const NasWaterResourceEntry* startup_surface_ = nullptr;
     const NasWaterResourceEntry* startup_geometry_ = nullptr;
     const NasWaterResourceEntry* startup_collision_ = nullptr;

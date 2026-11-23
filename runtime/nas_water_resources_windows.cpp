@@ -1,4 +1,5 @@
 #include "nas_water_resources_windows.hpp"
+#include "native_season_sampler.hpp"
 
 #include "nas_water_assets.hpp"
 #include "climate_grid.hpp"
@@ -178,7 +179,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
-    bool (*winter_for_texture)() noexcept, int startup_ice_mode)
+    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -192,6 +193,21 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     }
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
+    const auto* fixed_ice = std::get_if<IceCover>(&ice);
+    const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
+    int startup_ice_mode = fixed_ice ? static_cast<int>(*fixed_ice) : 0;
+    auto stock_grid = (winter_for_texture || automatic_ice_season) && !climate.empty()
+        ? decode_climate_grid(climate) : std::nullopt;
+    if (automatic_ice_season && stock_grid) {
+        // This is the placement of the authored Nas surface, in the temperate Hernand region.
+        auto high = sample_climate_day_high(*stock_grid, nas_water_authored_xz[0], nas_water_authored_xz[1]);
+        if (high && apply_season_to_day_high(*high, *automatic_ice_season, nas_water_authored_xz)) {
+            if (const auto cover = choose_auto_ice(automatic_ice_season->season, WaterKind::river, high)) {
+                startup_ice_mode = static_cast<int>(*cover);
+                catalog->startup_ice_from_climate_ = true;
+            }
+        }
+    }
     std::size_t next = 0;
     for (std::size_t variant = 0; variant < families->size(); ++variant) {
         const auto* family = &(*families)[variant];
@@ -238,7 +254,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
                     }
                 }
             }
-            auto grid = decode_climate_grid(dds);
+            auto grid = variant == 0 ? std::move(stock_grid) : decode_climate_grid(dds);
             if (!grid) return catalog;
             const std::string name = variant ? "pywel/climate/nas-winter.dds" : "pywel/climate/nas-stock.dds";
             auto file = materialize(cache_directory, {name, dds});

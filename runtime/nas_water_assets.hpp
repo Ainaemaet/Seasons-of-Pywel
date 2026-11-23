@@ -1,16 +1,21 @@
 #pragma once
 
+#include "seasonal_policy.hpp"
+
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace pywel {
 
 inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
+inline constexpr std::array<float, 2> nas_water_authored_xz{-10175.39453125f, -4408.37255859375f};
+using NasWaterStartupIce = std::variant<IceCover, SeasonReading>;
 
 struct NasWaterResourcePayload {
     std::string path;
