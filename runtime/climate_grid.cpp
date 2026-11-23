@@ -645,16 +645,21 @@ std::optional<ClimateSampleFootprint> climate_sample_footprint(float world_x, fl
                                  x->toward_center, z->toward_center, x->neighbor < x->center};
 }
 
-float ClimateSampleFootprint::day_high(const std::array<std::uint32_t, 4>& words) const noexcept
+float ClimateSampleFootprint::interpolate(const std::array<float, 4>& values) const noexcept
 {
-    const auto channel = [&](std::size_t i) { return static_cast<float>(words[i] >> 24) / 255.0f; };
     const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
     const auto pair = [&](std::size_t left) {
         const auto center = left + (center_on_right ? 1 : 0);
         const auto neighbor = left + (center_on_right ? 0 : 1);
-        return mix(channel(neighbor), channel(center), toward_center_x);
+        return mix(values[neighbor], values[center], toward_center_x);
     };
-    const float value = mix(pair(0), pair(2), toward_second_row);
+    return mix(pair(0), pair(2), toward_second_row);
+}
+
+float ClimateSampleFootprint::day_high(const std::array<std::uint32_t, 4>& words) const noexcept
+{
+    const auto channel = [&](std::size_t i) { return static_cast<float>(words[i] >> 24) / 255.0f; };
+    const float value = interpolate({channel(0), channel(1), channel(2), channel(3)});
     return std::clamp((value * 2.0f - 1.0f) * 50.0f, -50.0f, 50.0f);
 }
 

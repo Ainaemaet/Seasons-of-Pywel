@@ -168,6 +168,25 @@ void observe_field_snow(const TimedFieldDay& frame)
     if (field_snow.sample_time() != previous_time
         && !is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr)) field_snow.clear();
 }
+
+std::optional<float> surface_sample(std::uint64_t map, const WorldClimateGridLayout& grid,
+    const SampleSelection& selection, std::span<const std::uint32_t> stock, const float* position,
+    float uncooled, float seasonal)
+{
+    if (!position || grid.spacing_x != 80 || grid.spacing_z != 80) return {};
+    std::optional<RegisteredFieldDay> field;
+    std::optional<float> sampled;
+    {
+        const std::lock_guard lock(field_day_mutex);
+        if (!field_day) return {};
+        sampled = field_snow.snow_sample(map, grid.words, selection.revision, GetTickCount64(), stock,
+            position[0], position[1], uncooled, seasonal);
+        if (!sampled) return {};
+        field = field_day->day;
+    }
+    return selection.revision == calendar_profile_saves().revision()
+        && is_current_steam_26776744_field(image_base, *field, read_process_bytes, nullptr) ? sampled : std::nullopt;
+}
 #endif
 
 void record_sample(std::atomic<std::uint64_t>& observed, std::uint64_t revision) noexcept
@@ -198,21 +217,32 @@ bool __fastcall sample_season(const void* grid, const float* position, float* re
             if (snow_consumer && selection.reading) {
                 record_sample(snow_checked_revision, revision);
             }
+            const auto map = reinterpret_cast<std::uintptr_t>(grid);
+            WorldClimateGridLayout layout{};
             if (native_sample && selection.reading
-                && is_steam_26776744_world_climate_grid(image_base, reinterpret_cast<std::uintptr_t>(grid),
-                                                       read_process_bytes, nullptr)) {
+                && is_steam_26776744_world_climate_grid(image_base, map, read_process_bytes, nullptr, &layout)) {
                 float high = result[0];
 #ifdef PYWEL_NAS_WATER_READER
-                if (const auto* catalog = published_climate_catalog(); catalog && position) {
+                const auto* catalog = published_climate_catalog();
+                if (catalog && position) {
                     high = catalog->remove_loaded_cooling(high, position[0], position[1],
-                        reinterpret_cast<std::uintptr_t>(grid), read_process_bytes, nullptr);
+                        map, read_process_bytes, nullptr);
                 }
+#endif
+#ifdef PYWEL_REGIONAL_SNOW
+                const auto uncooled = high;
 #endif
                 if (!apply_season_to_day_high(high, *selection.reading,
                     position ? std::optional{std::array{position[0], position[1]}} : std::nullopt)) {
                     SetLastError(original_error);
                     return native_sample;
                 }
+#ifdef PYWEL_REGIONAL_SNOW
+                if (snow_consumer && catalog) {
+                    high = surface_sample(map, layout, selection, catalog->stock_climate_grid(),
+                                          position, uncooled, high).value_or(high);
+                }
+#endif
                 result[0] = high;
                 if (selection.day != 0) {
                     sampled_day.store(selection.day, std::memory_order_release);

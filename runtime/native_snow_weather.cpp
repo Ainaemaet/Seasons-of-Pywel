@@ -33,6 +33,32 @@ struct WeatherFrame {
     bool operator==(const WeatherFrame&) const = default;
 };
 
+// CPU rows 196..204, columns 125..133 from the verified settlement-caps.bin for
+// build 26776744 (SHA-256 f8c0d7b43294e7dea0bb709e7cbe7c8adc14b459308727c956528a12422e4824).
+constexpr std::array<std::uint8_t,81> nas_depth_caps{
+    50,50,50,50,50,25, 0, 0, 0,
+    25,25,25,25,25,25, 0, 0, 0,
+     0, 0, 0, 0,25,25, 0, 0, 0,
+     0, 0, 0, 0,25,25,25,25,25,
+     0, 0, 0, 0,25,50,50,50,25,
+     0, 0, 0, 0,25,50,50,50,50,
+     0, 0, 0, 0,25,25,25,25,25,
+     0, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+std::optional<std::size_t> nas_patch_cell(std::size_t cell) noexcept {
+    const auto row = cell / climate_side, col = cell % climate_side;
+    if (row < 196 || row > 204 || col < 125 || col > 133) return {};
+    return (row - 196) * 9 + col - 125;
+}
+
+float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonReading& season) noexcept {
+    const std::array center{(static_cast<float>(cell % climate_side) - 255.5f) * 80.0f,
+                            (static_cast<float>(cell / climate_side) - 255.5f) * 80.0f};
+    float high = (static_cast<float>(word >> 24) / 255.0f * 2 - 1) * 50;
+    return apply_season_to_day_high(high, season, center) ? high : std::numeric_limits<float>::quiet_NaN();
+}
+
 std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate) noexcept {
     WeatherFrame f{};
     std::uint64_t table{};
@@ -123,6 +149,8 @@ void FieldSnowSession::clear() noexcept {
     sample_time_.reset();
     history_.reset();
     ordinal_ = 0;
+    observed_.reset();
+    display_map_ = display_words_ = 0;
 }
 
 void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
@@ -141,28 +169,64 @@ void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     // four times per wall second unless the saved calendar has just changed.
     if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return;
     std::optional<LocalSnowReading> observation;
+    display_map_ = display_words_ = 0;
+    std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
-        if (const auto f = stable_weather(build, image, read, context, true)) {
-            const auto row = f->cell / climate_side, col = f->cell % climate_side;
-            // This private route has qualified the temperate Nas patch only.
-            if (row >= 196 && row <= 204 && col >= 125 && col <= 133) {
-                const std::array center{(static_cast<float>(col) - 255.5f) * 80.0f,
-                                        (static_cast<float>(row) - 255.5f) * 80.0f};
-                float high = (static_cast<float>(stock[f->cell] >> 24) / 255.0f * 2 - 1) * 50;
-                if (apply_season_to_day_high(high, *season, center)) {
-                    const auto local = precipitation(*f);
-                    observation = LocalSnowReading{f->cell, high, std::max(local.rain, local.snow),
-                        f->clock, f->map, f->words, f->weather};
-                }
+        f = stable_weather(build, image, read, context, true);
+        if (f && nas_patch_cell(f->cell)) {
+            const auto high = local_seasonal_high(stock[f->cell], f->cell, *season);
+            if (std::isfinite(high)) {
+                const auto local = precipitation(*f);
+                observation = LocalSnowReading{f->cell, high, std::max(local.rain, local.snow),
+                    f->clock, f->map, f->words, f->weather};
             }
         }
     }
     if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
     revision_ = revision;
     if (!history_ && observation) history_ = RegionalSnow::start(*time, 0);
-    if (history_) history_->observe_local(*time, ++ordinal_, observation);
+    if (history_ && history_->observe_local(*time, ++ordinal_, observation) && f && season
+        && std::isfinite(season->temperature_shift_c)) {
+        if (observation) observed_.set(*nas_patch_cell(observation->cell));
+        if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {
+            for (std::size_t i = 0; i < display_.size(); ++i) {
+                if (!observed_[i]) continue;
+                const auto cell = (196 + i / 9) * climate_side + 125 + i % 9;
+                const auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
+                    season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), nas_depth_caps[i]);
+                if (!layers) continue;
+                display_[i] = snow_display_channel(static_cast<std::uint8_t>(stock[cell] >> 24), *layers, *thresholds);
+            }
+            display_map_ = f->map;
+            display_words_ = f->words;
+        }
+    }
     last_sample_ms_ = wall_ms;
     sample_time_ = time;
+}
+
+std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
+    std::uint64_t wall_ms, std::span<const std::uint32_t> stock, float x, float z,
+    float uncooled, float seasonal) const noexcept {
+    if (!map || display_map_ != map || !words || display_words_ != words || revision != revision_
+        || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
+        || !std::isfinite(uncooled) || !std::isfinite(seasonal)) return {};
+    const auto footprint = climate_sample_footprint(x, z);
+    if (!footprint) return {};
+    std::array<float,4> correction{};
+    bool observed = false;
+    for (std::size_t i = 0; i < correction.size(); ++i) {
+        const auto cell = footprint->rows[i/2] + i%2;
+        const auto local = nas_patch_cell(cell);
+        if (local && observed_[*local]) {
+            correction[i] = (static_cast<float>(display_[*local]) - static_cast<float>(stock[cell] >> 24)) * (100.0f / 255.0f);
+            observed = true;
+        } else {
+            correction[i] = seasonal - uncooled;
+        }
+    }
+    if (!observed) return {};
+    return std::clamp(uncooled + footprint->interpolate(correction), -50.0f, 50.0f);
 }
 
 } // namespace pywel

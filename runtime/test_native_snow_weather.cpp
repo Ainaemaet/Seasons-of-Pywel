@@ -69,6 +69,8 @@ SnowRenderTemperatures verify_settings(Frame& f, const char* defaults_path) {
     check(!read(),"overlapping slopes accepted");
     f.blocks[slot].pop_back();
     check(!read(),"partial threshold read accepted");
+    for (unsigned i=0; i<4; ++i) std::copy_n(bytes.begin()+4*i,4,settings.begin()+0x50*i);
+    f.put(slot,settings);
     return t;
 }
 
@@ -231,6 +233,22 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
         const auto covered = session.history()->prepare_transfer(*session.sample_time(), stock, original, regions,
             caps, highs, true, thresholds);
         check(covered && covered->cpu_words[nas] != stock_words[nas], "registered time failed paired snow transfer");
+        constexpr float cx = -10200.0f, cz = -4440.0f; // Center of Nas cell (128,200).
+        constexpr std::uint64_t storage = 0x7b000000;
+        const auto query = [&](float x, float z, std::uint64_t wall, std::uint64_t rev,
+                               std::uint64_t backing, float seasonal_offset) {
+            const auto base = sample_climate_day_high(stock_words,x,z).value();
+            return session.snow_sample(map,backing,rev,wall,stock_words,x,z,base+0.75f,base+0.75f+seasonal_offset);
+        };
+        const auto cooked = sample_climate_day_high(covered->cpu_words,cx,cz).value();
+        check(std::abs(query(cx,cz,30250,revision,storage,-10).value()-cooked-0.75f)<1e-4f,
+              "cover or depth sample disagreed with the DDS texel at a zero-depth settlement");
+        const auto halfway = sample_climate_day_high(covered->cpu_words,cx+40,cz).value();
+        check(std::abs(query(cx+40,cz,30250,revision,storage,-10).value()-halfway-0.75f+5)<1e-4f,
+              "snow/bare boundary lost the untouched neighbor's seasonal input");
+        check(!query(cx,cz,30751,revision,storage,-10) && !query(cx,cz,30250,revision+1,storage,-10)
+              && !query(cx,cz,30250,revision,storage+4,-10)
+              && !query(cx+200,cz,30250,revision,storage,-10), "stale or unobserved snow sample admitted");
         const auto at_winter = layers().depth;
         settings.fixed_season = Season::summer;
         season = read_calendar(settings, field.day);
@@ -255,6 +273,36 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
         check(session.sample_time()->field() != rewound,"unobserved frame gap retained potential old save");
         frame(53754,86400000,stock_words);
         check(!session.history() && !session.sample_time(),"invalid clock retained field history");
+        check(!query(cx,cz,53754,revision,storage,-10),"retired field kept its snow presentation");
+        // Exercise settlement fringes against the full-map transfer using the authentic caps.
+        for (const unsigned col : {129u,130u}) {
+            const float east = (static_cast<float>(col)-255.5f)*80;
+            const auto cell = 200*climate_side+col;
+            field.day = 92;
+            settings.fixed_season = Season::winter;
+            season = read_calendar(settings,field.day);
+            locate(east,cz);
+            for (unsigned m=0; m<=120; ++m) frame(60000+m*250,m*60000,stock_words);
+            auto reference = highs;
+            reference[cell] = sample_climate_day_high(stock_words,east,cz).value();
+            check(apply_season_to_day_high(reference[cell],*season,std::array{east,cz}),"fringe Winter reference");
+            const auto output = session.history()->prepare_transfer(*session.sample_time(),stock,original,regions,
+                caps,reference,true,thresholds);
+            const auto red = output->rgba_rows[(311*512+col)*4];
+            check(caps[cell]==(col==129?25:50) && red==(output->cpu_words[cell]>>24)
+                  && std::abs(query(east,cz,90000,revision,storage,-10).value()-0.75f-
+                      sample_climate_day_high(output->cpu_words,east,cz).value())<1e-4f,"settlement fringe sample");
+            settings.fixed_season = Season::summer;
+            season = read_calendar(settings,field.day);
+            ++revision;
+            for (unsigned m=121; m<=700; ++m) frame(60000+m*250,m*60000,stock_words);
+            const float stock_high = sample_climate_day_high(stock_words,east,cz).value();
+            check(session.history()->layers()[cell].ground_cover==0
+                  && std::abs(query(east,cz,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
+                  "complete Summer thaw retained a display adjustment");
+            session.clear();
+        }
+        std::cout<<"Native snow sample replay passed: settlement 0/25/50, blended bank, stock thaw, stale rejection.\n";
         std::cout<<"Registered field snow replay passed: stock to Winter accumulation, Summer melt, restart and reload.\n";
     }
     auto render = [&](unsigned minute) {

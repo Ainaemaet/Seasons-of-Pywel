@@ -33,6 +33,7 @@ struct ClimateSampleFootprint {
     std::array<std::size_t, 2> rows;
     float toward_center_x, toward_second_row;
     bool center_on_right;
+    float interpolate(const std::array<float, 4>& values) const noexcept;
     float day_high(const std::array<std::uint32_t, 4>& words) const noexcept;
 };
 std::optional<ClimateSampleFootprint> climate_sample_footprint(float world_x, float world_z) noexcept;

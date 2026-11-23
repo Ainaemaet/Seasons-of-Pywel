@@ -2,6 +2,7 @@
 
 #include "almanac_game_build.hpp"
 #include "regional_snow.hpp"
+#include <bitset>
 
 namespace pywel {
 
@@ -31,11 +32,18 @@ public:
         AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context);
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
+    // Called only for a named 80-unit map by the game's snow presentation queries.
+    std::optional<float> snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
+        std::uint64_t wall_ms, std::span<const std::uint32_t> stock, float x, float z,
+        float uncooled_high, float seasonal_high) const noexcept;
 private:
     std::optional<RegisteredFieldDay> field_;
     std::optional<RegionalSnow> history_;
     std::optional<FieldClockInstant> sample_time_;
     std::uint64_t generation_{}, last_frame_ms_{}, last_sample_ms_{}, ordinal_{}, revision_{};
+    std::bitset<81> observed_;
+    std::array<std::uint8_t, 81> display_{};
+    std::uint64_t display_map_{}, display_words_{};
 };
 
 } // namespace pywel

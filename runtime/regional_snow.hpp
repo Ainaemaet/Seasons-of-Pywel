@@ -92,6 +92,10 @@ private:
 std::optional<SnowLayers> regional_snow_cover(SnowLayers pack, RegionClimate region,
     bool winter, float winter_reference_high_c, std::uint8_t depth_limit_percent) noexcept;
 
+// Encode the effective layers into the same first channel used by CPU and terrain.
+// The caller has validated the render thresholds and resolved the regional depth cap.
+std::uint8_t snow_display_channel(std::uint8_t stock, SnowLayers layers, SnowRenderTemperatures thresholds) noexcept;
+
 // Always compose the display map from the original DDS. Do not feed its
 // rendered temperatures back into the next regional weather interval.
 std::optional<std::vector<std::uint8_t>> regional_snow_texture(
