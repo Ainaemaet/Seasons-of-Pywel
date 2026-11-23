@@ -70,9 +70,10 @@ enum class RuntimeEvent : unsigned {
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
     river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
-    terrain_snow_copy, terrain_shader_refresh, terrain_window_first, terrain_window_last = terrain_window_first + 7
+    terrain_snow_copy, terrain_shader_refresh, terrain_window_first, terrain_window_last = terrain_window_first + 7,
+    resident_rod, resident_veto, placement_rod, placement_veto
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::terrain_window_last) < 64);
+static_assert(static_cast<unsigned>(RuntimeEvent::placement_veto) < 64);
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
@@ -742,7 +743,21 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
         }
 #endif
 #ifdef PYWEL_NAS_WATER_LIVE
-        if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {
+        const auto* resources = published_climate_catalog();
+#ifdef PYWEL_NAS_FISHING
+        if (resources) {
+            const auto events = resources->fishing_events();
+            if (events & NasWaterResources::resident_rod)
+                log_runtime(RuntimeEvent::resident_rod, "Shipyard resident rod candidate observed during winter ice");
+            if (events & NasWaterResources::resident_veto)
+                log_runtime(RuntimeEvent::resident_veto, "Nas ice declined a resident rod candidate");
+            if (events & NasWaterResources::placement_rod)
+                log_runtime(RuntimeEvent::placement_rod, "Shipyard row containing a rod considered for placement during winter ice");
+            if (events & NasWaterResources::placement_veto)
+                log_runtime(RuntimeEvent::placement_veto, "Nas ice declined a new fishing placement");
+        }
+#endif
+        if (resources && resources->startup_ice_mode()) {
             const auto requests = resources->startup_requests();
             log_runtime(RuntimeEvent::river_wait, "Nas authored ice route active");
             if (requests & NasWaterResources::authored_surface)

@@ -108,6 +108,15 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
         return calls==1 && !f.read_released_record && value==expected;
     };
     auto cold = [&](std::uint64_t expected) { return check(frame,success,frozen,frozen,expected); };
+    const auto prior = catalog.fishing_events();
+    if (prior & (NasWaterResources::placement_rod | NasWaterResources::placement_veto)) return false;
+    f.put(record,std::array{key,225u,55u});
+    f.put(f.point+0x10,std::uint32_t{0xec28f231});
+    if (!check(frame,success,thaw,frozen,success) || catalog.fishing_events()!=prior) return false;
+    const auto observed = prior | NasWaterResources::placement_rod;
+    if (!check(frame,blocked,frozen,frozen,blocked) || catalog.fishing_events()!=observed
+        || !check(frame,success,frozen,thaw,success) || catalog.fishing_events()!=observed
+        || !cold(blocked) || catalog.fishing_events()!=(observed | NasWaterResources::placement_veto)) return false;
     for (const auto& r : source) {
         f.put(f.point+0x10,r.rod);
         for (std::uint32_t flag=0; flag<4; ++flag) {
@@ -190,7 +199,10 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
         return result==expected && calls==1 && !f.read_released_record;
     };
     const auto cold=[&](std::uint64_t expected) { return check(frozen,frozen,accept,expected); };
-    if (!cold(decline) || !check(open,open,accept,accept) || !check(frozen,open,accept,accept)
+    if (!check(open,open,accept,accept) || catalog.fishing_events()!=0
+        || !check(frozen,frozen,decline,decline) || catalog.fishing_events()!=NasWaterResources::resident_rod
+        || !check(frozen,open,accept,accept) || catalog.fishing_events()!=NasWaterResources::resident_rod
+        || !cold(decline) || catalog.fishing_events()!=(NasWaterResources::resident_rod | NasWaterResources::resident_veto)
         || !check(open,frozen,accept,accept) || !check(frozen,frozen,accept+2,accept+2)) return false;
     f.put(pair,std::array<std::uint8_t,2>{1,0}); // The next activity on this row.
     if (!cold(accept)) return false;
