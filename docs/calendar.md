@@ -58,8 +58,10 @@ accumulates, settles in dry weather, and melts. Save the calendar profile
 to apply it to subsequent weather intervals. The optional `snow_pace`
 key accepts `slow`, `normal`, or `fast`. Existing profiles default to `normal`.
 
-The private regional wind build reads optional wind percentages from the same
-profile. Use 0–400, where 100 is the authored speed. An omitted value inherits
+The Almanac’s **Wind** page edits optional wind percentages in the calendar
+profile. Choose a region, enter a percentage, and save the calendar profile.
+**Use inherited** clears that region’s override. Use 0–400, where 100 is the
+authored speed. An omitted value inherits
 the previous rule. Precedence runs from `wind_everywhere` to the local
 province, then `wind_mountains`, `wind_desert`, and `wind_settlements`.
 The province keys are `wind_hernand`, `wind_pailune`, `wind_demeniss`,
