@@ -192,7 +192,7 @@ std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const
 {
     const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
     const auto info = FindResourceW(module, MAKEINTRESOURCEW(324), MAKEINTRESOURCEW(10));
-    if (!info || SizeofResource(module, info) != 1834436) return {};
+    if (!info || SizeofResource(module, info) != 2005891) return {};
     constexpr ArchiveWindow indexes[]{
         {L"0009/0.pamt", 0, 9189015, "addd4fea10a493ff826a257c039238174ffb42fa2f08e688972f89644cce04f4"},
         {L"dlc/dlc_01/0009/0.pamt", 0, 326883, "d37cf9b5f851df2f8c41d25296ab3c7785d61918b82ae7bd01d2bcf4e3d4aada"},
@@ -202,7 +202,7 @@ std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const
     const auto* data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
     if (!data) return {};
     std::vector<std::uint8_t> bytes(data, data + SizeofResource(module, info));
-    if (!hash.matches(bytes, "e2176ca8fe4337db068ffda072f5db6da9e2389dc205eb0bf09dfee5f516429c")) return {};
+    if (!hash.matches(bytes, "709893ca62c997a4e94909f9082d8f75b36a6e36534ba4006c5f7680919ba8c8")) return {};
     return bytes;
 }
 

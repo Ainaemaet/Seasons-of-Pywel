@@ -23,6 +23,7 @@ class Look:
     body: str
     armor: tuple
     before: bytes
+    armor_block: bytes
     after: bytes
 
     @classmethod
@@ -48,7 +49,12 @@ class Look:
             pos = match.end()
         if block[pos:].strip() or not names:
             return None
-        return cls(body, tuple(names), before + b"<Armor>", b"</Armor>" + after)
+        return cls(body, tuple(names), before + b"<Armor>", block, b"</Armor>" + after)
+
+    def without_last_part(self):
+        # read() verified every byte in the block and accepted at least one tag.
+        prefix, _, last = self.armor_block.rpartition(b"<Prefab")
+        return self.before + prefix.rstrip() + last.partition(b"/>")[2] + self.after
 
 
 def read_learning(shown, excluded):
@@ -145,19 +151,28 @@ class Wardrobe:
             return "changed or unsupported stock appearance"
         old = tuple(n.lower() for n in base.armor)
         new = tuple(n.lower() for n in outfit.armor)
+        sex = identity[2]
+        child = sex == "nhm" and base.body in CHILD_BODIES
+        cloaks = self.cloaks.get((sex, _shape(base.body)), ())
+        donor = self.donors.get(source)
+        donor_parts = tuple(n.lower() for n in donor[1].armor) if donor else ()
+        # Retained Winter outfits may append a cloak after the selected clothes.
+        # Omit only that optional layer, then qualify the remaining look normally.
+        if (season == "winter" and not child and _accessory(new[-1]) == "cloak"
+                and new[-1] not in cloaks and new[-1] not in old and new.count(new[-1]) == 1
+                and (source == "layered" or (donor and new[:-1] == donor_parts))):
+            candidate = outfit.without_last_part()
+            new = new[:-1]
         counts = Counter(new)
         added = counts - Counter(old)
         if not added or any(counts[part] > 1 for part in added):
             return "unchanged or repeated parts"
-        sex = identity[2]
         npc_rig = ("3_npc", "01_nhm" if sex == "nhm" else "02_nhw")
         allowed = {npc_rig, ("1_pc", "01_phm" if sex == "nhm" else "02_phw")}
         for part in added:
             rigs = self.fits.get(part)
             if not rigs or not rigs.issubset(allowed) or ("_ub_" in part and rigs != {npc_rig}):
                 return "unqualified prefab"
-        child = sex == "nhm" and base.body in CHILD_BODIES
-        cloaks = self.cloaks.get((sex, _shape(base.body)), ())
         if source == "cloak" or child or season != "winter":
             if (new[:-1] != old or _accessory(new[-1]) != "cloak"
                     or (repaired is None and new[-1] not in cloaks)):
@@ -171,10 +186,8 @@ class Wardrobe:
         else:
             if source in self.excluded:
                 return "excluded donor"
-            donor = self.donors.get(source)
             if not donor or donor[0] != sex or donor[1].body != base.body:
                 return "donor body changed"
-            donor_parts = tuple(n.lower() for n in donor[1].armor)
             if new != donor_parts and not (new[:-1] == donor_parts and _accessory(new[-1]) == "cloak"
                                             and new[-1] in cloaks):
                 return "donor garments changed"

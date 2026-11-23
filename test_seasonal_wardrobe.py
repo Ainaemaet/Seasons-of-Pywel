@@ -57,6 +57,41 @@ class WardrobeTests(unittest.TestCase):
         xml = outfit("standard", ("stock",))
         self.assertIsNone(Look.read(xml.replace(b'Name="stock"', b'Name="stock" Condition="event"')))
 
+    def test_winter_donor_survives_an_unqualified_optional_cloak(self):
+        name = DONOR.rsplit("/", 1)[1]
+        good = name.encode()
+        rig = "rig_nude_20_01"
+        own = outfit(rig, ("own_ub",), "own")
+        donor = outfit(rig, ("northern_ub_coat", "boots"), "donor")
+        retained = outfit(rig, ("northern_ub_coat", "boots", CLOAK), "own")
+        paths = [PREFAB, "character/bin__/prefab/3_npc/01_nhm/armor/northern_ub_coat.prefab",
+                 "character/bin__/prefab/3_npc/01_nhm/boots/boots.prefab"]
+        for shown, exclude, expected in ((good, b"", True), (b"", b"", True), (good, b"# v2\n" + good, False)):
+            wardrobe = Wardrobe({BOY: own, DONOR: donor}, paths, shown, exclude)
+            self.assertEqual(wardrobe.qualify("winter", BOY, name, retained) == "qualified", expected)
+            self.assertEqual(wardrobe.appearance(BOY, "winter"),
+                             outfit(rig, ("northern_ub_coat", "boots"), "own") if expected else own)
+            self.assertEqual(wardrobe.appearance(BOY, "summer"), own)
+            self.assertEqual(name in wardrobe.shown, bool(shown))
+        wardrobe = Wardrobe({BOY: own, DONOR: donor}, paths, good)
+        changed = retained.replace(b'<Prefab Name="boots"/>', b'')
+        self.assertNotEqual(wardrobe.qualify("winter", BOY, name, changed), "qualified")
+        self.assertEqual(wardrobe.appearance(BOY, "winter"), own)
+
+    def test_layered_winter_keeps_a_fitting_hat_when_only_the_cloak_fails(self):
+        rig = "rig_nude_20_01"
+        hat = "cd_phm_00_hel_good"
+        own = outfit(rig, ("own_ub", "own_hand"))
+        hat_path = "character/bin__/prefab/1_pc/01_phm/hats/" + hat + ".prefab"
+        wardrobe = Wardrobe({BOY: own}, [hat_path, PREFAB])
+        self.assertNotEqual(wardrobe.qualify("winter", BOY, "layered",
+                                            outfit(rig, ("own_hand", hat, CLOAK))), "qualified")
+        retained = outfit(rig, ("own_ub", "own_hand", hat, CLOAK))
+        self.assertEqual(wardrobe.qualify("winter", BOY, "layered", retained), "qualified")
+        self.assertEqual(wardrobe.appearance(BOY, "winter"), outfit(rig, ("own_ub", "own_hand", hat)))
+        self.assertNotEqual(wardrobe.qualify("spring", BOY, "cloak",
+                                            outfit(rig, ("own_ub", "own_hand", CLOAK))), "qualified")
+
 
 if __name__ == "__main__":
     unittest.main()

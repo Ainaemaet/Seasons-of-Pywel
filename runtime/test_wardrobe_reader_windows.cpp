@@ -81,7 +81,7 @@ int wmain(int argc, wchar_t** argv) {
         check(!owner(reinterpret_cast<std::uintptr_t>(handle.data())), "interior pointer is not an owned worker");
     }
     BCryptCloseAlgorithmProvider(algorithm, 0);
-    check(counts[0] == 1062 && counts[1] == 0 && counts[2] == 1062 && counts[3] == 1131, "all qualified assignments");
+    check(counts[0] == 1062 && counts[1] == 0 && counts[2] == 1062 && counts[3] == 1340, "all qualified assignments");
     check(catalog_fixture->resolve(nas_water_original_path) != nullptr, "Thick Nas surface");
-    std::cout << "3255 native wardrobe requests matched independent ZIP hashes; Summer/unknown forwarded; outstanding cold handles retained.\n";
+    std::cout << (counts[0] + counts[2] + counts[3]) << " native wardrobe requests matched independent ZIP hashes; Summer/unknown forwarded; outstanding cold handles retained.\n";
 }
