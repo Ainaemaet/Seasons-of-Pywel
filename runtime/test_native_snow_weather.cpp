@@ -250,6 +250,8 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     check(river.cell==nas && river.precipitation==0.5f && river.day_high==-8, "Nas weather or XZ mapping");
     f.change_on_second=clock+0xc8; f.reads=0; f.change_byte=3; f.change_mask=0x80;
     check(!read(),"position crossed climate cells during capture");
+    f.reads=0; f.change_byte=0; f.change_mask=1;
+    check(!read(),"position changed within one climate cell during capture");
     f.change_on_second=0;
     put(0x34,79.0f); f.put(map,object);
     check(!read(),"nonstandard climate grid spacing");
@@ -308,6 +310,49 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         }
     }
     std::cout<<"Remote and local warm melt agreed at all three paces in rain and dry weather at millisecond cadence.\n";
+    {
+        FieldSnowSession session;
+        RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
+        CalendarSettings settings;
+        settings.fixed_season=Season::winter;
+        const auto season=read_calendar(settings,field.day).value();
+        const auto active=read_steam_26776744_weather_layer(image,Frame::read,&f).value();
+        const auto xz=nas_water_authored_xz;
+        locate(xz[0],xz[1]);
+        const auto tick = [&](std::uint64_t wall, std::uint64_t revision=5) {
+            session.update(field,wall,revision,season,stock_words,build,image,Frame::read,&f,SnowPace::normal);
+        };
+        tick(0);
+        auto high=sample_climate_day_high(stock_words,xz[0],xz[1]).value();
+        check(apply_season_to_day_high(high,season,xz),"weather caption fixture temperature");
+        const auto mixed=session.nearby_weather(active,5,0);
+        check(mixed && mixed->precipitation==LocalPrecipitation{0.5f,1.0f}
+              && mixed->day_high==high && mixed->ground==SeasonalGroundSnow{0,0},
+              "weather caption did not pair local precipitation, temperature and ground");
+        auto retired=active;
+        ++retired.weather;
+        check(!session.nearby_weather(retired,5,0) && !session.nearby_weather(active,6,0)
+              && !session.nearby_weather(active,5,501),"weather caption retained a retired reading");
+        locate((140.f-255.5f)*80,(210.f-255.5f)*80);
+        f.put(weather+0x16c,std::array{0.0f,0.65f});
+        tick(250);
+        const auto rain=session.nearby_weather(active,5,250);
+        check(rain && rain->precipitation==LocalPrecipitation{0.65f,0.0f} && !rain->ground,
+              "weather caption depended on being inside the seasonal snow terrain");
+        f.put(weather+0x16c,std::array{0.0f,0.0f});
+        tick(500);
+        const auto dry=session.nearby_weather(active,5,500);
+        check(dry && dry->precipitation==LocalPrecipitation{0,0},"dry reading treated as unavailable");
+        f.put(weather+0x128,std::uint8_t{0});
+        tick(750);
+        check(!session.nearby_weather(active,5,750),"unavailable weather displayed as dry");
+        f.put(weather+0x128,std::uint8_t{1});
+        f.put(weather+0x16c,std::array{1.0f,0.5f});
+        tick(1000);
+        session.clear();
+        check(!session.nearby_weather(active,5,1000),"clearing the field kept a weather caption");
+        std::cout<<"Almanac weather replay passed inside and outside the seasonal snow terrain, including stale and retired readings.\n";
+    }
     {
         // One 80-unit cell has a cold center and a warm eastern edge. Keep
         // the storm, field and calendar identical on all three approaches.

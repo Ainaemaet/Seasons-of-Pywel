@@ -230,8 +230,8 @@ struct AlmanacBook::View {
     std::size_t book_size = 1;
     HWND window = nullptr;
 #ifdef PYWEL_REGIONAL_SNOW
-    std::optional<SeasonalGroundSnow> ground_snow;
-    ULONGLONG next_ground_read = 0;
+    std::optional<SeasonalFieldWeather> field_weather;
+    ULONGLONG next_weather_read = 0;
 #endif
 
     AlmanacProfileSave& save() noexcept { return page == Page::calendar ? calendar_save : water_save; }
@@ -627,14 +627,22 @@ struct AlmanacBook::View {
             canvas->text(L"Calendar", box(424, 110, 260, 44), Text::heading, brass);
 #ifdef PYWEL_REGIONAL_SNOW
             const auto now = GetTickCount64();
-            if (now >= next_ground_read) {
-                ground_snow = nearby_seasonal_ground();
-                next_ground_read = now + 250;
+            if (now >= next_weather_read) {
+                field_weather = nearby_seasonal_weather();
+                next_weather_read = now + 250;
             }
-            if (ground_snow) {
-                wchar_t local[80]{};
-                std::swprintf(local, std::size(local), L"Local seasonal snow  \u00b7  Cover %u%%  \u00b7  Depth %u%%",
-                              (100u * ground_snow->cover + 127u) / 255u, (100u * ground_snow->depth + 127u) / 255u);
+            if (field_weather) {
+                const auto [rain, snow] = field_weather->precipitation;
+                const wchar_t* conditions = snow > 0 ? (rain > 0 ? L"Rain & snow" : L"Snow")
+                                                     : (rain > 0 ? L"Rain" : L"Dry");
+                wchar_t ground[40]{};
+                if (const auto cover = field_weather->ground) {
+                    std::swprintf(ground, std::size(ground), L"  \u00b7  Cover %u%%  \u00b7  Depth %u%%",
+                                  (100u * cover->cover + 127u) / 255u, (100u * cover->depth + 127u) / 255u);
+                }
+                wchar_t local[96]{};
+                std::swprintf(local, std::size(local), L"%ls  \u00b7  %.1f \u00b0C daily high%ls",
+                              conditions, field_weather->day_high, ground);
                 canvas->text(local, box(424, 45, 552, 34), Text::caption, muted);
             }
 #endif

@@ -20,6 +20,12 @@ struct SeasonalGroundSnow {
     bool operator==(const SeasonalGroundSnow&) const = default;
 };
 
+struct SeasonalFieldWeather {
+    LocalPrecipitation precipitation;
+    float day_high;
+    std::optional<SeasonalGroundSnow> ground;
+};
+
 // Supply the build identified by the host and a bounded, read-only provider.
 // These observations do not supply a save identity or elapsed weather history.
 std::optional<LocalPrecipitation> read_local_precipitation(
@@ -55,6 +61,8 @@ public:
     std::optional<SeasonalGroundSnow> ground_at(const ActiveWeatherLayer& world, std::uint64_t map,
         std::uint64_t words, std::uint64_t revision, std::uint64_t wall_ms, float x, float z) const noexcept;
     std::optional<SeasonalGroundSnow> nearby_ground(std::uint64_t revision, std::uint64_t wall_ms) const noexcept;
+    std::optional<SeasonalFieldWeather> nearby_weather(const ActiveWeatherLayer& world,
+        std::uint64_t revision, std::uint64_t wall_ms) const noexcept;
     // Called only for a named 80-unit map by the game's snow presentation queries.
     std::optional<float> snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
         std::uint64_t wall_ms, std::span<const std::uint32_t> stock, float x, float z,
@@ -74,6 +82,8 @@ private:
     std::array<SeasonalGroundSnow, NasSnowTextureRows::cells> ground_{};
     std::bitset<NasSnowTextureRows::cells> ground_valid_;
     std::optional<std::array<float, 2>> camera_xz_;
+    std::optional<SeasonalFieldWeather> weather_;
+    ActiveWeatherLayer weather_world_{};
     ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};
 };
@@ -82,7 +92,7 @@ private:
 // Fast rejection for unrelated graphics commands. Never dereference the hint.
 std::uint64_t nas_snow_texture_hint() noexcept;
 std::span<const std::uint32_t> nas_snow_stock_grid() noexcept;
-std::optional<SeasonalGroundSnow> nearby_seasonal_ground() noexcept;
+std::optional<SeasonalFieldWeather> nearby_seasonal_weather() noexcept;
 // The renderer supplies a resource it already owns. The captured game addresses
 // are compared by value only. This transfers neither COM ownership nor queue state.
 std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept;

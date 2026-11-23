@@ -308,19 +308,23 @@ std::span<const std::uint32_t> nas_snow_stock_grid() noexcept
     return catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
 }
 
-std::optional<SeasonalGroundSnow> nearby_seasonal_ground() noexcept
+std::optional<SeasonalFieldWeather> nearby_seasonal_weather() noexcept
 {
+    if (installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic) return {};
     const auto revision = calendar_profile_saves().revision();
+    const auto world = read_steam_26776744_weather_layer(image_base, read_process_bytes, nullptr);
+    if (!world) return {};
     RegisteredFieldDay day{};
-    std::optional<SeasonalGroundSnow> result;
+    std::optional<SeasonalFieldWeather> result;
     {
         const std::unique_lock lock(field_day_mutex, std::try_to_lock);
         if (!lock || !field_day) return {};
-        result = field_snow.nearby_ground(revision, GetTickCount64());
+        result = field_snow.nearby_weather(*world, revision, GetTickCount64());
         if (!result) return {};
         day = field_day->day;
     }
     return is_current_steam_26776744_field(image_base, day, read_process_bytes, nullptr)
+        && world == read_steam_26776744_weather_layer(image_base, read_process_bytes, nullptr)
         && revision == calendar_profile_saves().revision() ? result : std::nullopt;
 }
 
