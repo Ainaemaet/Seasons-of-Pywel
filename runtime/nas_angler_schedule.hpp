@@ -63,21 +63,30 @@ inline bool allow_nas_angler_assignment(
         return game_allows;
     }
 
-    // Current shipyard bank transforms resolved by placement UUID in build
-    // 26776744. Every center is at least 12.13 m inside the projected pool.
-    // The 12 m disks also contain all six retained resident observations.
+    // Current shipyard fishing stands in west-to-east order. The lower pool
+    // covers a 12 m radius along each consecutive segment, including its ends.
     static constexpr std::array<std::array<float, 2>, 13> banks{{
+        {-10100.615234375f, -4416.32763671875f}, {-10099.396484375f, -4415.6328125f},
+        {-10097.8330078125f, -4415.84375f}, {-10081.326171875f, -4411.29296875f},
         {-10080.43359375f, -4413.6044921875f}, {-10076.0146484375f, -4408.22265625f},
-        {-10075.5615234375f, -4406.869140625f}, {-10044.7958984375f, -4400.68505859375f},
-        {-10048.0703125f, -4401.36572265625f}, {-10049.23046875f, -4401.86767578125f},
-        {-10050.544921875f, -4402.71728515625f}, {-10081.326171875f, -4411.29296875f},
-        {-10097.8330078125f, -4415.84375f}, {-10099.396484375f, -4415.6328125f},
-        {-10100.615234375f, -4416.32763671875f}, {-10055.5107421875f, -4403.998046875f},
-        {-10056.765625f, -4403.3564453125f},
+        {-10075.5615234375f, -4406.869140625f}, {-10056.765625f, -4403.3564453125f},
+        {-10055.5107421875f, -4403.998046875f}, {-10050.544921875f, -4402.71728515625f},
+        {-10049.23046875f, -4401.86767578125f}, {-10048.0703125f, -4401.36572265625f},
+        {-10044.7958984375f, -4400.68505859375f},
     }};
-    for (const auto& bank : banks) {
-        const double dx = double(world[0]) - bank[0];
-        const double dz = double(world[2]) - bank[1];
+    for (std::size_t i = 0; i < banks.size(); ++i) {
+        const auto& bank = banks[i];
+        double dx = double(world[0]) - bank[0];
+        double dz = double(world[2]) - bank[1];
+        // Residents can walk between stands. New spawns use the authored
+        // stands themselves and keep the original placement radius.
+        if (check == AnglerScheduleCheck::resident_candidate && i > 0) {
+            const double sx = double(banks[i - 1][0]) - bank[0];
+            const double sz = double(banks[i - 1][1]) - bank[1];
+            const double t = std::clamp((dx * sx + dz * sz) / (sx * sx + sz * sz), 0.0, 1.0);
+            dx -= t * sx;
+            dz -= t * sz;
+        }
         if (dx * dx + dz * dz <= 144.0) return false;
     }
     return game_allows;
