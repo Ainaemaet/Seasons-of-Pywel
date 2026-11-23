@@ -180,6 +180,12 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                                 ? "private Nas River controls active" : "paired reader and donor queue active";
                         }
                     }
+#ifdef PYWEL_NAS_FISHING
+                    if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
+                        status.fishing_status = pywel::start_nas_fishing_schedule(build)
+                            ? "Nas angler schedule active" : "Nas angler schedule unavailable";
+                    }
+#endif
                 }
 #endif
             }

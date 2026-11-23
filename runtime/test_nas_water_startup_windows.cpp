@@ -156,6 +156,64 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
     return cold(blocked) && check(invalid,success,frozen,frozen,success);
 }
 
+bool check_resident_fishing(const pywel::NasWaterResources& catalog)
+{
+    using namespace pywel;
+    FishingScheduleFixture f;
+    constexpr std::uint64_t actor=0x1000, owner=0x1400, transform=0x1800, pair=0x2000;
+    constexpr std::array<float,3> local{-76.f,515.86969f,-408.0786f};
+    constexpr std::array<std::int16_t,2> tiles{-10,-4};
+    constexpr std::array<float,11> identity{1,1,1,0,0,0,1,0,0,0,0};
+    constexpr NasFishingConditions frozen{Season::winter,IceCover::thick};
+    constexpr NasFishingConditions open{Season::winter,IceCover::open};
+    constexpr std::uint64_t accept=0xcd12345600ull, decline=accept+1;
+    f.put(actor,f.image+0x5996708);
+    f.put(actor+0x68,owner);
+    f.put(owner+0x1a0,transform);
+    f.put(transform,f.image+0x59d0b40);
+    f.put(transform+8,actor);
+    f.put(transform+0xb4,local);
+    f.put(transform+0xc0,tiles);
+    f.put(transform+0xd0,identity);
+    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0x75cc7cceu,356});
+    f.put(0x210,std::uint32_t{4});
+    const auto check = [&](NasFishingConditions before, NasFishingConditions after,
+                           std::uint64_t original, std::uint64_t expected) {
+        unsigned calls=0;
+        f.directory_reads=0;
+        f.placement_returned=false;
+        f.read_released_record=false;
+        const auto result = catalog.evaluate_resident_angler(f.image,f.row,actor,pair,f.read,&f,
+            [&] { ++calls; f.placement_returned=true; return original; },
+            [&] { return f.placement_returned ? after : before; });
+        return result==expected && calls==1 && !f.read_released_record;
+    };
+    const auto cold=[&](std::uint64_t expected) { return check(frozen,frozen,accept,expected); };
+    if (!cold(decline) || !check(open,open,accept,accept) || !check(frozen,open,accept,accept)
+        || !check(open,frozen,accept,accept) || !check(frozen,frozen,accept+2,accept+2)) return false;
+    f.put(pair,std::array<std::uint8_t,2>{1,0}); // The next activity on this row.
+    if (!cold(accept)) return false;
+    f.put(pair,std::array<std::uint8_t,2>{0,1});
+    if (!cold(accept)) return false;
+    f.put(pair,std::uint16_t{0});
+    f.put(transform+8,owner);
+    if (!cold(accept)) return false;
+    f.put(transform+8,actor);
+    f.put(transform+0xd0,0.f);
+    if (!cold(accept)) return false;
+    f.put(transform+0xd0,identity);
+    f.put(transform+0xc0,std::array<std::int16_t,2>{-4,-10});
+    if (!cold(accept)) return false;
+    f.put(transform+0xc0,tiles);
+    f.put(actor,f.image+0x5915278); // The pre-update actor table.
+    if (!cold(accept)) return false;
+    f.put(actor,f.image+0x5996708);
+    f.interrupt_route=owner+0x1a0; // Component disappears during the native row lookup.
+    if (!cold(accept)) return false;
+    f.interrupt_route=0;
+    return cold(decline);
+}
+
 bool check_loaded_categories(const pywel::NasWaterResources& catalog,
                              const std::filesystem::path& directory)
 {
@@ -492,6 +550,11 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
         std::puts("Verified resident and placement return polarity, concurrent thaw, opaque return bits and loaded schedule overrides.");
         if (argc == 11) {
+            if (!check_resident_fishing(*shipyard)) {
+                std::fputs("Resident angler ownership, bank position or freeze/thaw verdict differed.\n",stderr);
+                return 1;
+            }
+            std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor, and return on thaw.");
             if (!check_placement_routes(*shipyard,argv[9])) {
                 std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);
                 return 1;

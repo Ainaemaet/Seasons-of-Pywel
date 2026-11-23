@@ -298,6 +298,34 @@ NasShipyardAssignment read_assignment(NasShipyardArchive archive, std::uint64_t 
     const std::array keys{first->entry.key};
     return {archive, id, {id.schedule_key, 0, first->action, keys}};
 }
+
+struct ResidentPosition {
+    std::uint64_t owner, transform;
+    std::array<float, 3> local;
+    std::array<std::int16_t, 2> grid;
+    bool operator==(const ResidentPosition&) const = default;
+};
+
+std::optional<ResidentPosition> read_resident_position(ScheduleReader copy, std::uint64_t image,
+    std::uint64_t actor, std::uint64_t selected) noexcept
+{
+    // ClientActor and ClientTransformSyncActorComponent primary tables for
+    // Steam 26776744. The game returns this packet directly for identity TRS.
+    constexpr std::uint64_t actor_table = 0x5996708, transform_table = 0x59d0b40;
+    if (!image || image > UINT64_MAX-transform_table) return {};
+    ResidentPosition p{};
+    std::array<std::uint8_t, 2> pair{};
+    std::uint64_t type{}, parent{};
+    std::array<std::uint32_t, 11> trs{};
+    constexpr auto one = std::bit_cast<std::uint32_t>(1.f);
+    constexpr std::array<std::uint32_t, 11> identity{one,one,one,0,0,0,one,0,0,0,0};
+    if (!copy(selected,0,pair) || pair != std::array<std::uint8_t, 2>{0,0}
+        || !copy(actor,0,type) || type != image+actor_table || !copy(actor,0x68,p.owner)
+        || !copy(p.owner,0x1a0,p.transform) || !copy(p.transform,0,type) || type != image+transform_table
+        || !copy(p.transform,8,parent) || parent != actor || !copy(p.transform,0xd0,trs) || trs != identity
+        || !copy(p.transform,0xb4,p.local) || !copy(p.transform,0xc0,p.grid)) return {};
+    return p;
+}
 }  // namespace
 
 bool NasAnglerPlacementFrame::valid() const noexcept
@@ -339,6 +367,24 @@ NasShipyardAssignment NasWaterResources::capture_angler_placement(std::uint64_t 
     const auto assignment = read_assignment(shipyard_, image, route->row, copy, &route->directory_entry);
     if (read_placement_route(record, copy) != route) return {};
     return assignment;
+}
+
+std::optional<NasResidentAngler> NasWaterResources::capture_resident_angler(std::uint64_t image,
+    std::uint64_t row, std::uint64_t actor, std::uint64_t selected,
+    NativeRangeReader reader, void* context) const noexcept
+{
+    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    const ScheduleReader copy{reader, context};
+    ScheduleIdentity id{};
+    if (!copy(row,0,id) || id[0] != 0x97669a74u) return {};
+    const auto position = read_resident_position(copy,image,actor,selected);
+    if (!position) return {};
+    const auto assignment = read_assignment(shipyard_,image,row,copy,&id);
+    if (!assignment.has_fishing_point() || read_resident_position(copy,image,actor,selected) != position) return {};
+    auto world = position->local;
+    world[0] += 1000.f * position->grid[0];
+    world[2] += 1000.f * position->grid[1];
+    return NasResidentAngler{assignment,world};
 }
 
 std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(

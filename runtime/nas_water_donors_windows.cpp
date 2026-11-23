@@ -6,6 +6,9 @@
 #include "native_nas_water_scene.hpp"
 #include "native_nas_water_stage.hpp"
 #include "water_profile.hpp"
+#ifdef PYWEL_NAS_FISHING
+#include "nas_fishing_windows.hpp"
+#endif
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -902,6 +905,16 @@ Function target(const NativeNasWaterEntry& entry) noexcept
 }
 
 }  // namespace
+
+#ifdef PYWEL_NAS_FISHING
+bool start_nas_fishing_schedule(AlmanacGameBuild build) noexcept
+{
+    if (build != AlmanacGameBuild::steam_26776744 || !nas_water_reader_prepared()) return false;
+    const auto init = MH_Initialize();
+    return (init == MH_OK || init == MH_ERROR_ALREADY_INITIALIZED)
+        && install_nas_fishing(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)),read_bytes);
+}
+#endif
 
 std::optional<IceCover> current_nas_fishing_cover() noexcept
 {

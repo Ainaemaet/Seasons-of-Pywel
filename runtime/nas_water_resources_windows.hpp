@@ -36,6 +36,11 @@ struct NasAnglerPlacementFrame {
                          NasFishingConditions current, NativeRangeReader read, void* context) const noexcept;
 };
 
+struct NasResidentAngler {
+    NasShipyardAssignment assignment;
+    std::array<float, 3> world;
+};
+
 // Prepared off the game callback. A complete immutable catalog may be shared
 // by native reader callbacks. Keep it alive for as long as a reader owns it.
 class NasWaterResources {
@@ -77,6 +82,21 @@ public:
                                                           NativeRangeReader read, void* context) const noexcept;
     NasShipyardAssignment capture_angler_placement(std::uint64_t image, std::uint64_t record,
                                                   NativeRangeReader read, void* context) const noexcept;
+    std::optional<NasResidentAngler> capture_resident_angler(std::uint64_t image, std::uint64_t row,
+        std::uint64_t actor, std::uint64_t selected, NativeRangeReader read, void* context) const noexcept;
+
+    template<class Consider, class Conditions>
+    std::uint64_t evaluate_resident_angler(std::uint64_t image, std::uint64_t row,
+        std::uint64_t actor, std::uint64_t selected, NativeRangeReader read, void* context,
+        Consider original, Conditions conditions) const noexcept
+    {
+        const auto before = conditions();
+        const auto candidate = before.winter_ice()
+            ? capture_resident_angler(image,row,actor,selected,read,context) : std::nullopt;
+        const std::uint64_t result = original();
+        if (!candidate || (result & 0xffu) != 0) return result;
+        return candidate->assignment.resident_result(result, 0, candidate->world, before, conditions());
+    }
 
     template<class Place, class Conditions>
     std::uint64_t evaluate_angler_placement(std::uint64_t image, std::uint64_t record,

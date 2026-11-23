@@ -975,6 +975,10 @@ std::string describe_startup(const StartupStatus& status)
         message += "; season sampler ";
         message += status.season_sampler_status;
     }
+    if (!status.fishing_status.empty()) {
+        message += ", ";
+        message += status.fishing_status;
+    }
     if (!status.startup_witness.empty()) {
         message += ", ";
         message += status.startup_witness;
