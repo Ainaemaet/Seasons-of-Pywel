@@ -5,8 +5,10 @@
 #include "climate_grid.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace pywel {
@@ -27,6 +29,7 @@ struct LocalSnowReading {
     std::size_t cell; // CPU climate order
     float day_high, precipitation;
     std::uint64_t clock, climate_map, words, weather_layer;
+    bool accumulate_here = true;
 };
 
 struct SnowRenderTemperatures {
@@ -57,9 +60,12 @@ public:
     bool advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather);
     // One ordinal per weather update, including missed or unavailable samples.
     // A bounded pair in the same cell estimates the local interval. Movement,
-    // missing ticks and clock jumps re-anchor without evolving unobserved snow.
+    // missing ticks and clock jumps re-anchor the local precipitation history.
+    // A stable climate can also melt previously observed snow in another cell
+    // when its temperature makes the melt rate independent of precipitation.
     bool observe_local(FieldClockInstant time, std::uint64_t ordinal,
-        std::optional<LocalSnowReading> reading, SnowPace pace = SnowPace::normal);
+        std::optional<LocalSnowReading> reading, SnowPace pace = SnowPace::normal,
+        const std::function<float(std::size_t)>& other_cell_high = {});
     // Prepare matching CPU words and render rows for this field time from
     // an independently observed original upload. The consumer owns publication.
     std::optional<ClimateTransfer> prepare_transfer(FieldClockInstant time,
@@ -78,7 +84,8 @@ private:
     std::uint64_t last_ordinal_{};
     double local_dry_{};
     // Keep sub-texel changes across short updates, including at slow game speeds.
-    double local_depth_{}, local_cover_{};
+    struct PreciseLayers { double depth, cover; };
+    std::unordered_map<std::size_t, PreciseLayers> local_snow_;
     SnowPace last_pace_ = SnowPace::normal;
     double hour_, dry_;
     std::vector<SnowLayers> cells_;

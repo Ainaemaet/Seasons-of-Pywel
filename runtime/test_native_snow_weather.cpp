@@ -270,6 +270,44 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         return FieldClockInstant::capture({state,state,state.identity,
             {reinterpret_cast<const std::uint8_t*>(parts.data()),sizeof(parts)}}).value();
     };
+    // Once the regional high reaches 3 C, the retained warm melt calculation
+    // gives the same answer for dry weather and rain. Compare both along a trip.
+    for (const auto pace : {SnowPace::slow,SnowPace::normal,SnowPace::fast}) {
+        for (const float rain : {0.0f,1.0f}) {
+            auto local = RegionalSnow::start(time(0),0).value();
+            LocalSnowReading snow{nas,-8,1,clock,map,0x7b000000,weather};
+            for (unsigned m=0;m<=60;++m) check(local.observe_local(time(m),m+1,snow,pace),"cold replay");
+            auto remote = local;
+            snow.day_high=3;
+            snow.precipitation=rain;
+            auto elsewhere=snow;
+            elsewhere.cell=hernand;
+            elsewhere.day_high=-12;
+            elsewhere.accumulate_here=false;
+            auto other_high = [](std::size_t cell){return cell==nas ? 3.0f : -12.0f;};
+            local.observe_local(time(60),63,snow,pace);
+            remote.observe_local(time(60),63,elsewhere,pace,other_high);
+            const auto before=remote.layers()[nas];
+            for (unsigned ms=1;ms<=2000;++ms) {
+                local.observe_local(time(60,1,ms),63+ms,snow,pace);
+                remote.observe_local(time(60,1,ms),63+ms,elsewhere,pace,other_high);
+            }
+            const auto after=remote.layers()[nas];
+            check(after.depth==local.layers()[nas].depth && after.ground_cover==local.layers()[nas].ground_cover
+                  && after.depth<before.depth && after.ground_cover<before.ground_cover
+                  && remote.layers()[hernand].ground_cover==0,"remote warm melt changed with camera, rain or tick precision");
+            remote.observe_local(time(61),2064,elsewhere,pace,[](std::size_t){return 2.999f;});
+            remote.observe_local(time(63),2065,elsewhere,pace,other_high); // fast-travel jump
+            remote.observe_local(time(64),2067,elsewhere,pace,other_high); // changed profile
+            ++elsewhere.words;
+            remote.observe_local(time(65),2068,elsewhere,pace,other_high); // replaced climate map storage
+            remote.observe_local(time(66),2069,std::nullopt,pace,other_high);
+            remote.observe_local(time(67),2070,elsewhere,pace,other_high);
+            check(remote.layers()[nas].depth==after.depth && remote.layers()[nas].ground_cover==after.ground_cover,
+                  "remote snow aged through uncertain weather, field, calendar or travel");
+        }
+    }
+    std::cout<<"Remote and local warm melt agreed at all three paces in rain and dry weather at millisecond cadence.\n";
     auto pack = RegionalSnow::start(time(0),0).value();
     const auto caps=file(caps_path);
     const ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
@@ -505,6 +543,37 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               && session.ground_at(world,map,storage,revision,182500,center(117),center(210))==SeasonalGroundSnow{255,255}
               && !session.ground_at(world,map,storage,revision,182500,center(118),center(210)),
               "changing the camera mixed settlement, countryside or unobserved ground");
+        // The river district stays loaded while the player waits in town. A warm
+        // summer day melts the previous storm at both places, even if it is raining.
+        const auto country = 210 * climate_side + 117;
+        const auto deep_country = texture(182500).value();
+        settings.fixed_season = Season::summer;
+        season = read_calendar(settings,field.day);
+        ++revision;
+        frame(182750,731*60000,stock_words);
+        check(session.history()->layers()[country].ground_cover==1,"summer selection backdated a thaw");
+        for (unsigned m=732;m<=791;++m) frame(250*m,m*60000,stock_words);
+        const auto thawing = session.history()->layers()[country];
+        const auto partial_country = texture(197750).value();
+        check(thawing.ground_cover > 0 && thawing.ground_cover < 1 &&
+              thawing.depth > 0 && thawing.depth < 1,"snow in the countryside did not melt while waiting in town");
+        locate(center(140),center(210));  // The field is active, but this area has no seasonal terrain mask.
+        for (unsigned m=792;m<=1430;++m) frame(250*m,m*60000,stock_words);
+        check(!session.nearby_ground(revision,357500)
+              && session.ground_at(world,map,storage,revision,357500,center(117),center(210))==SeasonalGroundSnow{0,0},
+              "warm countryside retained the last storm until revisited");
+        const auto bare_country = texture(357500).value();
+        const auto remote_pixel = (511-210-bare_country.top)*bare_country.side+117-bare_country.left;
+        const auto original_red = stock_words[country]>>24;
+        check(deep_country.rgba[remote_pixel][0] < partial_country.rgba[remote_pixel][0]
+              && partial_country.rgba[remote_pixel][0] < original_red && bare_country.covered[remote_pixel]
+              && bare_country.rgba[remote_pixel][0]==original_red,"remote ground disagreed with terrain during thaw");
+        if (renderer_replay)
+            write_terrain_replay(std::string(renderer_replay)+".remote-thaw",{&deep_country,&partial_country,&bare_country});
+        locate(center(117),center(210));
+        frame(357750,1431*60000,stock_words);
+        check(session.nearby_ground(revision,357750)==SeasonalGroundSnow{0,0},"returning resurrected melted snow");
+        std::cout<<"Warm remote thaw passed: standing in town melted the previous rural storm and returning kept bare ground.\n";
         session.clear();
         check(!session.nearby_ground(revision,182500)
               && !session.ground_at(world,map,storage,revision,182500,center(117),center(210)),

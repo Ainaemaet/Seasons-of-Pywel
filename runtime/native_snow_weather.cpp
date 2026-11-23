@@ -210,23 +210,25 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
         f = stable_weather(build, image, read, context, true, &xz);
-        if (f && snow_patch_cell(f->cell)) {
+        if (f) {
             const auto high = local_seasonal_high(stock[f->cell], f->cell, *season);
             if (std::isfinite(high)) {
                 const auto local = precipitation(*f);
                 observation = LocalSnowReading{f->cell, high, std::max(local.rain, local.snow),
-                    f->clock, f->map, f->words, f->weather};
+                    f->clock, f->map, f->words, f->weather, snow_patch_cell(f->cell).has_value()};
             }
         }
     }
     if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
     revision_ = revision;
     const bool terrain_known = elevations.size() == climate_texels;
-    if (!history_ && f && (observation || restoration_footprint_.any() || (terrain_known && season->season == Season::winter)))
+    const bool local_snow = observation && observation->accumulate_here;
+    if (!history_ && f && (local_snow || restoration_footprint_.any() || (terrain_known && season->season == Season::winter)))
         history_ = RegionalSnow::start(*time, 0);
-    if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace) && f && season
+    const auto regional_high = [&](std::size_t cell) { return local_seasonal_high(stock[cell], cell, *season); };
+    if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace, regional_high) && f && season
         && std::isfinite(season->temperature_shift_c)) {
-        if (observation) observed_.set(*snow_patch_cell(observation->cell));
+        if (local_snow) observed_.set(*snow_patch_cell(observation->cell));
         if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {
             blanket_.reset();
             for (std::size_t i = 0; i < display_.size(); ++i) {
@@ -254,8 +256,8 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
             display_map_ = f->map;
             display_words_ = f->words;
             display_world_ = *f;
-            if (observation) camera_xz_ = xz;
-            if (observation && f->cell / climate_side >= 196 && f->cell / climate_side <= 204
+            if (local_snow) camera_xz_ = xz;
+            if (local_snow && f->cell / climate_side >= 196 && f->cell / climate_side <= 204
                 && f->cell % climate_side >= 125 && f->cell % climate_side <= 133)
                 position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*snow_patch_cell(f->cell)]};
         }

@@ -150,6 +150,7 @@ bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, 
     if (hours == 0) return true;
     const auto step = for_interval(hours, dry_, precipitation, *speed);
     if (!valid_time(step.next_dry)) return false;
+    local_snow_.clear();
     for (std::size_t i = 0; i < highs.size(); ++i) {
         double depth = cells_[i].depth, cover = cells_[i].ground_cover;
         step.update(depth, cover, highs[i]);
@@ -161,7 +162,8 @@ bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, 
 }
 
 bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
-    std::optional<LocalSnowReading> reading, SnowPace pace) {
+    std::optional<LocalSnowReading> reading, SnowPace pace,
+    const std::function<float(std::size_t)>& other_cell_high) {
     if (!field_time_ || time.field() != field_time_->field() || time.milliseconds() < field_time_->milliseconds()
         || ordinal == 0 || ordinal <= last_ordinal_) return false;
     const auto speed = rates(pace);
@@ -171,25 +173,44 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
     const auto elapsed = time.milliseconds() - field_time_->milliseconds();
     // One game minute is the maximum interval estimated from two readings.
     // Longer gaps (including rest or fast travel) start a fresh observation.
-    const bool contiguous = reading && last_local_ && ordinal - last_ordinal_ == 1 && elapsed <= 60000
-        && reading->cell == last_local_->cell && reading->clock == last_local_->clock
+    const bool continuous_field = reading && last_local_ && ordinal - last_ordinal_ == 1 && elapsed <= 60000
+        && reading->clock == last_local_->clock
         && reading->climate_map == last_local_->climate_map && reading->words == last_local_->words
-        && reading->weather_layer == last_local_->weather_layer
-        && pace == last_pace_ && (reading->day_high < 3) == (last_local_->day_high < 3)
+        && reading->weather_layer == last_local_->weather_layer && pace == last_pace_;
+    const bool contiguous = continuous_field && reading->accumulate_here && last_local_->accumulate_here
+        && reading->cell == last_local_->cell
+        && (reading->day_high < 3) == (last_local_->day_high < 3)
         && (reading->day_high < 0) == (last_local_->day_high < 0)
         && (reading->precipitation > 0.05f) == (last_local_->precipitation > 0.05f);
-    if (!contiguous) {
-        local_dry_ = 0;
-        if (reading) {
-            local_depth_ = cells_[reading->cell].depth;
-            local_cover_ = cells_[reading->cell].ground_cover;
+    const double hours = static_cast<double>(elapsed) / 3600000.0;
+    if (continuous_field && elapsed && other_cell_high &&
+        time.milliseconds()/86400000 == field_time_->milliseconds()/86400000) {
+        const auto warm_step = for_interval(hours, 0, 0, *speed);
+        for (auto it = local_snow_.begin(); it != local_snow_.end();) {
+            auto current = it++;
+            const auto cell = current->first;
+            if (cell == reading->cell) continue;
+            const float temp = other_cell_high(cell);
+            if (!high(temp) || temp < 3) continue;
+            auto& pack = current->second;
+            warm_step.update(pack.depth, pack.cover, temp);
+            cells_[cell] = {static_cast<float>(pack.depth), static_cast<float>(pack.cover)};
+            if (pack.depth == 0 && pack.cover == 0) local_snow_.erase(current);
         }
-    } else if (elapsed != 0) {
+    }
+    if (!contiguous) local_dry_ = 0;
+    else if (elapsed != 0) {
         const float amount = (reading->precipitation + last_local_->precipitation) * 0.5f;
-        const auto step = for_interval(static_cast<double>(elapsed) / 3600000.0, local_dry_, amount, *speed);
+        const auto step = for_interval(hours, local_dry_, amount, *speed);
         const float mean_high = (reading->day_high + last_local_->day_high) * 0.5f;
-        step.update(local_depth_, local_cover_, mean_high);
-        cells_[reading->cell] = {static_cast<float>(local_depth_), static_cast<float>(local_cover_)};
+        const auto cell = reading->cell;
+        const auto previous = cells_[cell];
+        if (previous.depth || previous.ground_cover || (step.storm && mean_high < 3)) {
+            auto& pack = local_snow_.try_emplace(cell, PreciseLayers{previous.depth,previous.ground_cover}).first->second;
+            step.update(pack.depth, pack.cover, mean_high);
+            cells_[cell] = {static_cast<float>(pack.depth), static_cast<float>(pack.cover)};
+            if (pack.depth == 0 && pack.cover == 0) local_snow_.erase(cell);
+        }
         local_dry_ = step.next_dry;
     }
     if (elapsed != 0) dry_ = 0; // A local reading cannot extend a field-wide dry spell.
