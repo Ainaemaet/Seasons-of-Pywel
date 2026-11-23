@@ -56,6 +56,12 @@ class Look:
         prefix, _, last = self.armor_block.rpartition(b"<Prefab")
         return self.before + prefix.rstrip() + last.partition(b"/>")[2] + self.after
 
+    def with_cloak(self, name):
+        garments = self.armor_block.rstrip()
+        newline = b"\r\n" if b"\r\n" in self.before + self.armor_block else b"\n"
+        tag = b'\t\t<Prefab Name="' + name.encode("ascii") + b'"/>'
+        return self.before + garments + newline + tag + self.armor_block[len(garments):] + self.after
+
 
 def read_learning(shown, excluded):
     """Read retained source names. Exclusions predating v2 were not visibility qualified."""
@@ -129,12 +135,7 @@ class Wardrobe:
         if (not rigs or not rigs.issubset({("1_pc", "01_phm"), ("3_npc", "01_nhm")})
                 or _accessory(cloak) != "cloak" or any(_accessory(n.lower()) == "cloak" for n in base.armor)):
             return None
-        stock = self.stock[path]
-        end = len(stock) - len(base.after)
-        insertion = len(stock[:end].rstrip())
-        newline = b"\r\n" if b"\r\n" in stock[:end] else b"\n"
-        tag = b'\t\t<Prefab Name="' + previous.armor[-1].encode("ascii") + b'"/>'
-        return stock[:insertion] + newline + tag + stock[insertion:]
+        return base.with_cloak(previous.armor[-1])
 
     def qualify(self, season, path, source, candidate, *, accepted_child=None):
         identity = LOOK.fullmatch(path)
@@ -154,6 +155,12 @@ class Wardrobe:
         sex = identity[2]
         child = sex == "nhm" and base.body in CHILD_BODIES
         cloaks = self.cloaks.get((sex, _shape(base.body)), ())
+        # Some retained layered records emitted the entire native garment list
+        # twice before appending a fitted cloak. Preserve each original slot.
+        if (season == "winter" and source == "layered" and not child and new[:-1] == old + old
+                and new[-1] in cloaks and not any(_accessory(part) == "cloak" for part in old)):
+            candidate = base.with_cloak(outfit.armor[-1])
+            new = old + (new[-1],)
         donor = self.donors.get(source)
         donor_parts = tuple(n.lower() for n in donor[1].armor) if donor else ()
         # Retained Winter outfits may append a cloak after the selected clothes.

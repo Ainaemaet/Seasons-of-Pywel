@@ -120,6 +120,23 @@ class WardrobeTests(unittest.TestCase):
         self.assertNotEqual(wardrobe.qualify("spring", BOY, "cloak",
                                             outfit(rig, ("own_ub", "own_hand", CLOAK))), "qualified")
 
+    def test_retained_winter_layer_repeats_the_entire_stock_outfit(self):
+        rig = "rig_nude_20_01"
+        parts = ("own_ub", "own_boot")
+        stock = outfit(rig, parts)
+        wearing = outfit(rig, ("north_coat", CLOAK))
+        retained = outfit(rig, parts + parts + (CLOAK,))
+        wardrobe = Wardrobe({BOY: stock, DONOR: wearing}, [PREFAB])
+        for bad in (outfit(rig, parts + parts[::-1] + (CLOAK,)),
+                    outfit(rig, parts + parts + ("unfitted_cloak",)),
+                    retained.replace(b'voice="original"', b'voice="changed"')):
+            self.assertNotEqual(wardrobe.qualify("winter", BOY, "layered", bad), "qualified")
+        self.assertEqual(wardrobe.qualify("winter", BOY, "layered", retained), "qualified")
+        actual = wardrobe.appearance(BOY, "winter")
+        self.assertEqual(Look.read(actual).armor, parts + (CLOAK,))
+        self.assertEqual(actual.replace(f'\r\n\t\t<Prefab Name="{CLOAK}"/>'.encode(), b""), stock)
+        self.assertEqual(wardrobe.appearance(BOY, "summer"), stock)
+
 
 if __name__ == "__main__":
     unittest.main()
