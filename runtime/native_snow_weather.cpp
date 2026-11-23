@@ -34,6 +34,22 @@ struct WeatherFrame : ActiveWeatherLayer {
     bool operator==(const WeatherFrame&) const = default;
 };
 
+// Rain effects include the component's separately called light-rain helper.
+// The route ends at the normal game query. Other consumers use the stock value.
+struct EffectQuery {
+    std::uint32_t return_rva;
+    PrecipitationChannel channel;
+};
+constexpr std::array effect_queries{
+    EffectQuery{steam_26776744_weather_rain_start, PrecipitationChannel::rain},
+    EffectQuery{0xe9df49, PrecipitationChannel::rain},
+    EffectQuery{0xe9df9b, PrecipitationChannel::rain},
+    EffectQuery{0xe9e219, PrecipitationChannel::rain},
+    EffectQuery{steam_26776744_weather_rain_end, PrecipitationChannel::rain},
+    EffectQuery{0xe9e0c4, PrecipitationChannel::snow},
+    EffectQuery{0xe9e158, PrecipitationChannel::snow},
+};
+
 // South-first depth caps for the Nas, Hernand Castle, Greymane Camp and Fort Anvil terrain.
 // 255 preserves stock terrain in cells outside the qualified footprints.
 // Mask SHA-256 7d31b3cc8a8315598656ad8276df28bb36ad0a6c2b740408064b9536e05537dd.
@@ -136,6 +152,53 @@ LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
 }
 
 } // namespace
+
+bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+    const Reader reader{read, context};
+    constexpr std::array<std::uint8_t,17> update_entry{
+        0x40,0x53,0x48,0x81,0xec,0xc0,0,0,0,0xc5,0xf2,0x58,0x81,0xc8,0,0,0};
+    constexpr std::array<std::uint8_t,8> helper_call{0x48,0x8b,0xcb,0xe8,0x0f,0x04,0,0};
+    constexpr std::array<std::uint8_t,7> manager_load{0x48,0x8b,0x88,0x70,0x0f,0,0};
+    constexpr std::array<std::uint8_t,26> getter_entry{
+        0x48,0x8b,0x51,0x60,0x4c,0x8b,0xd1,0x48,0x85,0xd2,0xb9,0x48,0,0,0,0x48,0x8d,0x42,0x20,
+        0x48,0x0f,0x44,0xc1,0x41,0x80,0x7a};
+    const auto matches = [&](std::uint32_t rva, auto expected) {
+        auto observed = expected;
+        return reader.copy(image, rva, observed) && observed == expected;
+    };
+    if (!matches(0xe9dd50, update_entry) || !matches(0xe9e2b9, helper_call)
+        || !matches(steam_26776744_rain_amount, getter_entry) || !matches(steam_26776744_snow_amount, getter_entry))
+        return false;
+    return std::ranges::all_of(effect_queries, [&](const EffectQuery& query) {
+        std::array<std::uint8_t,5> call{};
+        const auto target = query.channel == PrecipitationChannel::rain
+            ? steam_26776744_rain_amount : steam_26776744_snow_amount;
+        return matches(query.return_rva-12, manager_load) && reader.copy(image, query.return_rva-5, call)
+            && call[0] == 0xe8 && native_bytes::value_at<std::int32_t>(call,1)
+                == static_cast<std::int32_t>(target-query.return_rva);
+    });
+}
+
+bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) noexcept {
+    if (caller < image) return false;
+    return std::ranges::any_of(effect_queries, [&](const EffectQuery& query) {
+        return query.channel == channel && query.return_rva == caller-image;
+    });
+}
+
+std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
+    std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
+    const SeasonReading& season) noexcept {
+    if (stock.size() != climate_texels) return {};
+    const auto f = stable_weather(build, image, read, context, true);
+    if (!f || f->direct) return {};
+    auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
+    if (!high || *high <= 0 || !apply_season_to_day_high(*high, season, f->xz) || *high > 0) return {};
+    const auto amounts = precipitation(*f);
+    if (amounts.rain <= 0) return {};
+    // Use the stronger of the stock channels to avoid doubling an existing storm.
+    return ParticleWeather{f->manager, {0, std::max(amounts.rain, amounts.snow)}};
+}
 
 std::optional<LocalPrecipitation> read_local_precipitation(
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept {

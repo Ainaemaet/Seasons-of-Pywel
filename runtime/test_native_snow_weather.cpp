@@ -122,6 +122,38 @@ LocalPrecipitation verify_weather(Frame& f) {
     return storm;
 }
 
+void verify_particle_route()
+{
+    Frame f;
+    const std::array<std::uint8_t,17> update{0x40,0x53,0x48,0x81,0xec,0xc0,0,0,0,0xc5,0xf2,0x58,0x81,0xc8,0,0,0};
+    const std::array<std::uint8_t,8> helper{0x48,0x8b,0xcb,0xe8,0x0f,0x04,0,0};
+    const std::array<std::uint8_t,26> getter{0x48,0x8b,0x51,0x60,0x4c,0x8b,0xd1,0x48,0x85,0xd2,
+        0xb9,0x48,0,0,0,0x48,0x8d,0x42,0x20,0x48,0x0f,0x44,0xc1,0x41,0x80,0x7a};
+    const std::array<std::uint8_t,7> manager{0x48,0x8b,0x88,0x70,0x0f,0,0};
+    f.put(image+0xe9dd50,update);
+    f.put(image+0xe9e2b9,helper);
+    f.put(image+0x41471b0,getter);
+    f.put(image+0x4147260,getter);
+    for (const auto [rva,displacement] : std::array{
+        std::pair{0xe9de21,0x032a938f}, std::pair{0xe9df49,0x032a9267}, std::pair{0xe9df9b,0x032a9215},
+        std::pair{0xe9e219,0x032a8f97}, std::pair{0xe9e6ff,0x032a8ab1},
+        std::pair{0xe9e0c4,0x032a919c}, std::pair{0xe9e158,0x032a9108}}) {
+        std::array<std::uint8_t,5> call{0xe8};
+        std::memcpy(call.data()+1,&displacement,4);
+        f.put(image+rva-5,call);
+        f.put(image+rva-12,manager);
+    }
+    const auto matches = [&] { return matches_steam_26776744_weather_effects(image, Frame::read, &f); };
+    check(matches(),"qualified weather presentation route refused");
+    for (const auto address : {image+0xe9e2b9, image+0xe9e0bf, image+0x4147260}) {
+        f.blocks[address].back() ^= 1u;
+        check(!matches(),"partly matching weather presentation route accepted");
+        f.blocks[address].back() ^= 1u;
+    }
+    f.blocks[image+0xe9e6fa].pop_back();
+    check(!matches(),"partial read qualified the rain helper");
+}
+
 void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitation storm) {
     const auto stock=file(paths[0]), caps=file(paths[1]), prior=file(paths[2]), reference=file(paths[3]);
     const auto words=decode_climate_grid(stock).value();
@@ -265,6 +297,52 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     locate(-20480,0); check(!read(),"off-map position");
     check(climate_cell_at(-80.0f,0)==256*512+254 && climate_cell_at(-79.99f,0)==256*512+255,
           "native negative cell-edge convention");
+
+    {
+        CalendarSettings settings;
+        settings.fixed_season = Season::winter;
+        const auto winter = read_calendar(settings, 91).value();
+        settings.fixed_season = Season::summer;
+        const auto summer = read_calendar(settings, 91).value();
+        std::vector<std::uint32_t> mild(climate_texels, 173u << 24);
+        locate(nas_water_authored_xz[0], nas_water_authored_xz[1]);
+        const auto project = [&](const SeasonReading& season, AlmanacGameBuild build_id) {
+            return read_seasonal_particle_weather(build_id,image,Frame::read,&f,mild,season);
+        };
+        const auto projection = [&](const SeasonReading& season) { return project(season,build); };
+        check(!projection(winter),"height-independent stock weather was converted");
+        f.put(manager+0x31,std::uint8_t{0});
+        f.put(weather+0x16c,std::array{0.0f,0.8f});
+        auto projected=projection(winter);
+        check(projected && projected->manager==manager && projected->amounts==LocalPrecipitation{0,0.4f},
+              "seasonal cooling lost the altitude-faded rain strength");
+        check(!projection(summer) && !project(winter, AlmanacGameBuild::steam_26636972),
+              "summer or a foreign build changed stock precipitation");
+        f.put(weather+0x16c,std::array{1.0f,0.8f});
+        projected=projection(winter);
+        check(projected && projected->amounts==LocalPrecipitation{0,0.5f},"snow and converted rain doubled the storm");
+        f.put(clock+0xc8,std::array{nas_water_authored_xz[0],175.0f,nas_water_authored_xz[1]});
+        check(!projection(winter),"the mod made snow above the game cloud fade");
+        locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+        f.put(weather+0x128,std::uint8_t{0});
+        check(!projection(winter),"inactive climate route changed particles");
+        f.put(weather+0x128,std::uint8_t{1});
+        f.put(weather+0x16c,std::array{0.5f,0.0f});
+        check(!projection(winter),"native snow was replaced without rain");
+        f.put(weather+0x16c,std::array{1.0f,0.5f});
+        std::fill(mild.begin(), mild.end(), 100u<<24);
+        check(!projection(winter),"stock freezing terrain was reinterpreted");
+        f.put(manager+0x31,std::uint8_t{1});
+        for (const auto rva : {0xe9de21,0xe9df49,0xe9df9b,0xe9e219,0xe9e6ff})
+            check(is_weather_effect_query(image,image+rva,PrecipitationChannel::rain)
+                  && !is_weather_effect_query(image,image+rva,PrecipitationChannel::snow),"rain effect query classification");
+        for (const auto rva : {0xe9e0c4,0xe9e158})
+            check(is_weather_effect_query(image,image+rva,PrecipitationChannel::snow)
+                  && !is_weather_effect_query(image,image+rva,PrecipitationChannel::rain),"snow effect query classification");
+        check(!is_weather_effect_query(image,image+0xe9de20,PrecipitationChannel::rain),
+              "an unrelated rain consumer was admitted");
+        std::cout<<"Seasonal precipitation passed below freezing, with native passthrough for warm, dry and height-independent weather.\n";
+    }
 
     auto time = [](unsigned minute, std::uint64_t generation = 1, unsigned ms = 0) {
         const NativeFieldState state{{generation,3},0x18};
@@ -957,6 +1035,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
 } // namespace
 
 int main(int argc,char** argv) try {
+    verify_particle_route();
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
     check(argc>=8 && argc<=10,"expected snow fixtures, game root, scratch cache and optional terrain reference and replay path");
 #else

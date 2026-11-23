@@ -13,6 +13,23 @@ struct LocalPrecipitation {
     bool operator==(const LocalPrecipitation&) const = default;
 };
 
+enum class PrecipitationChannel { rain, snow };
+
+struct ParticleWeather {
+    std::uint64_t manager;
+    LocalPrecipitation amounts;
+};
+
+constexpr std::uint32_t steam_26776744_rain_amount = 0x41471b0;
+constexpr std::uint32_t steam_26776744_snow_amount = 0x4147260;
+constexpr std::uint32_t steam_26776744_weather_rain_start = 0xe9de21;
+constexpr std::uint32_t steam_26776744_weather_rain_end = 0xe9e6ff;
+bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) noexcept;
+std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
+    std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
+    const SeasonReading& season) noexcept;
+
 // Seasonal cover and settlement-capped depth, in the retained 0..255 units.
 // These describe the ground cell, independently of the actor's support surface.
 struct SeasonalGroundSnow {

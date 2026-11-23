@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <utility>
 
 namespace pywel {
 
@@ -52,6 +53,16 @@ constexpr std::uint64_t field_day_max_age_ms = 500;
 FieldSnowSession field_snow;
 std::atomic<std::uint64_t> snow_texture_hint{};
 void observe_field_snow(const TimedFieldDay& frame);
+#endif
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+#ifndef PYWEL_REGIONAL_SNOW
+#error Seasonal precipitation requires the registered field clock and weather observer.
+#endif
+using WeatherAmount = float (__fastcall*)(const void* manager);
+std::atomic<WeatherAmount> original_rain = nullptr;
+std::atomic<WeatherAmount> original_snow = nullptr;
+std::atomic<bool> particle_weather_installed = false;
+thread_local std::optional<ParticleWeather> particle_weather;
 #endif
 
 std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -157,6 +168,60 @@ const SampleSelection& current_selection(std::optional<std::uint32_t> observed_d
     }
     return selection;
 }
+
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+std::optional<ParticleWeather> capture_particle_weather()
+{
+    const auto* catalog = published_climate_catalog();
+    if (!catalog) return {};
+    std::optional<TimedFieldDay> field;
+    {
+        const std::unique_lock lock(field_day_mutex, std::try_to_lock);
+        if (!lock || !field_day) return {};
+        field = field_day;
+    }
+    if (GetTickCount64() - field->updated_ms > field_day_max_age_ms
+        || !is_current_steam_26776744_field(image_base, field->day, read_process_bytes, nullptr)) return {};
+    const auto& selection = current_selection(field->day.day);
+    const auto revision = selection.revision;
+    if (!selection.reading || revision != calendar_profile_saves().revision()) return {};
+    const auto result = read_seasonal_particle_weather(AlmanacGameBuild::steam_26776744, image_base,
+        read_process_bytes, nullptr, catalog->stock_climate_grid(), *selection.reading);
+    return result && revision == calendar_profile_saves().revision()
+        && is_current_steam_26776744_field(image_base, field->day, read_process_bytes, nullptr)
+        ? result : std::nullopt;
+}
+
+float __fastcall sample_particle_rain(const void* manager) noexcept
+{
+    const auto original = original_rain.load(std::memory_order_acquire);
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    if (!particle_weather_installed.load(std::memory_order_acquire)
+        || !is_weather_effect_query(image_base, caller, PrecipitationChannel::rain)) return original(manager);
+    const auto rva = caller - image_base;
+    if (rva == steam_26776744_weather_rain_start) {
+        // Both channels in one presentation pass use the same weather sample.
+        const auto error = GetLastError();
+        particle_weather.reset();
+        try { particle_weather = capture_particle_weather(); } catch (...) {}
+        SetLastError(error);
+    }
+    const auto weather = rva == steam_26776744_weather_rain_end
+        ? std::exchange(particle_weather, std::nullopt) : particle_weather;
+    return weather && weather->manager == reinterpret_cast<std::uintptr_t>(manager)
+        ? weather->amounts.rain : original(manager);
+}
+
+float __fastcall sample_particle_snow(const void* manager) noexcept
+{
+    const auto original = original_snow.load(std::memory_order_acquire);
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    return particle_weather_installed.load(std::memory_order_acquire)
+        && is_weather_effect_query(image_base, caller, PrecipitationChannel::snow)
+        && particle_weather && particle_weather->manager == reinterpret_cast<std::uintptr_t>(manager)
+        ? particle_weather->amounts.snow : original(manager);
+}
+#endif
 
 #ifdef PYWEL_REGIONAL_SNOW
 void observe_field_snow(const TimedFieldDay& frame)
@@ -294,6 +359,22 @@ bool install_hook(void* entry, void* detour, std::atomic<Callback>& original) no
     return true;
 }
 
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+void install_seasonal_precipitation(std::uint64_t image) noexcept
+{
+    if (!matches_steam_26776744_weather_effects(image, read_process_bytes, nullptr)) return;
+    auto* rain = reinterpret_cast<void*>(image + steam_26776744_rain_amount);
+    auto* snow = reinterpret_cast<void*>(image + steam_26776744_snow_amount);
+    if (!install_hook(rain, reinterpret_cast<void*>(sample_particle_rain), original_rain)) return;
+    if (!install_hook(snow, reinterpret_cast<void*>(sample_particle_snow), original_snow)) {
+        // Until both hooks install, any enabled hook forwards the stock amount.
+        MH_DisableHook(rain);
+        return;
+    }
+    particle_weather_installed.store(true, std::memory_order_release);
+}
+#endif
+
 }  // namespace
 
 #ifdef PYWEL_REGIONAL_SNOW
@@ -376,6 +457,9 @@ NativeSeasonInstallation install_native_season_sampler(
 #endif
     const auto result = clock ? Installed::fixed_and_automatic : Installed::fixed;
     installation.store(result, std::memory_order_release);
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+    if (clock) install_seasonal_precipitation(image);
+#endif
     return result;
 }
 
