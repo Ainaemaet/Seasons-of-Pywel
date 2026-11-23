@@ -13,6 +13,7 @@ struct NasShipyardRow {
     std::uint32_t handle;
     std::uint32_t index;
     std::uint32_t point_count;
+    bool operator==(const NasShipyardRow&) const = default;
 };
 
 // Returns the eligible row's ordinary fishing point at slot zero. Both
@@ -55,6 +56,7 @@ inline std::span<const AnglerSchedulePoint> nas_shipyard_fishing_points(
 // through even if its shipyard row and slot are still the same.
 class NasShipyardAssignment {
 public:
+    NasShipyardAssignment() noexcept = default;
     NasShipyardAssignment(NasShipyardArchive archive, NasShipyardRow row,
                           const AnglerSchedulePoint& loaded_first) noexcept
     {

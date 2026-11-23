@@ -12,7 +12,9 @@
 #include <atomic>
 #include <cstring>
 #include <cmath>
+#include <limits>
 #include <optional>
+#include <type_traits>
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -173,7 +175,79 @@ char normalized_resource_char(char c) noexcept
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
 }
 
+struct ScheduleArray {
+    std::uint64_t data;
+    std::uint32_t size, capacity;
+    bool operator==(const ScheduleArray&) const = default;
+};
+
+struct ScheduleCategoryEntry {
+    std::uint32_t key, body_offset;
+    std::uint64_t cached;
+    bool operator==(const ScheduleCategoryEntry&) const = default;
+};
+static_assert(sizeof(ScheduleArray) == 16 && sizeof(ScheduleCategoryEntry) == 16);
+
+struct FishingPointSnapshot {
+    NasShipyardRow row{};
+    ScheduleArray points{}, tags{}, categories{};
+    std::uint64_t point = 0, manager = 0;
+    std::uint32_t action = 0, category_index = 0;
+    ScheduleCategoryEntry entry{};
+    bool operator==(const FishingPointSnapshot&) const = default;
+};
+
+// Read the ordinary first point only. Every eligible point in the qualified
+// shipyard source has exactly one category. The original game call may release
+// the row, so the whole lookup takes place before control returns to the game.
+std::optional<FishingPointSnapshot> read_fishing_point(NasShipyardArchive archive,
+    std::uint64_t image, std::uint64_t row, NativeRangeReader reader, void* context) noexcept
+{
+    const auto copy = [&](std::uint64_t base, std::uint64_t offset, auto& out) {
+        static_assert(std::is_trivially_copyable_v<std::remove_reference_t<decltype(out)>>);
+        constexpr auto limit = (std::numeric_limits<std::uint64_t>::max)() - sizeof(out);
+        return base && offset <= limit && base <= limit - offset
+            && reader(context, base + offset, {reinterpret_cast<std::uint8_t*>(&out), sizeof(out)}) == sizeof(out);
+    };
+    FishingPointSnapshot snap;
+    std::array<std::uint32_t, 3> identity{};
+    if (!copy(row, 0, identity) || !copy(row, 0x30, snap.points)
+        || snap.points.size > snap.points.capacity || snap.points.capacity > 255) return {};
+    snap.row = {identity[0], identity[1], identity[2], snap.points.size};
+    const auto known = nas_shipyard_fishing_points(archive, snap.row);
+    std::uint8_t type{};
+    if (known.empty() || !copy(snap.points.data, 0, snap.point)
+        || !copy(snap.point, 0x35, type) || type != known.front().point_type
+        || !copy(snap.point, 0x10, snap.action) || snap.action != known.front().action
+        || !copy(snap.point, 0xa8, snap.tags) || snap.tags.size != 1
+        || snap.tags.capacity < 1 || snap.tags.capacity > 256
+        || !copy(snap.tags.data, 0, snap.category_index)) return {};
+
+    // ValidScheduleAction constructs 24-byte entries from (key, body offset).
+    // The current file identifies ToolFishingRod at byte 356. Check the
+    // selected entry itself, so another index can still select the same rod.
+    if (!copy(image, 0x726b278, snap.manager) || !copy(snap.manager, 0x20, snap.categories)
+        || snap.categories.size > snap.categories.capacity || snap.categories.capacity > 4096
+        || snap.category_index >= snap.categories.size
+        || !copy(snap.categories.data, 24ull * snap.category_index, snap.entry)
+        || snap.entry.key != known.front().category_keys.front() || snap.entry.body_offset != 356) return {};
+    if (snap.entry.cached) {
+        std::uint32_t loaded_key{};
+        if (!copy(snap.entry.cached, 8, loaded_key) || loaded_key != snap.entry.key) return {};
+    }
+    return snap;
+}
 }  // namespace
+
+NasShipyardAssignment NasWaterResources::capture_loaded_angler_assignment(std::uint64_t image,
+    std::uint64_t row, NativeRangeReader reader, void* context) const noexcept
+{
+    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    const auto first = read_fishing_point(shipyard_, image, row, reader, context);
+    if (!first || read_fishing_point(shipyard_, image, row, reader, context) != first) return {};
+    const std::array keys{first->entry.key};
+    return capture_angler_assignment(first->row, {first->row.schedule_key, 0, first->action, keys});
+}
 
 std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,

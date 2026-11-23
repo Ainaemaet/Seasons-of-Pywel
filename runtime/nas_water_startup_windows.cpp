@@ -127,8 +127,8 @@ std::optional<std::vector<std::uint8_t>> read_window(
     return bytes;
 }
 
-// Verify the effective base/DLC shipyard mapping and both packed entries
-// before publishing the row data. A schedule update only disables this lookup.
+// Check both the shipyard schedule and its separately indexed action categories.
+// A changed source only disables this lookup.
 NasShipyardArchive identify_nas_shipyard(const std::filesystem::path& root, const ArchiveHash& hash)
 {
     constexpr ArchiveWindow windows[]{
@@ -136,6 +136,11 @@ NasShipyardArchive identify_nas_shipyard(const std::filesystem::path& root, cons
         {L"dlc/dlc_01/0014/0.pamt", 0, 27438, "e80e38dc02008cc72f2f432781e4fc08f3703a32e0edb912f64837c3e1be2ee3"},
         {L"0014/0.paz", 9353984, 503802, "a8782517cb2c21d4ef0895893093fd4364454cafdbb619964dcf18619a0ae940"},
         {L"0014/0.paz", 32483536, 5932, "ef684d963ce4d06d982d5dc4084238ff177a5116e144d0eb5efc9e80c9450848"},
+        {L"0008/0.pamt", 0, 986802, "d98bb3e7d2280e9f9caaac32523b3019311fc2bf24ebd9cb901762ea1d07b989"},
+        {L"dlc/dlc_01/0008/0.pamt", 0, 61731, "d59e26e00b892e969b2edcb0119a77083b64df7921df2b86ec3abf665252ba38"},
+        {L"0008/0.paz", 211028160, 2819, "551ad95f2f1f2ad9b8564014ac4422221c2e65dedc6747ac146be8becdd76434"},
+        {L"0008/0.paz", 211030992, 204, "6a038a9c9da6781353307787d4bd10abcd25f624a18916624b8d27421e26262a"},
+        {L"dlc/dlc_01/0008/0.paz", 4783472, 4, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"},
     };
     for (const auto& window : windows) {
         if (!read_window(root, window, hash)) return NasShipyardArchive::unavailable;

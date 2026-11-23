@@ -64,6 +64,8 @@ public:
                                                      const AnglerSchedulePoint& first) const noexcept {
         return NasShipyardAssignment(shipyard_, row, first);
     }
+    NasShipyardAssignment capture_loaded_angler_assignment(std::uint64_t image, std::uint64_t row,
+                                                          NativeRangeReader read, void* context) const noexcept;
     std::wstring_view waterfall_status() const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,

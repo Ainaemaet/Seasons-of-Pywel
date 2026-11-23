@@ -22,6 +22,95 @@ std::vector<std::uint8_t> read(const std::filesystem::path& path)
 bool winter = false;
 bool requested_winter() noexcept { return winter; }
 
+// Simulated game-owned copies; the directory keys and offsets are read from
+// the separate base/DLC archive replay below.
+struct FishingScheduleFixture {
+    static constexpr std::uint64_t image = 0x140000000, row = 0x80, point = 0x100;
+    static constexpr std::uint64_t manager = 0x240, entries = 0x300, cached = 0x600;
+    std::array<std::uint8_t, 0x650> bytes{};
+    unsigned directory_reads = 0;
+    bool unload_on_second = false;
+    template<class T> void put(std::size_t offset, T value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    }
+    FishingScheduleFixture() {
+        put(row, std::array<std::uint32_t,3>{0x97669a74,224,55});
+        put(row+0x30,std::uint64_t{0x200});
+        put(row+0x38,std::array<std::uint32_t,2>{2,2});
+        put(0x200,point);
+        put(point+0x10,std::uint32_t{0xec28f231});
+        put(point+0xa8,std::uint64_t{0x210});
+        put(point+0xb0,std::array<std::uint32_t,2>{1,1});
+        put(manager+0x20,entries);
+        put(manager+0x28,std::array<std::uint32_t,2>{25,25});
+    }
+    static std::size_t read(void* ctx, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+        auto& f = *static_cast<FishingScheduleFixture*>(ctx);
+        if (address == image+0x726b278 && out.size() == sizeof(manager)) {
+            if (++f.directory_reads == 2 && f.unload_on_second) return 0;
+            std::memcpy(out.data(), &manager, sizeof(manager));
+        } else {
+            if (address >= f.bytes.size() || out.size() > f.bytes.size()-address) return 0;
+            std::memcpy(out.data(), f.bytes.data()+address, out.size());
+        }
+        return out.size();
+    }
+};
+
+bool check_loaded_categories(const pywel::NasWaterResources& catalog,
+                             const std::filesystem::path& directory)
+{
+    using namespace pywel;
+    FishingScheduleFixture f;
+    const auto agrees = [&](bool exclude) {
+        const auto assignment = catalog.capture_loaded_angler_assignment(f.image,f.row,f.read,&f);
+        constexpr NasFishingConditions cold{Season::winter,IceCover::thick};
+        constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
+        return assignment.resident_result(0,0,bank,cold,cold)==(exclude ? 1u : 0u)
+            && assignment.placement_result(1,{1,{0,0},{0,0}},bank,cold)==(exclude ? 0u : 1u);
+    };
+    std::ifstream file(directory);
+    constexpr std::uint32_t fish = 0x75cc7cce;
+    std::uint32_t index, key, offset, total=0, rods=0;
+    while (file >> index >> key >> offset) {
+        if (index!=total || index>=25) return false;
+        const auto entry = f.entries+24*index;
+        f.put(entry,std::array{key,offset});
+        f.put(0x210,index);
+        if (!agrees(key==fish)) return false;
+        f.put(entry+8,f.cached);
+        f.put(f.cached+8,key);
+        if (!agrees(key==fish)) return false;
+        if (key==fish) {
+            ++rods;
+            f.put(f.cached+8,std::uint32_t{0});
+            if (!agrees(false)) return false;
+            f.put(f.cached+8,key);
+            f.put(entry+4,std::uint32_t{302}); // Previous build's rod offset.
+            if (!agrees(false)) return false;
+            f.put(entry+4,offset);
+            f.directory_reads=0;
+            f.unload_on_second=true;
+            if (!agrees(false)) return false;
+            f.unload_on_second=false;
+        }
+        f.put(entry+8,std::uint64_t{0});
+        ++total;
+    }
+    if (!file.eof() || total!=25 || rods!=1) return false;
+    f.put(0x210,total);
+    if (!agrees(false)) return false;
+    f.put(f.entries+24*9,std::array<std::uint32_t,2>{fish,356});
+    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0,0});
+    f.put(0x210,std::uint32_t{9});
+    if (!agrees(true)) return false;
+    f.put(f.point+0xb0,std::uint32_t{2});
+    if (!agrees(false)) return false;
+    f.put(f.point+0xb0,std::uint32_t{1});
+    f.put(f.row+4,std::uint32_t{220});
+    return agrees(false);
+}
+
 bool check_fishing_verdicts(const pywel::NasWaterResources& catalog, pywel::NasShipyardRow row,
                             const pywel::AnglerSchedulePoint& loaded, bool fishing)
 {
@@ -253,7 +342,7 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 6 && argc != 8 && argc != 9 && argc != 10) {
+    if (argc != 6 && argc != 8 && argc != 9 && argc != 10 && argc != 11) {
         std::fputs("Expected the game root, a fresh scratch path, and three reference assets.\n", stderr);
         return 2;
     }
@@ -293,7 +382,7 @@ int wmain(int argc, wchar_t** argv)
         }
         std::puts("Verified three exact waterfall files, four manual ice states, two opposed headwater/pool gradients and stock fallback.");
     }
-    if (argc == 10) {
+    if (argc >= 10) {
         const auto shipyard = pywel::NasWaterResources::prepare(scratch / L"cache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, requested_winter,
             pywel::IceCover::thick, &*inputs->waterfall, inputs->shipyard);
@@ -303,6 +392,13 @@ int wmain(int argc, wchar_t** argv)
         }
         std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
         std::puts("Verified resident and placement return polarity, concurrent thaw, opaque return bits and loaded schedule overrides.");
+        if (argc == 11) {
+            if (!check_loaded_categories(*shipyard, argv[10])) {
+                std::fputs("Loaded shipyard category or native fallback differed.\n", stderr);
+                return 1;
+            }
+            std::puts("Verified all 25 schedule categories, cached and cold rod identity, reordered categories and lookup interruption.");
+        }
     }
 
     const auto wrong = scratch / L"changed-index";
