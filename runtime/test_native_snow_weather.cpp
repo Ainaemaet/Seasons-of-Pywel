@@ -422,8 +422,9 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(!query(cx,cz,53754,revision,storage,-10),"retired field kept its snow presentation");
         // Exercise settlement fringes against the full-map transfer using the authentic caps.
         struct SnowSite { unsigned col, row, cap; };
-        for (const auto [col,row,cap] : std::array<SnowSite,5>{{
-                 {129,200,25}, {130,200,50}, {123,207,0}, {117,209,75}, {117,210,100}}}) {
+        for (const auto [col,row,cap] : std::array<SnowSite,9>{{
+                 {129,200,25}, {130,200,50}, {123,207,0}, {117,209,75}, {117,210,100},
+                 {122,199,0}, {120,199,25}, {131,206,0}, {131,208,25}}}) {
             const float east = (static_cast<float>(col)-255.5f)*80;
             const float north = (static_cast<float>(row)-255.5f)*80;
             const auto cell = row*climate_side+col;
@@ -443,9 +444,10 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
                   && std::abs(query(east,north,90000,revision,storage,-10).value()-0.75f-
                       sample_climate_day_high(output->cpu_words,east,north).value())<1e-4f,"settlement fringe sample");
             const float encoded = red*(100.0f/255)-50;
-            if (row >= 207) {
+            if (cap == 0 || cap >= 75)
                 check(cap ? encoded < thresholds.depth_start : encoded >= thresholds.depth_start,
-                      "Hernand Castle must have shallow cover and its cold countryside can accumulate depth");
+                      "settlements must have shallow cover and cold countryside can accumulate depth");
+            if (row >= 205 || col < 125) {
                 check(!session.position_sample(),"Hernand produced a Nas diagnostic");
             }
             settings.fixed_season = Season::summer;
@@ -463,7 +465,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         frame(245000,0,stock_words);
         check(!session.history() && !texture(245000),"unused corner of terrain rectangle acquired snow");
         session.clear();
-        std::cout<<"Hernand Castle shallow cover, countryside 75/100 depth caps, untouched corner and stock thaw passed.\n";
+        std::cout<<"Hernand Castle, Greymane Camp and Fort Anvil shallow cover, settlement fringes, countryside depth and stock thaw passed.\n";
         // Asymmetric rows detect a transpose or vertical mirror at the Nas boundary.
         locate(cx,(196.0f-255.5f)*80);
         frame(260000,0,stock_words);
@@ -519,7 +521,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         verify(early,117,210,0.425f);
         verify(early,128,200,0.0f);
         const auto peak = day(4);
-        check(peak.covered.count()==201,"dry Winter omitted eligible cells or changed excluded cells");
+        check(peak.covered.count()==246,"dry Winter omitted eligible cells or changed excluded cells");
         for (std::size_t i=0;i<peak.rgba.size();++i) {
             const auto x = static_cast<unsigned>(peak.left+i%peak.side);
             const auto z = static_cast<unsigned>(511-peak.top-i/peak.side);
@@ -570,7 +572,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             replay_rows.close();
             check(replay_rows.good(),"could not save the software-renderer replay");
         }
-        std::cout<<"Dry Winter blanket passed at 201 cells: elevation changeover, fixed seasons, CPU/render agreement and stock thaw.\n";
+        std::cout<<"Dry Winter blanket passed at 246 cells: elevation changeover, fixed seasons, CPU/render agreement and stock thaw.\n";
     }
     auto render = [&](unsigned minute) {
         return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();

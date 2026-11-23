@@ -217,15 +217,15 @@ void run(const char* dds, const char* field_replay)
     verify_area(3);
     if (field_replay) {
         std::ifstream field(field_replay,std::ios::binary);
-        for (const unsigned commands : {17u,124u,17u}) {
+        for (const unsigned commands : {17u,155u,17u}) {
             for (UINT i=0;i<rows.cells;++i) {
                 const auto mask=field.get();
                 check(mask==0 || mask==1,"field mask");
                 rows.covered.set(i,mask!=0);
                 check(bool(field.read(reinterpret_cast<char*>(rows.rgba[i].data()),4)),"field pixel");
             }
-            check(rows.covered.count()==201,"field region");
-            std::printf("201 field cells recorded in %u copies.\n",verify_area(commands));
+            check(rows.covered.count()==246,"field region");
+            std::printf("246 field cells recorded in %u copies.\n",verify_area(commands));
         }
         check(field.peek()==std::char_traits<char>::eof(),"extra field frames");
     }
