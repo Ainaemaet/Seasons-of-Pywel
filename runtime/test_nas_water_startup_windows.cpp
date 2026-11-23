@@ -219,7 +219,11 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
     if (!cold(accept)) return false;
     f.put(transform+0xc0,tiles);
     f.put(transform+0xb4,std::array<float,3>{-102.173828125f,521.5f,-349.38427734375f});
-    if (!cold(decline) || !check(frozen,open,accept,accept) || !check(open,open,accept,accept)) return false;
+    constexpr unsigned bank_events = NasWaterResources::resident_rod | NasWaterResources::resident_veto;
+    constexpr unsigned route_events = bank_events | NasWaterResources::resident_route_veto;
+    if (!check(frozen,open,accept,accept) || catalog.fishing_events()!=bank_events
+        || !check(frozen,frozen,decline,decline) || catalog.fishing_events()!=bank_events
+        || !cold(decline) || catalog.fishing_events()!=route_events || !check(open,open,accept,accept)) return false;
     f.put(pair,std::array<std::uint8_t,2>{1,0});
     if (!cold(accept)) return false;
     f.put(pair,std::uint16_t{0});
@@ -232,7 +236,12 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
     f.interrupt_route=owner+0x1a0; // Component disappears during the native row lookup.
     if (!cold(accept)) return false;
     f.interrupt_route=0;
-    return cold(decline);
+    if (!cold(decline) || catalog.fishing_events()!=route_events) return false;
+    f.put(f.row,std::array<std::uint32_t,3>{0x97669a74,28,7});
+    f.put(f.row+0x38,std::array<std::uint32_t,2>{1,1});
+    f.put(f.point+0x10,std::uint32_t{0x4d4ff8dc});
+    return check(frozen,frozen,decline,decline) && catalog.fishing_events()==route_events
+        && cold(decline) && catalog.fishing_events()==(route_events | NasWaterResources::resident_rod_only_veto);
 }
 
 bool check_loaded_categories(const pywel::NasWaterResources& catalog,
@@ -792,7 +801,7 @@ int wmain(int argc, wchar_t** argv)
                 std::fputs("Resident angler ownership, bank position or freeze/thaw verdict differed.\n",stderr);
                 return 1;
             }
-            std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor, and return on thaw.");
+            std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor and return on thaw. Inland route and rod-only vetoes set distinct events.");
             std::puts("Seven lower Nas rod schedules decline the rod at their shared inland stop during ice. An outbound route point also declines it. Thaw, alternative activity and fresh placement forward.");
             if (!check_placement_routes(*shipyard,argv[9])) {
                 std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);

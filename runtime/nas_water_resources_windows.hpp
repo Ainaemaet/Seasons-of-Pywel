@@ -103,7 +103,10 @@ public:
     std::optional<NasResidentAngler> capture_resident_angler(std::uint64_t image, std::uint64_t row,
         std::uint64_t actor, std::uint64_t selected, NativeRangeReader read, void* context) const noexcept;
 
-    enum FishingEvent : unsigned { resident_rod = 1, resident_veto = 2, placement_rod = 4, placement_veto = 8 };
+    enum FishingEvent : unsigned {
+        resident_rod = 1, resident_veto = 2, placement_rod = 4, placement_veto = 8,
+        resident_route_veto = 16, resident_rod_only_veto = 32
+    };
     unsigned fishing_events() const noexcept { return fishing_events_.load(std::memory_order_relaxed); }
 
     template<class Consider, class Conditions>
@@ -116,9 +119,17 @@ public:
             ? capture_resident_angler(image,row,actor,selected,read,context) : std::nullopt;
         const std::uint64_t result = original();
         if (!candidate) return result;
+        bool route_veto = false;
         const auto decision = (result & 0xffu) == 0
-            ? candidate->assignment.resident_result(result, 0, candidate->world, before, conditions()) : result;
-        record_fishing(resident_rod, resident_veto, decision != result);
+            ? candidate->assignment.resident_result(result, 0, candidate->world, before, conditions(), &route_veto)
+            : result;
+        unsigned events = resident_rod;
+        if (decision != result) {
+            events |= resident_veto;
+            if (route_veto) events |= resident_route_veto;
+            if (candidate->assignment.has_only_rod_point()) events |= resident_rod_only_veto;
+        }
+        record_fishing(events);
         return decision;
     }
 
@@ -135,7 +146,7 @@ public:
         if (!assignment.has_fishing_point()) return result;
         const auto decision = (result & 0xffu) == 1
             ? frame.result(result, assignment, conditions(), read, context) : result;
-        record_fishing(placement_rod, placement_veto, decision != result);
+        record_fishing(placement_rod | (decision != result ? placement_veto : 0u));
         return decision;
     }
     std::wstring_view waterfall_status() const noexcept;
@@ -156,8 +167,7 @@ public:
 private:
     NasWaterResources() = default;
 
-    void record_fishing(FishingEvent seen, FishingEvent veto, bool declined) const noexcept {
-        const unsigned bits = declined ? seen | veto : seen;
+    void record_fishing(unsigned bits) const noexcept {
         if ((fishing_events() & bits) != bits) fishing_events_.fetch_or(bits, std::memory_order_relaxed);
     }
     mutable std::atomic<unsigned> fishing_events_{0};

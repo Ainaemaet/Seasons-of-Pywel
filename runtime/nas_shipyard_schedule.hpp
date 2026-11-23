@@ -91,6 +91,7 @@ class NasShipyardAssignment {
 public:
     NasShipyardAssignment() noexcept = default;
     bool has_fishing_point() const noexcept { return !points_.empty(); }
+    bool has_only_rod_point() const noexcept { return only_rod_point_; }
     NasShipyardAssignment(NasShipyardArchive archive, NasShipyardRow row,
                           const AnglerSchedulePoint& loaded_first) noexcept
     {
@@ -101,6 +102,7 @@ public:
             && loaded_first.point_type == first.point_type
             && std::ranges::equal(loaded_first.category_keys, first.category_keys)) {
             points_ = known;
+            only_rod_point_ = row.point_count == 1;
             // Only the archive-qualified row can use its authored round trip.
             // Other rod rows use a different destination or have no alternate.
             if (archive == NasShipyardArchive::build_26776744_with_paths) {
@@ -116,15 +118,18 @@ public:
     // are copied on entry and only the local conditions are sampled again.
     std::uint64_t resident_result(std::uint64_t original, std::uint8_t selected,
                                  std::array<float, 3> position, NasFishingConditions before,
-                                 NasFishingConditions after) const noexcept
+                                 NasFishingConditions after, bool* off_bank_route_veto = nullptr) const noexcept
     {
+        if (off_bank_route_veto) *off_bank_route_veto = false;
         if ((original & 0xffu) != 0 || !before.winter_ice() || !after.winter_ice() || selected >= points_.size())
             return original;
+        if (!allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice))
+            return original | 1u;
         // If the scheduler considers the rod during either leg, use the
         // current ice state, including a refreeze before the actor returns.
-        if (route_ && detail::on_nas_angler_route(*route_,position)) return original | 1u;
-        return allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice)
-            ? original : original | 1u;
+        const bool route_veto = route_ && detail::on_nas_angler_route(*route_,position);
+        if (off_bank_route_veto) *off_bank_route_veto = route_veto;
+        return route_veto ? original | 1u : original;
     }
 
     // Fresh placement returns one on ordinary success. Keep all opaque
@@ -142,6 +147,7 @@ public:
 private:
     std::span<const AnglerSchedulePoint> points_{};
     const detail::NasAnglerRoute* route_ = nullptr;
+    bool only_rod_point_ = false;
 };
 
 }  // namespace pywel

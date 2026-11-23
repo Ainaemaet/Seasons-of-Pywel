@@ -71,9 +71,9 @@ enum class RuntimeEvent : unsigned {
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
     river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
     terrain_snow_copy, terrain_shader_refresh, terrain_window_first, terrain_window_last = terrain_window_first + 7,
-    resident_rod, resident_veto, placement_rod, placement_veto
+    resident_rod, resident_veto, placement_rod, placement_veto, resident_route_veto, resident_rod_only_veto
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::placement_veto) < 64);
+static_assert(static_cast<unsigned>(RuntimeEvent::resident_rod_only_veto) < 64);
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
@@ -751,6 +751,10 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
                 log_runtime(RuntimeEvent::resident_rod, "Shipyard resident rod candidate observed during winter ice");
             if (events & NasWaterResources::resident_veto)
                 log_runtime(RuntimeEvent::resident_veto, "Nas ice declined a resident rod candidate");
+            if (events & NasWaterResources::resident_route_veto)
+                log_runtime(RuntimeEvent::resident_route_veto, "Nas ice declined a resident rod candidate on the inland route");
+            if (events & NasWaterResources::resident_rod_only_veto)
+                log_runtime(RuntimeEvent::resident_rod_only_veto, "Nas ice declined a resident rod candidate on a schedule with only a rod point");
             if (events & NasWaterResources::placement_rod)
                 log_runtime(RuntimeEvent::placement_rod, "Shipyard row containing a rod considered for placement during winter ice");
             if (events & NasWaterResources::placement_veto)
