@@ -59,7 +59,8 @@ float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonRead
     return apply_season_to_day_high(high, season, center) ? high : std::numeric_limits<float>::quiet_NaN();
 }
 
-std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate) noexcept {
+std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate,
+    std::array<float,2>* xz = nullptr) noexcept {
     const auto world = read_steam_26776744_weather_layer(image, reader.read, reader.context);
     if (!world) return {};
     WeatherFrame f{*world};
@@ -78,6 +79,7 @@ std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t ima
         const auto cell = climate_cell_at(position[0], position[2]);
         if (!cell) return {};
         f.cell = *cell;
+        if (xz) *xz = {position[0],position[2]};
         f.words = grid.words;
         if (!f.direct) f.altitude = position[1];
     } else if (!f.direct && !reader.copy(f.clock, 0xcc, f.altitude)) return {};
@@ -87,14 +89,15 @@ std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t ima
 }
 
 std::optional<WeatherFrame> stable_weather(
-    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, bool locate) noexcept {
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, bool locate,
+    std::array<float,2>* xz = nullptr) noexcept {
     if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX - 0x71662e8) return {};
     const Reader reader{read, context};
     // The effect component resolves both getters through this root method.
     std::uint64_t core_getter{};
     if (!reader.copy(image, 0x61a2a88, core_getter) || core_getter != image + 0x7d8060) return {};
     const auto f = copy_weather(reader, image, locate);
-    if (!f || f != copy_weather(reader, image, locate) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
+    if (!f || f != copy_weather(reader, image, locate, xz) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
         || !std::isfinite(f->snow_rain[0]) || !std::isfinite(f->snow_rain[1])) return {};
     return f;
 }
@@ -141,6 +144,7 @@ std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
 }
 
 void FieldSnowSession::clear() noexcept {
+    position_.reset();
     field_.reset();
     sample_time_.reset();
     history_.reset();
@@ -149,7 +153,7 @@ void FieldSnowSession::clear() noexcept {
     display_map_ = display_words_ = 0;
 }
 
-void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
+bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
     const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) {
     if (field_ && (field_->route != field.route || field_->field_index != field.field_index
@@ -158,17 +162,19 @@ void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
         || (field.day == field_->day && field.millisecond_of_day < field_->millisecond_of_day))) clear();
     if (!field_) ++generation_;
     const auto time = FieldClockInstant::from_registered(field, generation_);
-    if (!time) { clear(); return; }
+    if (!time) { clear(); return true; }
     field_ = field;
     last_frame_ms_ = wall_ms;
     // Field identity is checked every frame. Sample the local weather at most
     // four times per wall second unless the saved calendar has just changed.
-    if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return;
+    if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return false;
     std::optional<LocalSnowReading> observation;
+    position_.reset();
+    std::array<float,2> xz{};
     display_map_ = display_words_ = 0;
     std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
-        f = stable_weather(build, image, read, context, true);
+        f = stable_weather(build, image, read, context, true, &xz);
         if (f && nas_patch_cell(f->cell)) {
             const auto high = local_seasonal_high(stock[f->cell], f->cell, *season);
             if (std::isfinite(high)) {
@@ -196,10 +202,12 @@ void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
             display_map_ = f->map;
             display_words_ = f->words;
             display_world_ = *f;
+            if (observation) position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*nas_patch_cell(f->cell)]};
         }
     }
     last_sample_ms_ = wall_ms;
     sample_time_ = time;
+    return true;
 }
 
 std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,

@@ -70,9 +70,9 @@ enum class RuntimeEvent : unsigned {
     window_observer_refused, window_observed, color_observer_refused, color_observed, output_ready,
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
     river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
-    terrain_snow_copy, terrain_shader_refresh
+    terrain_snow_copy, terrain_shader_refresh, terrain_window_first, terrain_window_last = terrain_window_first + 7
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::terrain_shader_refresh) < 64);
+static_assert(static_cast<unsigned>(RuntimeEvent::terrain_window_last) < 64);
 
 void log_runtime(RuntimeEvent event, const char* message) noexcept
 {
@@ -728,6 +728,18 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
             log_runtime(RuntimeEvent::terrain_snow_copy, "Nas terrain snow copy recorded on game command list");
         if (nas_snow_shader_refresh_recorded())
             log_runtime(RuntimeEvent::terrain_shader_refresh, "Nas terrain snow recorded before transition to shader read");
+        constexpr auto first = static_cast<unsigned>(RuntimeEvent::terrain_window_first);
+        const unsigned logged = host ? static_cast<unsigned>(host->logged.load(std::memory_order_relaxed) >> first) : ~0u;
+        const auto pending = nas_snow_cadence_reports() & ~logged;
+        for (unsigned i = 0; (pending >> i) != 0; ++i) {
+            if (!(pending & (1u << i))) continue;
+            char detail[120]{};
+            std::snprintf(detail, sizeof(detail),
+                "Nas weather position steady 10s: direct upload=%u shader transition=%u snow byte changed=%u",
+                unsigned(bool(i & NasSnowCadence::upload)), unsigned(bool(i & NasSnowCadence::shader_transition)),
+                unsigned(bool(i & NasSnowCadence::changed)));
+            log_runtime(static_cast<RuntimeEvent>(first + i), detail);
+        }
 #endif
 #ifdef PYWEL_NAS_WATER_LIVE
         if (const auto* resources = published_climate_catalog(); resources && resources->startup_ice_mode()) {

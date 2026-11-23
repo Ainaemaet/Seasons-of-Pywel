@@ -103,6 +103,7 @@ extern "C" void __fastcall PywelObserveFieldClock(void* producer, float elapsed,
 #ifdef PYWEL_REGIONAL_SNOW
             field_snow.clear();
             snow_texture_hint.store(0, std::memory_order_relaxed);
+            sample_nas_snow_cadence({}, {}, {}, 0, 0);
 #endif
         }
     } catch (...) {
@@ -163,16 +164,16 @@ void observe_field_snow(const TimedFieldDay& frame)
     const auto& selection = current_selection(frame.day.day);
     const auto* catalog = published_climate_catalog();
     const auto stock = catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
-    const auto previous_time = field_snow.sample_time();
-    field_snow.update(frame.day, frame.updated_ms, selection.revision,
+    if (field_snow.update(frame.day, frame.updated_ms, selection.revision,
         selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt, stock,
-        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr);
-    if (field_snow.sample_time() != previous_time) {
+        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr)) {
         if (!is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr))
             field_snow.clear();
         const auto target = field_snow.history() ? read_resident_climate_texture(
             AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr) : std::nullopt;
         snow_texture_hint.store(target ? target->resource : 0, std::memory_order_relaxed);
+        sample_nas_snow_cadence(field_snow.position_sample(), target, field_snow.sample_time(),
+            selection.revision, frame.updated_ms);
     }
 }
 

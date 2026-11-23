@@ -24,7 +24,17 @@ std::atomic<CopyMethod> forward_copy{};
 std::atomic<BarrierMethod> forward_barrier{};
 std::atomic<bool> recorded{}, shader_refresh_recorded{};
 std::mutex atlas_mutex, install_mutex;
+NasSnowCadence cadence;
+std::mutex cadence_mutex;
+std::atomic<bool> observers_ready{};
+std::atomic<unsigned> cadence_reports{};
 thread_local bool inside_snow_copy = false;
+
+void observe_terrain_command(std::uint64_t resource, unsigned event) noexcept
+{
+    const std::lock_guard lock(cadence_mutex);
+    cadence.command(resource, event);
+}
 
 std::uint32_t stock_pixel(std::span<const std::uint32_t> stock, UINT cell) noexcept
 {
@@ -96,6 +106,10 @@ void STDMETHODCALLTYPE after_game_copy(ID3D12GraphicsCommandList* list,
         return;
     }
     inside_snow_copy = true;
+    const auto incoming_error = GetLastError();
+    if (list->lpVtbl->GetType(list) == D3D12_COMMAND_LIST_TYPE_DIRECT)
+        observe_terrain_command(named, NasSnowCadence::upload);
+    SetLastError(incoming_error);
     original(list, dst, x, y, z, src, box);
     const auto error = GetLastError();
     auto rows = copy_nas_snow_texture_rows(named);
@@ -114,6 +128,8 @@ void STDMETHODCALLTYPE before_shader_read(ID3D12GraphicsCommandList* list,
     if (auto* target = nas_snow_shader_target(count, barriers, named)) {
         const auto error = GetLastError();
         inside_snow_copy = true;
+        if (list->lpVtbl->GetType(list) == D3D12_COMMAND_LIST_TYPE_DIRECT)
+            observe_terrain_command(named, NasSnowCadence::shader_transition);
         const auto rows = copy_nas_snow_texture_rows(named);
         if (rows && record_nas_snow_copy(list, target, *rows, nas_snow_stock_grid()))
             shader_refresh_recorded.store(true, std::memory_order_relaxed);
@@ -231,7 +247,23 @@ void observe_nas_snow_copies(ID3D12GraphicsCommandList* list) noexcept
     const std::lock_guard lock(install_mutex);
     observe_method<CopyMethod>(list->lpVtbl->CopyTextureRegion, after_game_copy, forward_copy);
     observe_method<BarrierMethod>(list->lpVtbl->ResourceBarrier, before_shader_read, forward_barrier);
+    observers_ready.store(forward_copy.load() && forward_barrier.load(), std::memory_order_release);
 }
+
+void sample_nas_snow_cadence(const std::optional<NasSnowPosition>& position,
+    const std::optional<ResidentClimateTexture>& texture, const std::optional<FieldClockInstant>& time,
+    std::uint64_t revision, std::uint64_t wall_ms) noexcept
+{
+    const std::lock_guard lock(cadence_mutex);
+    if (!position || !texture || !time || !observers_ready.load(std::memory_order_acquire)) {
+        cadence.clear();
+        return;
+    }
+    if (const auto result = cadence.sample(*position, *texture, *time, revision, wall_ms))
+        cadence_reports.fetch_or(1u << *result, std::memory_order_relaxed);
+}
+
+unsigned nas_snow_cadence_reports() noexcept { return cadence_reports.load(std::memory_order_relaxed); }
 
 bool nas_snow_copy_recorded() noexcept { return recorded.load(std::memory_order_relaxed); }
 bool nas_snow_shader_refresh_recorded() noexcept { return shader_refresh_recorded.load(std::memory_order_relaxed); }

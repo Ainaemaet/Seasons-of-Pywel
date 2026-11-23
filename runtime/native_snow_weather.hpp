@@ -2,6 +2,7 @@
 
 #include "almanac_game_build.hpp"
 #include "native_season_sampler.hpp"
+#include "nas_snow_cadence.hpp"
 #include "regional_snow.hpp"
 #include <bitset>
 
@@ -36,11 +37,13 @@ struct NasSnowTextureRows {
 class FieldSnowSession {
 public:
     void clear() noexcept;
-    void update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t calendar_revision,
+    // True on a sample or reset, including a fresh sample at a paused game time.
+    bool update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t calendar_revision,
         const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
         AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context);
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
+    const std::optional<NasSnowPosition>& position_sample() const noexcept { return position_; }
     // Called only for a named 80-unit map by the game's snow presentation queries.
     std::optional<float> snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
         std::uint64_t wall_ms, std::span<const std::uint32_t> stock, float x, float z,
@@ -49,6 +52,7 @@ public:
         std::uint64_t wall_ms, std::span<const std::uint32_t> stock, AlmanacGameBuild build,
         std::uint64_t image, NativeRangeReader read, void* context) const noexcept;
 private:
+    std::optional<NasSnowPosition> position_;
     std::optional<RegisteredFieldDay> field_;
     std::optional<RegionalSnow> history_;
     std::optional<FieldClockInstant> sample_time_;

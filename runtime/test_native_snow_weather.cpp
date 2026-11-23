@@ -271,6 +271,44 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
         frame(0,0,{});
         check(!session.history(),"missing stock started a snowpack");
         for (unsigned minute=0; minute<=120; ++minute) frame(250+250*minute,minute*60000,stock_words);
+        const auto position = session.position_sample().value();
+        check(position.world == world && position.map == map && position.cell == nas
+              && position.xz == nas_water_authored_xz, "Nas cadence input lost its location or layer");
+        {
+            const auto resident = named().value();
+            NasSnowCadence watch;
+            auto feed = [&](unsigned tick, const NasSnowPosition& at, const ResidentClimateTexture& owner,
+                            std::uint64_t rev = 0, std::uint64_t gen = 1) {
+                return watch.sample(at, owner, time(0, gen, 250*tick), rev, 250*tick);
+            };
+            auto near = position;
+            near.xz[0] += 0.25f;
+            near.snow_byte ^= 1;
+            for (unsigned tick=0; tick<40; ++tick) {
+                check(!feed(tick,tick%2 ? near : position,resident),"early stationary report");
+                watch.command(resident.resource+8,NasSnowCadence::upload);
+            }
+            check(feed(40,position,resident)==NasSnowCadence::changed,"missed change and return, or counted another texture");
+            watch.command(resident.resource,NasSnowCadence::upload);
+            watch.command(resident.resource,NasSnowCadence::shader_transition);
+            for (unsigned tick=41; tick<80; ++tick) check(!feed(tick,position,resident),"early second report");
+            check(feed(80,position,resident)==(NasSnowCadence::upload|NasSnowCadence::shader_transition),
+                  "same-position observation lost graphics activity");
+            for (unsigned which=0; which<8; ++which) {
+                watch.clear();
+                for (unsigned tick=0; tick<40; ++tick) feed(tick,position,resident);
+                auto moved = position;
+                auto other = resident;
+                if (which==0) moved.xz[0] += 1;
+                if (which==1) ++other.owner; // replacement can retain the same GPU address
+                if (which==2) ++moved.words;
+                if (which==3) watch.clear();
+                const auto final_time = time(0,which==4 ? 2 : 1,which==5 ? 9750 : 10000);
+                check(!watch.sample(moved,other,final_time,which==6 ? 1 : 0,which==7 ? 11000 : 10000),
+                      "movement, owner change, pause, profile change or frame gap produced a stationary report");
+            }
+            std::cout<<"Nas cadence replay passed: steady position, command isolation, return to baseline and interrupted windows.\n";
+        }
         const auto layers = [&] { return session.history()->layers()[nas]; };
         check(session.history() && std::abs(layers().depth - 0.4f) < 1e-5f && layers().ground_cover == 1,
               "original Nas grid and fixed Winter did not accumulate two hours of snow");
