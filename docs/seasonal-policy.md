@@ -23,6 +23,22 @@ runtime evidence.
 
 ## Regional policy
 
+The restored regional snow model tracks ground cover and depth separately on the
+512 × 512 climate grid. At the normal rate, two hours of heavy subzero snowfall
+cover bare ground and five hours reach full depth. At 4 °C, full depth melts in
+ten game hours and the last ground cover takes 24. Settlement limits affect
+depth, with a three-cell transition into the countryside. The Nas DDS replay on
+Steam build 26776744 uses the original first channel as its baseline each time.
+After complete melt, the output matches the original texture byte for byte.
+
+The current settlement bounds are in the base and DLC field-name misc tables.
+The private cap map covers 94 agreed settlement boxes. Value 255 marks cells
+where a disputed DLC box would change the limit. The retained Build 116 map
+and its matching time record are offline replay fixtures. A live snow update
+still needs the active save, elapsed game time, precipitation, and qualified
+render thresholds. The player's Hernand dyehouse screenshot is the visual
+reference for the transition. The named Delesyia Dyehouse is a different site.
+
 The regional policy combines a qualified native daytime-high sample, the
 calendar shift, a supplied sum of regional adjustments, a nonpositive
 cold-wave adjustment and up to six degrees of eligible winter snow cooling.

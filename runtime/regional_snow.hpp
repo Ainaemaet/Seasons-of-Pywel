@@ -1,0 +1,59 @@
+#pragma once
+
+#include "seasonal_policy.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace pywel {
+
+struct SnowLayers {
+    float depth;
+    float ground_cover;
+};
+
+enum class SnowPace { slow, normal, fast };
+
+// One world's history in CPU climate order (south first). The owner selects
+// the matching save. Historical SNOWMAP1 records contain a time but no save ID.
+class RegionalSnow {
+public:
+    static std::optional<RegionalSnow> start(double game_hour, double dry_hours);
+    static std::optional<RegionalSnow> restore(std::span<const std::uint8_t> map,
+                                              double expected_hour, double dry_hours);
+    std::vector<std::uint8_t> snapshot() const;
+
+    // This interval must begin at our current time. The caller splits weather
+    // changes and supplies local day highs before any snow-depth feedback.
+    bool advance(double from, double to, std::span<const float> local_highs,
+                 float precipitation, SnowPace pace = SnowPace::normal);
+    double hour() const noexcept { return hour_; }
+    double dry_hours() const noexcept { return dry_; }
+    std::span<const SnowLayers> layers() const noexcept { return cells_; }
+
+private:
+    RegionalSnow(double hour, double dry);
+    double hour_, dry_;
+    std::vector<SnowLayers> cells_;
+};
+
+// Returns seasonal contributions for temperate terrain. Other regions retain
+// their own renderer policy. Depth limits leave the independently tracked
+// ground cover intact, including the residual cover throughout a thaw.
+std::optional<SnowLayers> regional_snow_cover(SnowLayers pack, RegionClimate region,
+    bool winter, float winter_reference_high_c, std::uint8_t depth_limit_percent) noexcept;
+
+struct SnowRenderTemperatures {
+    float cover_start, cover_full, depth_start, depth_full;
+};
+
+// Always compose the display map from the original DDS. Do not feed its
+// rendered temperatures back into the next regional weather interval.
+std::optional<std::vector<std::uint8_t>> regional_snow_texture(
+    std::span<const std::uint8_t> stock_dds, const RegionalSnow& history,
+    std::span<const RegionClimate> regions, std::span<const std::uint8_t> depth_limits,
+    std::span<const float> winter_reference_highs, bool winter, SnowRenderTemperatures thresholds);
+
+}  // namespace pywel

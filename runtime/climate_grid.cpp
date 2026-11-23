@@ -614,6 +614,11 @@ std::optional<SampleAxis> sample_axis(float position) noexcept
 
 }  // namespace
 
+bool valid_climate_dds(std::span<const std::uint8_t> dds)
+{
+    return admitted_header(dds);
+}
+
 std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const std::uint8_t> dds)
 {
     if (!admitted_header(dds)) {
