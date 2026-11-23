@@ -155,7 +155,7 @@ std::optional<NasWaterfallAssets> load_nas_waterfall(
 {
     struct EmbeddedAsset { WORD id; DWORD size; std::string_view sha256; };
     constexpr std::array<EmbeddedAsset, 3> assets{{
-        {321, 39163, "121de74378a8f04ccde78f665c8f46c557c9b9fef829557d5db3910f4175d9cc"},
+        {321, 39165, "1f58021eb4f639e60fc2e3ab80cab624608b7430526d65b0ac42f9e30de6cf11"},
         {322, 6338, "8378a0591e0e89dce3cbefdb9f0b18ca6408a831d8d7bb040c5226d37c632a2b"},
         {323, 25202, "89368a75ea0e881bf4ab5b3d8e5d1abd626ae7eb8f4149403853a6c605691a2b"},
     }};

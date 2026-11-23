@@ -427,6 +427,9 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
         if (frozen && catalog->waterfall_status().find(milestones.back()) == std::wstring_view::npos) return false;
         return !catalog->resolve("object/bin__/prefab/fx/cdfx_waterfall_20m_a__waterfall01.prefab")
             && !catalog->resolve("effect/binary__/releasebin/fx_waterfall_20m_a__waterfall1.pae")
+            && !catalog->resolve("object/bin__/prefab/fx/fx_water_decal_a__decal2_1_gimmick_effect.prefab")
+            && !catalog->resolve("effect/binary__/releasebin/fx_water_decal_a__decal2_1.pae")
+            && !catalog->resolve("leveldata/bin__/rootlevel/cd_desert_audio.palevel")
             && !catalog->resolve("leveldata/bin__/rootlevel/aka_waterfall_fx_02.palevel");
     };
     for (const auto mode : {IceCover::open, IceCover::thin, IceCover::thick, IceCover::solid}) {
