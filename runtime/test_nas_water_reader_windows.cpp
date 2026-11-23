@@ -164,6 +164,28 @@ int wmain(int argc, wchar_t** argv)
     const auto liquid = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
     need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->startup_requests(),
          "Off on restart forwards the original river path");
+    static IceCover draft = IceCover::thick;
+    const auto changing = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
+        nullptr, draft, nullptr, NasShipyardArchive::unavailable, {}, nullptr, nullptr, {}, {},
+        []() noexcept -> std::optional<NasWaterStartupIce> { return draft; });
+    need(changing && prepare_readers(*changing), "prepare immutable readers for all Nas surfaces");
+    NativeText root_name{nas_water_original_path, sizeof(nas_water_original_path) - 1};
+    NativeText* root_ref = &root_name;
+    const auto root_path = reinterpret_cast<std::uintptr_t>(&root_ref);
+    auto* original_thick = lookup(root_path);
+    need(original_thick != nullptr, "first original request selects Thick");
+    FileHandle old_handle{{}, &original_thick->worker};
+    draft = IceCover::open;
+    need(!lookup(root_path), "next original request forwards Off");
+    draft = IceCover::thin;
+    const auto* thin = lookup(root_path);
+    need(thin && thin != original_thick && thin->map.asset == changing->resolve(changing->pami_family(1)->parent),
+         "next original request selects the independent Thin reader");
+    need(owner(reinterpret_cast<std::uintptr_t>(&old_handle)) == &original_thick->worker
+         && original_thick->map.asset == changing->resolve(changing->pami_family(2)->parent)
+         && changing->authored_fishing_cover() == IceCover::thin,
+         "late Thick handle retains its file while the current angler rule follows the Thin request");
+    std::puts("Thick reader handle retained its original file across Off and Thin surface requests.");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
         []() noexcept { return winter; }, IceCover::thick, argc == 8 ? &waterfall : nullptr);
     need(bool(catalog_fixture), "prepared exact catalog");

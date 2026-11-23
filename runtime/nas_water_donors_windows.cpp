@@ -6,6 +6,9 @@
 #include "native_nas_water_scene.hpp"
 #include "native_nas_water_stage.hpp"
 #include "water_profile.hpp"
+#ifdef PYWEL_LIVE_SEASONS
+#include "native_season_sampler.hpp"
+#endif
 #ifdef PYWEL_NAS_FISHING
 #include "nas_fishing_windows.hpp"
 #endif
@@ -748,11 +751,11 @@ void queue_entry(void* manager)
     const bool eligible = native_update && is_main(thread);
     // The climate map can be requested before a river World has appeared.
     const auto reader = eligible ? advance_nas_water_reader() : NasWaterReaderProgress::refused;
-    // The game owns the authored ice instance for this launch. There is no
-    // liquid original for the separate donor transaction to retire.
+    // When the game's level loader owns the surface choice, a second
+    // donor transaction must never retire or recreate that instance.
     if (reader == NasWaterReaderProgress::ready) {
         const auto* resources = published_climate_catalog();
-        if (resources && (resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
+        if (resources && (resources->selects_river_on_request() || resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
             queue_progress.store(QueueProgress::entered, std::memory_order_relaxed);
             SetLastError(error);
             previous_queue(manager);
@@ -920,8 +923,7 @@ std::optional<IceCover> current_nas_fishing_cover() noexcept
 {
     const auto* resources = current_nas_water_resources();
     if (!resources || foreign_shutdown.load(std::memory_order_acquire)) return {};
-    // Authored ice is selected for the whole launch, including NPC placement
-    // before the renderer opens the surface. Saving a draft cannot thaw it.
+    if (resources->selects_river_on_request()) return resources->authored_fishing_cover();
     if (const auto cover = resources->authored_fishing_cover()) return cover;
     const auto state = cycle.load(std::memory_order_acquire);
     if (state == Cycle::idle || state == Cycle::thawed) return IceCover::open;
@@ -937,9 +939,10 @@ std::optional<IceCover> current_nas_fishing_cover() noexcept
 const char* nas_water_profile_status() noexcept
 {
     if (const auto* resources = published_climate_catalog();
-        resources && (resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
+        resources && (resources->selects_river_on_request() || resources->startup_ice_mode() || resources->startup_ice_from_climate())) {
         if (queue_progress.load(std::memory_order_relaxed) == QueueProgress::reader_lost)
             return "Ice pending. The resource reader lost its connection after startup.";
+        if (resources->selects_river_on_request()) return resources->river_status();
         const auto startup_choice = resources->startup_ice_from_climate()
             ? WaterChoice::automatic : static_cast<WaterChoice>(resources->startup_ice_mode());
         if (startup_choice != choice.load(std::memory_order_acquire)) {
@@ -1014,6 +1017,21 @@ bool nas_waterfall_freeze_requested(bool frozen_in_local_climate) noexcept
     const auto requested = choice.load(std::memory_order_acquire);
     if (requested == WaterChoice::automatic) return frozen_in_local_climate;
     return requested == WaterChoice::thick || requested == WaterChoice::solid;
+}
+
+std::optional<NasWaterStartupIce> nas_river_profile_selection() noexcept
+{
+    const auto requested = choice.load(std::memory_order_acquire);
+    if (requested == WaterChoice::automatic) {
+#ifdef PYWEL_LIVE_SEASONS
+        const auto reading = current_water_resource_season();
+        if (reading && choice.load(std::memory_order_acquire) == requested) return *reading;
+#endif
+        return {};
+    }
+    if (requested == WaterChoice::off || nas_water_ice_mode(static_cast<int>(requested)))
+        return static_cast<IceCover>(requested);
+    return {};
 }
 
 void request_nas_water_profile(const WaterPreferences& preferences) noexcept

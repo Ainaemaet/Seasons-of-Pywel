@@ -365,6 +365,83 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
         && available.angler_points({0,224,55,2}).empty();
 }
 
+bool check_river_restream(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
+{
+    using namespace pywel;
+    static std::optional<NasWaterStartupIce> selected;
+    selected = IceCover::thick;
+    const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab,
+        inputs.climate, nullptr, IceCover::thick, nullptr, NasShipyardArchive::unavailable,
+        {}, nullptr, nullptr, {}, {}, []() noexcept { return selected; });
+    const auto files = prepare_nas_water_resource_families(inputs.pami, inputs.meshinfo, inputs.prefab);
+    if (!files || !catalog || !catalog->selects_river_on_request() || catalog->authored_fishing_cover()) return false;
+    const auto requested = [&](IceCover expected) {
+        const auto* root = catalog->resolve("\\LEVELDATA\\HDA\\HDA_55A3878B7A6F005440.PAMI");
+        if (catalog->authored_fishing_cover() != expected) return false;
+        if (expected == IceCover::open) return root == nullptr;
+        const auto& family = (*files)[static_cast<unsigned>(expected)];
+        const auto* collision = catalog->resolve(family.meshinfo.path);
+        return root && root == catalog->resolve(family.pami.path) && read(root->path) == family.pami.bytes
+            && collision && read(collision->path) == family.meshinfo.bytes;
+    };
+    if (!requested(IceCover::thick)) return false;
+    const auto& thick = (*files)[2];
+    const auto saved_root = catalog->resolve_index(thick.pami.path);
+    if (!saved_root) return false;
+    for (auto cover : {IceCover::open, IceCover::thin, IceCover::solid, IceCover::thick}) {
+        const auto previous = catalog->authored_fishing_cover();
+        selected = cover;
+        if (catalog->authored_fishing_cover() != previous
+            || !std::string_view(catalog->river_status()).starts_with("Waiting")
+            || !requested(cover) || !std::string_view(catalog->river_status()).starts_with("The last")) return false;
+        // Complete an older Thick read and its delayed dependencies after each new selection.
+        const auto* geometry = catalog->resolve(thick.geometry[0].path);
+        const auto* info = catalog->resolve(thick.meshinfo.path);
+        if (read(catalog->reader_resource(*saved_root).path) != thick.pami.bytes || !info
+            || read(info->path) != thick.meshinfo.bytes || !geometry || geometry->path != thick.geometry[0].source
+            || catalog->resolve("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")
+            || catalog->authored_fishing_cover() != cover) return false;
+    }
+    CalendarSettings settings;
+    settings.first_season = Season::winter;
+    settings.changeover_days = 0;
+    // The original cell is warm enough to remain liquid in calendar Winter.
+    const auto winter_day = read_calendar(settings, 1);
+    const auto summer_day = read_calendar(settings, 61);
+    if (!winter_day || !summer_day) return false;
+    selected = *winter_day;
+    if (!requested(IceCover::open)) return false;
+    settings.fixed_season = Season::winter;
+    selected = read_calendar(settings, {});
+    if (!requested(IceCover::thick)) return false;
+    selected = *summer_day;
+    if (!requested(IceCover::open)) return false;
+    auto cold = inputs.climate;
+    const auto footprint = climate_sample_footprint(nas_water_authored_xz[0], nas_water_authored_xz[1]);
+    if (!footprint) return false;
+    for (const auto row : footprint->rows) {
+        const auto dds_cell = (climate_side - 1 - row / climate_side) * climate_side + row % climate_side;
+        cold.at(128 + dds_cell * 4) = 144;
+        cold.at(128 + (dds_cell + 1) * 4) = 144;
+    }
+    const auto cold_river = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab,
+        cold, nullptr, IceCover::open, nullptr, NasShipyardArchive::unavailable,
+        {}, nullptr, nullptr, {}, {}, []() noexcept { return selected; });
+    selected = *winter_day;
+    if (!cold_river || !cold_river->resolve(nas_water_original_path)
+        || cold_river->authored_fishing_cover() != IceCover::thick) return false;
+    selected = *summer_day;
+    if (cold_river->resolve(nas_water_original_path) || cold_river->authored_fishing_cover() != IceCover::open) return false;
+    selected = IceCover::solid;
+    if (!requested(IceCover::solid)) return false;
+    selected.reset(); // Missing day or unsupported profile: forward the original.
+    if (catalog->resolve("dlc/dlc_01/leveldata/hda/hda_55a3878b7a6f005440.pami")
+        || catalog->resolve("leveldata/hda/hda_55a3878b7a6f005440.pami.bak")
+        || catalog->authored_fishing_cover() != IceCover::solid || !requested(IceCover::open)) return false;
+    std::puts("Nas root replay passed all four ice modes, automatic Winter and Summer, missing day, late Thick dependencies and angler selection.");
+    return true;
+}
+
 bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
 {
     using namespace pywel;
@@ -636,7 +713,7 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
         std::puts("Clock-build startup supplied all 262144 stock climate cells and forwarded the native DDS with Thick ice.");
-        if (!check_ice(*inputs, scratch / L"cache")) {
+        if (!check_ice(*inputs, scratch / L"cache") || !check_river_restream(*inputs, scratch / L"cache")) {
             std::fputs("Nas startup ice selection or authored resource routing differed.\n", stderr);
             return 1;
         }

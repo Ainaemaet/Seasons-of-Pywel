@@ -393,7 +393,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
     NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
-    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions, std::vector<std::uint16_t> elevations)
+    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions,
+    std::vector<std::uint16_t> elevations, NasRiverSelection river_selection)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -415,14 +416,9 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     // game reads its own DDS. Only the optional texture override needs two files.
     if (auto grid = decode_climate_grid(climate)) catalog->climate_grids_[0] = std::move(*grid);
     const auto& stock_grid = catalog->climate_grids_[0];
-    const auto cover_at = [&](const std::array<float, 2>& position) -> std::optional<IceCover> {
-        if (fixed_ice) return *fixed_ice;
-        if (stock_grid.empty() || !automatic_ice_season) return std::nullopt;
-        auto high = sample_climate_day_high(stock_grid, position[0], position[1]);
-        if (!high || !apply_season_to_day_high(*high, *automatic_ice_season, position)) return std::nullopt;
-        return choose_auto_ice(automatic_ice_season->season, WaterKind::river, high);
-    };
-    const auto pool_cover = cover_at(nas_water_authored_xz);
+    catalog->river_selection_ = river_selection;
+    catalog->river_authored_high_ = sample_climate_day_high(stock_grid, nas_water_authored_xz[0], nas_water_authored_xz[1]);
+    const auto pool_cover = catalog->river_cover(ice);
     const int startup_ice_mode = static_cast<int>(pool_cover.value_or(IceCover::open));
     catalog->startup_ice_from_climate_ = automatic_ice_season && pool_cover.has_value();
     std::size_t next = 0;
@@ -439,6 +435,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
             auto& entry = catalog->entries_[next++];
             entry = {payload->path, std::move(*file)};
             if (payload == &family->pami) {
+                catalog->river_roots_[variant] = next - 1;
                 donor.parent = entry.logical.c_str();
             }
             if (nas_water_ice_mode(startup_ice_mode) && donor.mode == startup_ice_mode) {
@@ -627,7 +624,13 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
     // Bind the authored instance to the entire ice family. Its private geometry
     // name resolves to the native mesh with mode-specific collision metadata.
     // Stock geometry and collision names continue to forward normally.
-    if (startup_surface_ && matches(nas_water_original_path)) {
+    if (river_selection_ && matches(nas_water_original_path)) {
+        const auto mode = river_cover(river_selection_()).value_or(IceCover::open);
+        last_river_root_.store(static_cast<int>(mode), std::memory_order_release);
+        if (mode == IceCover::open) return {};
+        return river_roots_[static_cast<std::size_t>(mode)];
+    }
+    if (!river_selection_ && startup_surface_ && matches(nas_water_original_path)) {
         startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
         return static_cast<std::size_t>(startup_surface_ - entries_.data());
     }
@@ -656,6 +659,33 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
         }
     }
     return {};
+}
+
+std::optional<IceCover> NasWaterResources::river_cover(const std::optional<NasWaterStartupIce>& ice) const noexcept
+{
+    if (!ice) return {};
+    if (const auto* mode = std::get_if<IceCover>(&*ice)) {
+        if (*mode == IceCover::open || nas_water_ice_mode(static_cast<int>(*mode))) return *mode;
+        return {};
+    }
+    auto high = river_authored_high_;
+    const auto& season = std::get<SeasonReading>(*ice);
+    if (!high || !apply_season_to_day_high(*high, season, nas_water_authored_xz)) return {};
+    return choose_auto_ice(season.season, WaterKind::river, high);
+}
+
+const char* NasWaterResources::river_status() const noexcept
+{
+    const auto desired = river_selection_ ? river_cover(river_selection_()) : std::nullopt;
+    if (!desired) return "Nas uses stock water on its next request until an ice choice at authored height or local climate is available.";
+    if (authored_fishing_cover() != desired) return "Waiting for the game to request the Nas river surface with this setting.";
+    switch (*desired) {
+    case IceCover::open: return "The last Nas river surface request used open water.";
+    case IceCover::thin: return "The last Nas river surface request selected Thin ice with fluid physics.";
+    case IceCover::thick: return "The last Nas river surface request selected Thick ice.";
+    case IceCover::solid: return "The last Nas river surface request selected Solid ice.";
+    }
+    return "";
 }
 
 void NasWaterResources::observe_waterfall_season(const SeasonReading& season) const noexcept

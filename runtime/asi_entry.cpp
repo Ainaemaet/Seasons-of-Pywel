@@ -132,13 +132,16 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #endif
                     pywel::NasWaterStartupIce startup_ice = pywel::IceCover::open;
                     pywel::NasWaterfallSelection waterfall_selection = nullptr;
+                    pywel::NasRiverSelection river_selection = nullptr;
 #ifdef PYWEL_NAS_WATER_LIVE
                     const auto& saved = status.water_preferences;
 #ifdef PYWEL_NAS_WATER_DONORS
                     if (qualified_almanac_startup) {
                         if (saved) pywel::request_nas_water_profile(*saved);
-                        if (build == pywel::AlmanacGameBuild::steam_26776744)
+                        if (build == pywel::AlmanacGameBuild::steam_26776744) {
                             waterfall_selection = pywel::nas_waterfall_freeze_requested;
+                            river_selection = pywel::nas_river_profile_selection;
+                        }
                     }
 #endif
                     if (build == pywel::AlmanacGameBuild::steam_26776744 && saved
@@ -152,7 +155,8 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #endif
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
                         ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue,
-                                                      winter_for_texture, startup_ice, wardrobe_season, waterfall_selection)
+                                                      winter_for_texture, startup_ice, wardrobe_season,
+                                                      waterfall_selection, river_selection)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";
@@ -184,7 +188,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                     } else if (status.nas_water_status == "paired reader active") {
                         const auto* catalog = pywel::published_climate_catalog();
                         if (catalog && catalog->startup_ice_mode()) {
-                            status.nas_water_status = "authored Nas River ice selected for this launch";
+                            status.nas_water_status = "authored Nas River ice selected at startup";
                         } else {
                             status.nas_water_status = live_changes
                                 ? "private Nas River controls active" : "paired reader and donor queue active";

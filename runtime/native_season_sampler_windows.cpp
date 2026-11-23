@@ -114,13 +114,15 @@ extern "C" void __fastcall PywelObserveFieldClock(void* producer, float elapsed,
 
 namespace {
 
-std::uint32_t current_day()
+std::uint32_t current_day(bool wait_for_field)
 {
     if (installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic) {
         return 0;
     }
-    const auto observed = [] {
-        const std::lock_guard lock(field_day_mutex);
+    const auto observed = [wait_for_field]() -> std::optional<TimedFieldDay> {
+        std::unique_lock lock(field_day_mutex, std::defer_lock);
+        if (wait_for_field) lock.lock();
+        else if (!lock.try_lock()) return {};
         return field_day;
     }();
     return observed && GetTickCount64() - observed->updated_ms <= field_day_max_age_ms
@@ -135,7 +137,7 @@ struct SampleSelection {
     std::optional<SeasonReading> reading;
 };
 
-const SampleSelection& current_selection(std::optional<std::uint32_t> observed_day = {})
+const SampleSelection& current_selection(std::optional<std::uint32_t> observed_day = {}, bool wait_for_field = true)
 {
     thread_local SampleSelection selection{0, startup_settings, 0,
         startup_settings ? read_calendar(*startup_settings, std::nullopt) : std::nullopt};
@@ -148,7 +150,7 @@ const SampleSelection& current_selection(std::optional<std::uint32_t> observed_d
     if (!selection.settings) {
         return selection;
     }
-    const auto day = selection.settings->fixed_season ? 0 : (observed_day ? *observed_day : current_day());
+    const auto day = selection.settings->fixed_season ? 0 : (observed_day ? *observed_day : current_day(wait_for_field));
     if (changed || day != selection.day) {
         selection.day = day;
         selection.reading = read_calendar(*selection.settings, day ? std::optional<std::int64_t>{day} : std::nullopt);
@@ -374,6 +376,18 @@ std::optional<Season> current_npc_schedule_season() noexcept
         }
     } catch (...) {
         // Field clock and calendar state are optional to an NPC decision.
+    }
+    return {};
+}
+
+std::optional<SeasonReading> current_water_resource_season() noexcept
+{
+    if (installation.load(std::memory_order_acquire) == NativeSeasonInstallation::unavailable) return {};
+    try {
+        const auto& selected = current_selection({}, false);
+        if (selected.revision == calendar_profile_saves().revision()) return selected.reading;
+    } catch (...) {
+        // A resource request without a current calendar can use the game's water.
     }
     return {};
 }

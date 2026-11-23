@@ -377,7 +377,8 @@ WardrobeExclusions load_wardrobe_exclusions(const std::filesystem::path& plugin_
 
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
                                         bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice,
-                                        WardrobeSeason wardrobe_season, NasWaterfallSelection waterfall_selection) noexcept
+                                        WardrobeSeason wardrobe_season, NasWaterfallSelection waterfall_selection,
+                                        NasRiverSelection river_selection) noexcept
 {
     try {
         auto inputs = load_nas_water_inputs(game_root);
@@ -388,7 +389,8 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
             inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season,
             waterfall_selection, wardrobe_season && !inputs->wardrobe.empty()
-                ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{}, std::move(inputs->elevations));
+                ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{},
+            std::move(inputs->elevations), river_selection);
         if (!resources) {
             return "paired resource cache refused";
         }

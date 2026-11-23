@@ -58,7 +58,7 @@ public:
         const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
         std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr,
         NasWaterfallSelection waterfall_selection = nullptr, const WardrobeExclusions& exclusions = {},
-        std::vector<std::uint16_t> elevations = {});
+        std::vector<std::uint16_t> elevations = {}, NasRiverSelection river_selection = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -80,6 +80,11 @@ public:
     std::span<const std::uint32_t> stock_climate_grid() const noexcept { return climate_grids_[0]; }
     std::span<const std::uint16_t> terrain_elevations() const noexcept { return elevations_; }
     std::optional<IceCover> authored_fishing_cover() const noexcept {
+        if (river_selection_) {
+            const int mode = last_river_root_.load(std::memory_order_acquire);
+            if (mode < 0) return {};
+            return static_cast<IceCover>(mode);
+        }
         if (startup_ice_from_climate_ || startup_surface_) return static_cast<IceCover>(startup_ice_mode_);
         return {};
     }
@@ -133,6 +138,8 @@ public:
         return decision;
     }
     std::wstring_view waterfall_status() const noexcept;
+    bool selects_river_on_request() const noexcept { return river_selection_ != nullptr; }
+    const char* river_status() const noexcept;
     void observe_waterfall_season(const SeasonReading& season) const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
@@ -179,6 +186,11 @@ private:
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
     int startup_ice_mode_ = 0;
+    std::optional<IceCover> river_cover(const std::optional<NasWaterStartupIce>& ice) const noexcept;
+    NasRiverSelection river_selection_ = nullptr;
+    std::optional<float> river_authored_high_;
+    std::array<std::size_t, mode_count> river_roots_{};
+    mutable std::atomic<int> last_river_root_{-1};
     bool startup_ice_from_climate_ = false;
     const NasWaterResourceEntry* startup_surface_ = nullptr;
     const NasWaterResourceEntry* startup_geometry_ = nullptr;

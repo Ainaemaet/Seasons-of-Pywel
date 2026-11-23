@@ -33,6 +33,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
                                         bool (*winter_for_texture)() noexcept = nullptr,
                                         NasWaterStartupIce ice = IceCover::open,
                                         WardrobeSeason wardrobe_season = nullptr,
-                                        NasWaterfallSelection waterfall_selection = nullptr) noexcept;
+                                        NasWaterfallSelection waterfall_selection = nullptr,
+                                        NasRiverSelection river_selection = nullptr) noexcept;
 
 }  // namespace pywel
