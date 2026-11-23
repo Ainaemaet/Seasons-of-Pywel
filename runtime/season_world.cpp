@@ -309,7 +309,8 @@ std::optional<SeasonalFieldPlan> plan_seasonal_field(
             snapshot.field.before.identity, original.texture(), area, world->calendar->temperature_shift_c
         };
     }
-    return SeasonalFieldPlan{snapshot.field.before.identity, std::move(*world), climate};
+    return SeasonalFieldPlan{snapshot.field.before.identity, std::move(*world), climate,
+                             FieldClockInstant::capture(snapshot.field)};
 }
 
 std::optional<ClimateTransfer> prepare_pending_field_climate(

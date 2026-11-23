@@ -1,6 +1,7 @@
 #pragma once
 
 #include "seasonal_policy.hpp"
+#include "native_clock.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -16,6 +17,13 @@ struct SnowLayers {
 
 enum class SnowPace { slow, normal, fast };
 
+// Conditions covering a complete interval, split at weather or season changes.
+struct SnowWeatherInterval {
+    std::span<const float> local_highs;
+    float precipitation;
+    SnowPace pace = SnowPace::normal;
+};
+
 // One world's history in CPU climate order (south first). The owner selects
 // the matching save. Historical SNOWMAP1 records contain a time but no save ID.
 class RegionalSnow {
@@ -23,18 +31,27 @@ public:
     static std::optional<RegionalSnow> start(double game_hour, double dry_hours);
     static std::optional<RegionalSnow> restore(std::span<const std::uint8_t> map,
                                               double expected_hour, double dry_hours);
+    static std::optional<RegionalSnow> start(FieldClockInstant time, double dry_hours);
+    // The caller selects the map belonging to this save before restoring it.
+    static std::optional<RegionalSnow> restore(std::span<const std::uint8_t> map,
+                                              FieldClockInstant time, double dry_hours);
     std::vector<std::uint8_t> snapshot() const;
 
     // This interval must begin at our current time. The caller splits weather
     // changes and supplies local day highs before any snow-depth feedback.
     bool advance(double from, double to, std::span<const float> local_highs,
                  float precipitation, SnowPace pace = SnowPace::normal);
+    // A gap in weather observations advances the clock without simulating
+    // snow or carrying a dry streak across an unknown interval.
+    bool advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather);
     double hour() const noexcept { return hour_; }
     double dry_hours() const noexcept { return dry_; }
     std::span<const SnowLayers> layers() const noexcept { return cells_; }
 
 private:
     RegionalSnow(double hour, double dry);
+    bool apply(double to, double hours, std::span<const float> local_highs, float precipitation, SnowPace pace);
+    std::optional<FieldClockInstant> field_time_;
     double hour_, dry_;
     std::vector<SnowLayers> cells_;
 };

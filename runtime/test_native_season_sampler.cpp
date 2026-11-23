@@ -153,6 +153,13 @@ void verify_registered_clock()
     };
     const auto autumn = day();
     require(autumn == RegisteredFieldDay{route, entry, index, 60}, "current registered day refused");
+    put(record, 0x4c, std::uint32_t{23});
+    put(record, 0x50, std::uint32_t{59});
+    put(record, 0x54, std::uint32_t{59});
+    put(record, 0x58, std::uint32_t{999});
+    require(day() == RegisteredFieldDay{route, entry, index, 60, 86399999},
+            "registered clock lost the last millisecond before midnight");
+    for (std::size_t offset = 0x4c; offset <= 0x58; offset += 4) put(record, offset, std::uint32_t{0});
     const auto autumn_season = read_calendar(CalendarSettings{}, autumn->day);
     require(autumn_season && autumn_season->season == Season::autumn, "completed autumn day did not reach calendar");
     put(record, 0x48, std::uint32_t{61});

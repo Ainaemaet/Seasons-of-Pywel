@@ -29,6 +29,15 @@ std::uint8_t encode(float fraction) {
     return static_cast<std::uint8_t>(fraction * 255.0f + 0.5f);
 }
 
+std::optional<double> snapshot_hour(std::span<const std::uint8_t> map) {
+    if (map.size() != header + 2 * climate_texels || !std::equal(magic.begin(), magic.end(), map.begin()))
+        return {};
+    std::uint64_t raw = 0;
+    for (unsigned i = 0; i < 8; ++i) raw |= std::uint64_t{map[8 + i]} << (8 * i);
+    const auto hour = std::bit_cast<double>(raw);
+    return valid_time(hour) ? std::optional{hour} : std::nullopt;
+}
+
 }  // namespace
 
 RegionalSnow::RegionalSnow(double hour, double dry)
@@ -41,15 +50,32 @@ std::optional<RegionalSnow> RegionalSnow::start(double hour, double dry) {
 
 std::optional<RegionalSnow> RegionalSnow::restore(std::span<const std::uint8_t> map,
     double expected_hour, double dry_hours) {
-    if (map.size() != header + 2 * climate_texels || !std::equal(magic.begin(), magic.end(), map.begin()))
-        return {};
-    std::uint64_t raw = 0;
-    for (unsigned i = 0; i < 8; ++i) raw |= std::uint64_t{map[8 + i]} << (8 * i);
-    if (std::bit_cast<double>(raw) != expected_hour) return {};
+    if (snapshot_hour(map) != expected_hour) return {};
     auto history = start(expected_hour, dry_hours);
     if (history) {
         for (std::size_t i = 0; i < climate_texels; ++i)
             history->cells_[i] = {map[header+i] / 255.0f, map[header+climate_texels+i] / 255.0f};
+    }
+    return history;
+}
+
+std::optional<RegionalSnow> RegionalSnow::start(FieldClockInstant time, double dry_hours) {
+    auto history = start(time.game_hour(), dry_hours);
+    if (history) history->field_time_ = time;
+    return history;
+}
+
+std::optional<RegionalSnow> RegionalSnow::restore(std::span<const std::uint8_t> map,
+    FieldClockInstant time, double dry_hours) {
+    const auto saved = snapshot_hour(map);
+    // The legacy writer stored a floating-point hour. Compare at the native
+    // clock's millisecond precision, then use the observed clock as the cursor.
+    if (!saved || std::abs(*saved - time.game_hour()) > 1.0 / 3600000.0
+        || static_cast<std::uint64_t>(std::llround(*saved * 3600000.0)) != time.milliseconds()) return {};
+    auto history = restore(map, *saved, dry_hours);
+    if (history) {
+        history->hour_ = time.game_hour();
+        history->field_time_ = time;
     }
     return history;
 }
@@ -68,11 +94,29 @@ std::vector<std::uint8_t> RegionalSnow::snapshot() const {
 
 bool RegionalSnow::advance(double from, double to, std::span<const float> highs,
     float precipitation, SnowPace pace) {
+    if (field_time_ || from != hour_ || !valid_time(to) || to < from) return false;
+    return apply(to, to - from, highs, precipitation, pace);
+}
+
+bool RegionalSnow::advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather) {
+    if (field_time_ != from || to.field() != from.field() || to.milliseconds() < from.milliseconds()) return false;
+    if (to == from) return true; // Paused or duplicate frame: no grid work.
+    if (weather) {
+        const double hours = static_cast<double>(to.milliseconds() - from.milliseconds()) / 3600000.0;
+        if (!apply(to.game_hour(), hours, weather->local_highs, weather->precipitation, weather->pace)) return false;
+    } else {
+        dry_ = 0;
+        hour_ = to.game_hour();
+    }
+    field_time_ = to;
+    return true;
+}
+
+bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, float precipitation, SnowPace pace) {
     const auto speed = rates(pace);
-    if (from != hour_ || !valid_time(to) || to < from || !unit(precipitation) || !speed
+    if (!unit(precipitation) || !speed
         || highs.size() != cells_.size() || !std::all_of(highs.begin(), highs.end(), high)) return false;
-    if (to == from) return true;
-    const double hours = to - from;
+    if (hours == 0) return true;
     const bool storm = precipitation > 0.05f;
     const double next_dry = storm ? 0 : dry_ + hours;
     if (!valid_time(next_dry)) return false;

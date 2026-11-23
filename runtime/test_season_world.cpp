@@ -4553,6 +4553,8 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
     NativeRegisteredClockStore clock{native.clock.write_rva, native.getter_stack, native.getter_stack + 0xe0,
         native.entry_address, native.clock.receiver, native.getter_stack + 0xa0, {}};
     clock.record[0] = 64;
+    clock.record[4] = 17;
+    clock.record[16] = 42;
     put(native.entry, 0x48, clock.record);
     const auto capture = [&](const NativeRegisteredClockStore& current) {
         return stream.registered_clock(next(), current, native.read, &native);
@@ -4579,6 +4581,8 @@ void verify_ordered_field_stream(const OriginalClimateMap& original, ClimateTexe
             && winter->selection == *first, "ordered frame lost the clock copy or original field");
     const auto winter_plan = session.plan(*winter, {}, original, area);
     require(winter_plan && winter_plan->climate && winter_plan->world.calendar
+            && winter_plan->time && winter_plan->time->field() == winter->selection.selection.identity
+            && winter_plan->time->milliseconds() == 64ULL * 86400000 + 17 * 3600000 + 42
             && winter_plan->world.calendar->season == Season::winter
             && session.prepare_climate(*winter_plan->climate, original).has_value(),
             "ordered frame did not drive the existing planner");

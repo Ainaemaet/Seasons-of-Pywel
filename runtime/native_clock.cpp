@@ -200,7 +200,8 @@ std::optional<RegisteredFieldDay> copy_steam_26776744_registered_field_day(
         return std::nullopt;
     }
     const auto reading = decode_native_field_time(std::span(record).first<native_field_time_bytes>());
-    return reading ? std::optional(RegisteredFieldDay{field->route, entry, field->index, reading->day}) : std::nullopt;
+    return reading ? std::optional(RegisteredFieldDay{field->route, entry, field->index,
+        reading->day, reading->millisecond_of_day}) : std::nullopt;
 }
 
 bool is_current_steam_26776744_field(
@@ -225,6 +226,14 @@ bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept
     return before.transition_phase == terminal_phase && after.transition_phase == terminal_phase
         && before.identity.generation != 0 && before.identity.index != unselected_index
         && before.identity == after.identity && capture.normal_completion == before.identity;
+}
+
+std::optional<FieldClockInstant> FieldClockInstant::capture(const NativeFieldCapture& field) noexcept
+{
+    if (!is_qualified_native_field(field)) return {};
+    const auto reading = decode_native_field_time(field.registered_time);
+    if (!reading) return {};
+    return FieldClockInstant(field.before.identity, *reading);
 }
 
 std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(

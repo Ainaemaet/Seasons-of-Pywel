@@ -52,11 +52,64 @@ void weather_intervals() {
     near(map.layers()[0].ground_cover, 0);
 }
 
+std::optional<FieldClockInstant> field_sample(
+    NativeFieldIdentity field, std::array<std::uint32_t, 8> time, std::uint8_t phase = 0x18) {
+    const auto* data = reinterpret_cast<const std::uint8_t*>(time.data());
+    return FieldClockInstant::capture({{field, phase}, {field, phase}, field, {data, sizeof(time)}});
+}
+
+void field_weather_intervals() {
+    constexpr NativeFieldIdentity field{17, 1}, next_field{18, 1};
+    const auto time = [&](std::array<std::uint32_t, 8> record) { return field_sample(field, record).value(); };
+    const auto late = time({91, 23, 30});
+    const auto early = time({92, 0, 30});
+    const auto gap = time({92, 6});
+    const auto later = time({92, 7});
+    check(!field_sample(field, {91, 24}) && !field_sample(field, {91, 12}, 0x17), "invalid clock admitted");
+    check(!FieldClockInstant::capture({{field,0x18},{next_field,0x18},field,{}}), "changed field admitted");
+    const auto swapped = field_sample(next_field, {92, 0, 30}).value();
+    std::vector<float> highs(climate_texels, -4);
+    const SnowWeatherInterval wet{highs, 1};
+    auto map = RegionalSnow::start(late, 8).value();
+    check(map.advance(late, late, std::nullopt) && map.dry_hours() == 8, "paused clock broke dry streak");
+    check(map.advance(late, early, wet), "midnight interval refused");
+    near(map.layers()[0].depth, 0.2f);
+    near(map.layers()[0].ground_cover, 0.5f);
+    const auto frozen = map.snapshot();
+    check(!map.advance(early, late, wet) && !map.advance(late, early, wet)
+          && !map.advance(early, swapped, wet) && !map.advance(swapped, later, wet)
+          && !map.advance(early.game_hour(), later.game_hour(), highs, 1), "stale or foreign time admitted");
+    const SnowWeatherInterval invalid{highs, -1};
+    check(!map.advance(early, gap, invalid) && frozen == map.snapshot(), "failed weather changed history");
+    check(map.advance(early, gap, std::nullopt), "weather gap rejected");
+    near(map.layers()[0].depth, 0.2f);
+    check(map.advance(gap, later, SnowWeatherInterval{highs, 0}) && map.dry_hours() == 1, "invented dry hours");
+    near(map.layers()[0].ground_cover, 0.5f);
+    const auto travel = time({92, 18});
+    check(map.advance(later, travel, std::nullopt) && map.dry_hours() == 0, "dry streak crossed unknown weather");
+    check(!RegionalSnow::restore(frozen, late, 0), "snapshot restored to earlier time");
+    auto reloaded = RegionalSnow::restore(frozen, swapped, 0).value();
+    check(reloaded.snapshot() == frozen && !reloaded.advance(early, gap, wet), "reload reused previous selection");
+    auto warm = highs;
+    std::fill(warm.begin(), warm.end(), 16.0f);
+    check(reloaded.advance(swapped, field_sample(next_field, {92, 4}).value(), SnowWeatherInterval{warm, 0}),
+          "post-reload warm interval rejected");
+    near(reloaded.layers()[0].depth, 0);
+    near(reloaded.layers()[0].ground_cover, 0);
+}
+
 void private_replay(const char* history_path, const char* caps_path, const char* stock_path, const char* expected_path) {
     const auto saved = read(history_path);
     constexpr double hour = 2202.0117378234863; // retained build 116 map
     auto map = RegionalSnow::restore(saved, hour, 0.92).value();
     check(map.snapshot() == saved, "retained depth or cover changed during import");
+    const auto retained_clock = field_sample({77,2}, {91,18,0,42,256}).value();
+    auto timed = RegionalSnow::restore(saved, retained_clock, 0.92).value();
+    const auto bound = timed.snapshot();
+    check(std::equal(saved.begin()+16, saved.end(), bound.begin()+16) && timed.hour() == retained_clock.game_hour(),
+          "field restore lost retained layers or used an unrounded clock");
+    check(!RegionalSnow::restore(saved, field_sample({77,2}, {91,18,0,42,255}).value(), 0.92),
+          "adjacent clock millisecond accepted a retained snapshot");
     check(!RegionalSnow::restore(saved, hour + 1, 0.92), "unrelated save time accepted");
     const auto caps = read(caps_path);
     check(caps.size() == climate_texels, "bad regional cap map");
@@ -128,6 +181,7 @@ void private_replay(const char* history_path, const char* caps_path, const char*
 
 int main(int argc, char** argv) {
     weather_intervals();
+    field_weather_intervals();
     for (auto region : {pywel::RegionClimate::arid, pywel::RegionClimate::native_permanent_cold, pywel::RegionClimate::unknown})
         check(!pywel::regional_snow_cover({1, 1}, region, true, -4, 100), "authored zone overwritten");
     for (std::uint8_t cap : std::array<std::uint8_t, 5>{0,25,50,75,100}) {

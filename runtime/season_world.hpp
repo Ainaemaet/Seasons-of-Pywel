@@ -175,6 +175,7 @@ struct SeasonalFieldPlan {
     NativeFieldIdentity field;
     SeasonWorldPlan world;
     std::optional<SeasonalClimateRequest> climate;
+    std::optional<FieldClockInstant> time;
 };
 
 // Both decisions use the same calendar. This entry replaces the snapshot's
