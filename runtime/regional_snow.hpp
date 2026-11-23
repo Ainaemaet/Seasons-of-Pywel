@@ -61,11 +61,11 @@ public:
     // One ordinal per weather update, including missed or unavailable samples.
     // A bounded pair in the same cell estimates the local interval. Movement,
     // missing ticks and clock jumps re-anchor the local precipitation history.
-    // A stable climate can also melt previously observed snow in another cell
-    // when its temperature makes the melt rate independent of precipitation.
+    // A stable regional high can also melt observed snow while walking between
+    // cells when its temperature makes the melt rate independent of precipitation.
     bool observe_local(FieldClockInstant time, std::uint64_t ordinal,
         std::optional<LocalSnowReading> reading, SnowPace pace = SnowPace::normal,
-        const std::function<float(std::size_t)>& other_cell_high = {});
+        const std::function<float(std::size_t)>& regional_high = {});
     // Prepare matching CPU words and render rows for this field time from
     // an independently observed original upload. The consumer owns publication.
     std::optional<ClimateTransfer> prepare_transfer(FieldClockInstant time,

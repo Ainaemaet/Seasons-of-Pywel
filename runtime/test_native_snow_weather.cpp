@@ -308,6 +308,49 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         }
     }
     std::cout<<"Remote and local warm melt agreed at all three paces in rain and dry weather at millisecond cadence.\n";
+    {
+        // Compare the same warm, previously snowy cell while standing still,
+        // crossing its boundary repeatedly, or experiencing intermittent rain.
+        LocalSnowReading here{nas,-8,1,clock,map,0x7b000000,weather};
+        auto seed = RegionalSnow::start(time(0),0).value();
+        for (unsigned minute=0; minute<=60; ++minute)
+            check(seed.observe_local(time(minute),minute+1,here),"walking thaw seed");
+        const auto seeded_depth = seed.layers()[nas].depth;
+        auto steady = seed, walking = seed, showers = seed, colder = seed;
+        here.day_high = 4;
+        here.precipitation = 0;
+        auto across = here;
+        across.cell = nas+1;
+        across.day_high = -8;
+        auto warm_high = [&](std::size_t cell){return cell==nas ? here.day_high : across.day_high;};
+        auto cool_high = [](std::size_t){return 2.99f;};
+        auto cool = here;
+        cool.day_high = 2.99f;
+        for (unsigned minute=60; minute<=120; ++minute) {
+            const auto ordinal = minute+3; // first pair after a profile change has no elapsed history
+            auto wet = here;
+            wet.precipitation = static_cast<float>(minute%2);
+            check(steady.observe_local(time(minute),ordinal,here),"standing thaw");
+            check(walking.observe_local(time(minute),ordinal,minute%2 ? across : here,SnowPace::normal,warm_high),"walking thaw");
+            check(showers.observe_local(time(minute),ordinal,wet),"shower thaw");
+            check(colder.observe_local(time(minute),ordinal,minute%2 ? across : cool,SnowPace::normal,cool_high),"cold control");
+        }
+        const auto expected = steady.layers()[nas];
+        check(std::abs(expected.depth-(seeded_depth-0.1f))<1e-6f,"4 C reference lost the retained hourly rate");
+        std::cout<<"One-hour Nas thaw depths: standing "<<expected.depth<<", walking "<<walking.layers()[nas].depth
+                 <<", passing showers "<<showers.layers()[nas].depth<<"\n";
+        for (const auto* run : {&walking,&showers}) {
+            const auto actual = run->layers()[nas];
+            check(actual.depth == expected.depth && actual.ground_cover == expected.ground_cover,
+                  "movement or changing rain lost a warm interval at Nas");
+        }
+        check(colder.layers()[nas].depth==seeded_depth && walking.layers()[across.cell].ground_cover==0,
+              "a crossing inferred cold weather history");
+        auto arrival = seed;
+        arrival.observe_local(time(60),63,across,SnowPace::normal,warm_high);
+        arrival.observe_local(time(61),64,here,SnowPace::normal,[](std::size_t){return 5.0f;});
+        check(arrival.layers()[nas].depth==seeded_depth,"arrival melted without a matching regional high");
+    }
     auto pack = RegionalSnow::start(time(0),0).value();
     const auto caps=file(caps_path);
     const ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
@@ -552,9 +595,23 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         ++revision;
         frame(182750,731*60000,stock_words);
         check(session.history()->layers()[country].ground_cover==1,"summer selection backdated a thaw");
-        for (unsigned m=732;m<=791;++m) frame(250*m,m*60000,stock_words);
+        auto walking_session = session;
+        for (unsigned m=732;m<=791;++m) {
+            locate(center(123),center(207));
+            frame(250*m,m*60000,stock_words);
+            locate(center(117+m%2),center(210));
+            walking_session.update(field,250*m,revision,season,stock_words,build,image,Frame::read,&f,settings.snow_pace);
+        }
         const auto thawing = session.history()->layers()[country];
         const auto partial_country = texture(197750).value();
+        const auto walking_rows = walking_session.texture_rows(resource,revision,197750,stock_words,build,image,Frame::read,&f).value();
+        const auto country_pixel = (511-210-walking_rows.top)*walking_rows.side+117-walking_rows.left;
+        const auto walking_thaw = walking_session.history()->layers()[country];
+        check(walking_thaw.depth==thawing.depth && walking_thaw.ground_cover==thawing.ground_cover
+              && walking_rows.covered[country_pixel] && walking_rows.rgba[country_pixel]==partial_country.rgba[country_pixel]
+              && walking_session.ground_at(world,map,storage,revision,197750,center(117),center(210))
+                 ==session.ground_at(world,map,storage,revision,197750,center(117),center(210)),
+              "walking changed the rural snowpack, Almanac reading or terrain pixel during Summer thaw");
         check(thawing.ground_cover > 0 && thawing.ground_cover < 1 &&
               thawing.depth > 0 && thawing.depth < 1,"snow in the countryside did not melt while waiting in town");
         locate(center(140),center(210));  // The field is active, but this area has no seasonal terrain mask.
@@ -563,11 +620,10 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               && session.ground_at(world,map,storage,revision,357500,center(117),center(210))==SeasonalGroundSnow{0,0},
               "warm countryside retained the last storm until revisited");
         const auto bare_country = texture(357500).value();
-        const auto remote_pixel = (511-210-bare_country.top)*bare_country.side+117-bare_country.left;
         const auto original_red = stock_words[country]>>24;
-        check(deep_country.rgba[remote_pixel][0] < partial_country.rgba[remote_pixel][0]
-              && partial_country.rgba[remote_pixel][0] < original_red && bare_country.covered[remote_pixel]
-              && bare_country.rgba[remote_pixel][0]==original_red,"remote ground disagreed with terrain during thaw");
+        check(deep_country.rgba[country_pixel][0] < partial_country.rgba[country_pixel][0]
+              && partial_country.rgba[country_pixel][0] < original_red && bare_country.covered[country_pixel]
+              && bare_country.rgba[country_pixel][0]==original_red,"remote ground disagreed with terrain during thaw");
         if (renderer_replay)
             write_terrain_replay(std::string(renderer_replay)+".remote-thaw",{&deep_country,&partial_country,&bare_country});
         locate(center(117),center(210));

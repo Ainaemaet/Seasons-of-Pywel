@@ -38,10 +38,10 @@ and its matching time record are offline replay fixtures. The player's
 Hernand dyehouse screenshot is the visual reference for the transition.
 The named Delesyia Dyehouse is a different site.
 
-The staged field simulation covers the original 81 Nas cells and 120 more
-around Hernand Castle. The castle's settlement cells allow shallow cover.
+The staged field simulation covers 246 cells across Nas, Hernand Castle,
+Greymane Camp and Fort Anvil. The castle's settlement cells allow shallow cover.
 The surrounding four-cell band uses the most restrictive nearby settlement
-limit and reaches full depth in open countryside. Fixed Winter gives all 201
+limit and reaches full depth in open countryside. Fixed Winter gives all 246
 eligible cells shallow ground cover even in dry weather. In calendar mode,
 the snowline descends from 1,300 metres at the start of Winter and rises again
 near its end. A 200-metre band blends the cover at the snowline. The transition
@@ -67,9 +67,13 @@ passes the camera's horizontal coordinates to the named climate map. The local
 snow model uses that map's 80-unit cell and the stronger of the rain and snow
 channels. The cell's seasonal daytime high determines accumulation or melt.
 
-The model estimates weather between consecutive updates in the same cell for
-up to one game minute. On travel, missing readings, or a grid replacement, it
-preserves the pack and starts a new observation. Fresh field selections start
+The model estimates local precipitation between consecutive updates in the same
+cell for up to one game minute. At a daytime high of 3 °C or above, rain and
+dry weather share the same melt rate. Previously snowy cells can therefore
+thaw during travel or passing showers. At a cell crossing, the sampled high
+on arrival must agree with the regional high before the model credits that
+interval there. Missing readings, clock jumps and grid replacements start a
+new observation. Fresh field selections start
 their own history. The offline Nas-to-Hernand replay covers those boundaries.
 The native candidate reads the field clock and publishes the resulting cover to
 the terrain texture when the game updates it. Restoring history across

@@ -163,7 +163,7 @@ bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, 
 
 bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
     std::optional<LocalSnowReading> reading, SnowPace pace,
-    const std::function<float(std::size_t)>& other_cell_high) {
+    const std::function<float(std::size_t)>& regional_high) {
     if (!field_time_ || time.field() != field_time_->field() || time.milliseconds() < field_time_->milliseconds()
         || ordinal == 0 || ordinal <= last_ordinal_) return false;
     const auto speed = rates(pace);
@@ -181,17 +181,22 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
         && reading->cell == last_local_->cell
         && (reading->day_high < 3) == (last_local_->day_high < 3)
         && (reading->day_high < 0) == (last_local_->day_high < 0)
-        && (reading->precipitation > 0.05f) == (last_local_->precipitation > 0.05f);
+        && (reading->day_high >= 3 || (reading->precipitation > 0.05f) == (last_local_->precipitation > 0.05f));
     const double hours = static_cast<double>(elapsed) / 3600000.0;
-    if (continuous_field && elapsed && other_cell_high &&
+    if (continuous_field && elapsed && regional_high &&
         time.milliseconds()/86400000 == field_time_->milliseconds()/86400000) {
         const auto warm_step = for_interval(hours, 0, 0, *speed);
         for (auto it = local_snow_.begin(); it != local_snow_.end();) {
             auto current = it++;
             const auto cell = current->first;
-            if (cell == reading->cell) continue;
-            const float temp = other_cell_high(cell);
+            // On arrival the interval was spent between cells. A qualified regional
+            // high still melts existing warm snow there, just as it did before arrival.
+            // A stationary cell is advanced by the local interval below.
+            if (cell == reading->cell && (cell == last_local_->cell || !reading->accumulate_here)) continue;
+            const float temp = regional_high(cell);
             if (!high(temp) || temp < 3) continue;
+            if ((cell == reading->cell && temp != reading->day_high)
+                || (cell == last_local_->cell && last_local_->day_high < 3)) continue;
             auto& pack = current->second;
             warm_step.update(pack.depth, pack.cover, temp);
             cells_[cell] = {static_cast<float>(pack.depth), static_cast<float>(pack.cover)};
