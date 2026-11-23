@@ -14,10 +14,14 @@ namespace {
 using menu::d3d12::acquire_com;
 using menu::d3d12::ComOwner;
 constexpr UINT side = NasSnowTextureRows::side;
-constexpr UINT shades = 256, cells = side * side, pitch = shades * 4;
-constexpr UINT atlas_bytes = pitch * cells;
+constexpr UINT cells = side * side;
+constexpr UINT stock_strip = 256;
+constexpr UINT atlas_width = (stock_strip + 1) * side;
+constexpr UINT alignment = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+constexpr UINT pitch = (atlas_width * 4 + alignment - 1) / alignment * alignment;
+constexpr UINT atlas_bytes = pitch * side;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
-constexpr GUID atlas_key{0x64ccfb87,0xbd23,0x450d,{0x91,0xd6,0x2e,0xcb,0x28,0xb7,0xb8,0x2b}};
+constexpr GUID atlas_key{0x2f09bc03,0x0fca,0x4279,{0xb9,0x73,0x51,0x7b,0x47,0xcd,0x5a,0x5b}};
 using CopyMethod = decltype(ID3D12GraphicsCommandListVtbl::CopyTextureRegion);
 using BarrierMethod = decltype(ID3D12GraphicsCommandListVtbl::ResourceBarrier);
 std::atomic<CopyMethod> forward_copy{};
@@ -78,13 +82,18 @@ ComOwner<ID3D12Resource> upload_atlas(ID3D12Resource* target, std::span<const st
         return {};
     }
     auto* bytes = static_cast<std::uint8_t*>(mapped);
-    for (UINT cell = 0; cell < cells; ++cell) {
-        const auto word = stock_pixel(stock, cell);
-        for (UINT red = 0; red < shades; ++red) {
-            *bytes++ = static_cast<std::uint8_t>(red);
-            *bytes++ = static_cast<std::uint8_t>(word >> 16);
-            *bytes++ = static_cast<std::uint8_t>(word >> 8);
-            *bytes++ = static_cast<std::uint8_t>(word);
+    // Each horizontal strip keeps the original green, blue and alpha for a
+    // complete row. The last strip also keeps its varying original red.
+    for (UINT y = 0; y < side; ++y) {
+        auto* row = bytes + y * pitch;
+        for (UINT strip = 0; strip <= stock_strip; ++strip) {
+            for (UINT x = 0; x < side; ++x) {
+                const auto word = stock_pixel(stock, y * side + x);
+                *row++ = static_cast<std::uint8_t>(strip == stock_strip ? word >> 24 : strip);
+                *row++ = static_cast<std::uint8_t>(word >> 16);
+                *row++ = static_cast<std::uint8_t>(word >> 8);
+                *row++ = static_cast<std::uint8_t>(word);
+            }
         }
     }
     const D3D12_RANGE written{0, atlas_bytes};
@@ -217,26 +226,34 @@ bool record_nas_snow_copy(ID3D12GraphicsCommandList* list, ID3D12Resource* targe
         || desc.Height != climate_side || desc.DepthOrArraySize != 1 || desc.MipLevels != 1
         || (desc.Format != format && desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS)
         || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0) return false;
+    std::array<UINT16, cells> strips{};
     for (UINT i = 0; i < cells; ++i) {
         if (!rows.covered[i]) continue;
         const auto& c = rows.rgba[i];
+        const auto word = stock_pixel(stock, i);
         const auto gba = (UINT{c[1]} << 16) | (UINT{c[2]} << 8) | c[3];
-        if (gba != (stock_pixel(stock,i) & 0xffffff)) return false;
+        if (gba != (word & 0xffffff)) return false;
+        strips[i] = static_cast<UINT16>(c[0] == word >> 24 ? stock_strip : c[0]);
     }
     const auto atlas = upload_atlas(target, stock);
     if (!atlas) return false;
     D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
     src.pResource = atlas.get();
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src.PlacedFootprint.Footprint = {format, shades, cells, 1, pitch};
+    src.PlacedFootprint.Footprint = {format, atlas_width, side, 1, pitch};
     dst.pResource = target;
     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    for (UINT i = 0; i < cells; ++i) {
-        if (!rows.covered[i]) continue;
-        const UINT red = rows.rgba[i][0];
-        const D3D12_BOX pixel{red,i,0,red+1,i+1,1};
-        list->lpVtbl->CopyTextureRegion(list, &dst, static_cast<UINT>(rows.left) + i % side,
-            static_cast<UINT>(rows.top) + i / side, 0, &src, &pixel);
+    for (UINT y = 0; y < side; ++y) {
+        const UINT start = y * side;
+        for (UINT x = 0; x < side;) {
+            const auto first = x++;
+            if (!rows.covered[start + first]) continue;
+            const auto strip = strips[start + first];
+            while (x < side && rows.covered[start + x] && strips[start + x] == strip) ++x;
+            const UINT offset = strip * side;
+            const D3D12_BOX run{offset + first, y, 0, offset + x, y + 1, 1};
+            list->lpVtbl->CopyTextureRegion(list, &dst, rows.left + first, rows.top + y, 0, &src, &run);
+        }
     }
     return true;
 }

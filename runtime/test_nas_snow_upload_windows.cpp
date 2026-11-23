@@ -49,7 +49,7 @@ void setup()
         D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES state,
         const D3D12_CLEAR_VALUE*, REFIID iid, void** out) -> HRESULT {
         check(h->Type == D3D12_HEAP_TYPE_UPLOAD && d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
-            && d->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && d->Width == NasSnowTextureRows::cells*1024
+            && d->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && d->Width <= 512*1024
             && state == D3D12_RESOURCE_STATE_GENERIC_READ && iid == IID_ID3D12Resource, "upload descriptor");
         check(references == 0, "replaced live upload");
         staging.resize(d->Width); ++allocations; ++references; *out = &upload; return S_OK;
@@ -80,16 +80,18 @@ void setup()
         check(dst->pResource == &texture && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
             && dst->SubresourceIndex == 0 && x < 512 && y < 512 && z == 0 && src->pResource == &upload
             && src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && f.Offset == 0
-            && f.Footprint.RowPitch == 1024 && f.Footprint.Width == 256 && f.Footprint.Height == NasSnowTextureRows::cells
+            && f.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0
+            && f.Footprint.RowPitch >= f.Footprint.Width*4 && f.Footprint.Height*f.Footprint.RowPitch <= staging.size()
             && f.Footprint.Depth == 1 && f.Footprint.Format == DXGI_FORMAT_R8G8B8A8_UNORM
-            && box->left < 256 && box->top < NasSnowTextureRows::cells && box->right == box->left+1 && box->bottom == box->top+1
+            && box->left < box->right && box->right <= f.Footprint.Width && box->bottom <= f.Footprint.Height
+            && box->bottom == box->top+1 && box->right-box->left <= 512-x
             && box->front == 0 && box->back == 1 && attached && references == 2, "copy location or lifetime");
         ++copies;
-        std::memcpy(&pixels[(y*512+x)*4], &staging[box->top*f.Footprint.RowPitch+box->left*4], 4);
+        std::memcpy(&pixels[(y*512+x)*4], &staging[box->top*f.Footprint.RowPitch+box->left*4], (box->right-box->left)*4);
     };
 }
 
-void run(const char* dds)
+void run(const char* dds, const char* field_replay)
 {
     setup();
     std::ifstream file(dds, std::ios::binary);
@@ -182,14 +184,59 @@ void run(const char* dds)
     for (const auto i : cells) rows.rgba[i][0] ^= 0xff;
     check(record() && pixels == stock && copies == 2*cells.size() && allocations == 2 && references == 1
         && first_upload == staging, "full thaw or in-flight upload changed");
+    // Dirty every byte: accidentally crossing a gap or a clipped edge must
+    // be detectable even when the intended operation restores stock red.
+    auto verify_area = [&](unsigned expected_copies) {
+        std::ranges::fill(pixels,std::uint8_t{0xdb});
+        auto result = pixels;
+        for (UINT i=0;i<rows.cells;++i) {
+            if (!rows.covered[i]) continue;
+            const auto offset = ((rows.top+i/rows.side)*512+rows.left+i%rows.side)*4;
+            std::ranges::copy(rows.rgba[i],result.data()+offset);
+        }
+        const auto before = copies;
+        check(record() && pixels==result && first_upload==staging && references==1 && allocations==2,
+              "terrain extent, bytes or immutable upload lifetime");
+        check(copies-before == expected_copies,"terrain copy count");
+        return copies-before;
+    };
+    // Two rows of constant red, with an interior gap in the first row and
+    // independent destination/source coordinates on the game upload.
+    rows.covered.reset();
+    for (UINT y=303;y<=304;++y) {
+        for (UINT x=117;x<=133;++x) {
+            const auto i=index(x,y);
+            rows.covered.set(i,x!=125 || y!=303);
+            std::copy_n(stock.data()+4*(512*y+x),4,rows.rgba[i].begin());
+            rows.rgba[i][0]=0;
+        }
+    }
+    const D3D12_BOX region{41,70,0,49,72,1};
+    limit_nas_snow_to_upload(rows,121,303,0,full,&region);
+    check(rows.covered.count()==15,"clipped two-row footprint");
+    verify_area(3);
+    if (field_replay) {
+        std::ifstream field(field_replay,std::ios::binary);
+        for (const unsigned commands : {17u,124u,17u}) {
+            for (UINT i=0;i<rows.cells;++i) {
+                const auto mask=field.get();
+                check(mask==0 || mask==1,"field mask");
+                rows.covered.set(i,mask!=0);
+                check(bool(field.read(reinterpret_cast<char*>(rows.rgba[i].data()),4)),"field pixel");
+            }
+            check(rows.covered.count()==201,"field region");
+            std::printf("201 field cells recorded in %u copies.\n",verify_area(commands));
+        }
+        check(field.peek()==std::char_traits<char>::eof(),"extra field frames");
+    }
 }
 }
 
 int main(int argc, char** argv)
 {
     try {
-        check(argc == 2,"expected stock DDS path");
-        run(argv[1]);
+        check(argc==2 || argc==3,"expected stock DDS path and optional field replay");
+        run(argv[1],argc==3 ? argv[2] : nullptr);
         std::puts("Recorded sparse Nas snow and thaw copies. Whole DDS restored; immutable staging retained.");
         return 0;
     } catch (const std::exception& e) {
