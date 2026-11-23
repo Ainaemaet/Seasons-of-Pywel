@@ -1,6 +1,9 @@
 import unittest
+from dataclasses import replace
+from hashlib import sha256
 
 from seasonal_wardrobe import Look, Wardrobe, read_learning, retained_assignments
+from wardrobe_reads import CompletedRead, coat_mesh_paths, matched_winter_source
 
 
 BOY = "character/appearance/3_npc/cd_npc_south/cd_nhm_south/cd_nhm_south_00001.app_xml"
@@ -16,6 +19,31 @@ def outfit(body, parts, voice="original"):
 
 
 class WardrobeTests(unittest.TestCase):
+    def test_completion_keeps_packed_and_decoded_coat_identities_separate(self):
+        packed, decoded, xml = b"wire", b"mesh", b"<Appearance/>"
+        def digest(data):
+            return sha256(data).hexdigest()
+
+        index = {
+            "outfits": {"cache/name.bin": {"source": DONOR, "coat": PREFAB, "size": len(xml), "sha256": digest(xml)}},
+            "coats": {PREFAB: {"archive": "0009/0.paz", "offset": 20, "size": len(packed),
+                               "packed_sha256": digest(packed), "prefab_size": len(decoded), "prefab_sha256": digest(decoded)}},
+        }
+        outer = CompletedRead(("session", 7), "cache/name.bin", 0, xml, True)
+        archive_read = CompletedRead(outer.load, "0009/0.paz", 20, packed, True)
+        prefab_read = CompletedRead(outer.load, PREFAB, 0, decoded, True)
+        for read, swapped_data in ((archive_read, decoded), (prefab_read, packed)):
+            self.assertEqual(matched_winter_source(index, outer, read), DONOR)
+            self.assertIsNone(matched_winter_source(index, outer, replace(read, data=swapped_data)))
+            self.assertIsNone(matched_winter_source(index, outer, replace(read, load=("session", 8))))
+        self.assertIsNone(matched_winter_source(index, replace(outer, load=None), replace(prefab_read, load=None)))
+
+    def test_coat_mesh_path_requires_exact_encoded_length(self):
+        path = b"character/model/fitted_coat.pac"
+        field = len(path).to_bytes(4, "little") + path
+        self.assertEqual(coat_mesh_paths(field + field), [path.decode()])
+        self.assertEqual(coat_mesh_paths(path + b"\x00\x00\x00\x00" + path), [])
+
     def test_renamed_child_rig_preserves_current_bytes_even_with_mixed_cache(self):
         base = outfit("phm_00_nude_40_6001", ("stock_ub_coat", "stock_foot"), "updated")
         known = outfit("cd_phm_00_nude_40_6001", ("stock_ub_coat", "stock_foot", CLOAK))
