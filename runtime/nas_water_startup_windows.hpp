@@ -15,6 +15,7 @@ struct NasWaterArchiveInputs {
     std::vector<std::uint8_t> meshinfo;
     std::vector<std::uint8_t> prefab;
     std::vector<std::uint8_t> climate;
+    std::optional<NasWaterfallAssets> waterfall;
 };
 
 // Reads the admitted water assets and the current build's base climate texture.

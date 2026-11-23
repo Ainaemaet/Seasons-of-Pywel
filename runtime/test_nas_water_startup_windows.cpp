@@ -69,13 +69,66 @@ bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem
     return true;
 }
 
+bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache,
+                     const std::filesystem::path& references)
+{
+    using namespace pywel;
+    if (!inputs.waterfall) return false;
+    const auto check = [&](NasWaterStartupIce ice, std::span<const std::uint8_t> climate,
+                           const NasWaterfallAssets* assets, IceCover pool, bool frozen) {
+        const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
+            inputs.prefab, climate, requested_winter, ice, assets);
+        if (!catalog || catalog->startup_ice_mode() != static_cast<int>(pool)) return false;
+        constexpr std::array<std::wstring_view, 4> milestones{
+            L"request the level", L"curtain prefab", L"frozen effect.", L"level, prefab and frozen effect requested",
+        };
+        for (std::size_t i = 0; i < nas_waterfall_paths.size(); ++i) {
+            if (frozen && catalog->waterfall_status().find(milestones[i]) == std::wstring_view::npos) return false;
+            const auto path = nas_waterfall_paths[i];
+            const auto* file = catalog->resolve(path);
+            if (bool(file) != frozen) return false;
+            if (file && (file->native_alias || read(file->path) != read(references / path))) return false;
+        }
+        if (frozen && catalog->waterfall_status().find(milestones.back()) == std::wstring_view::npos) return false;
+        return !catalog->resolve("object/bin__/prefab/fx/cdfx_waterfall_20m_a__waterfall01.prefab")
+            && !catalog->resolve("effect/binary__/releasebin/fx_waterfall_20m_a__waterfall1.pae")
+            && !catalog->resolve("leveldata/bin__/rootlevel/aka_waterfall_fx_02.palevel");
+    };
+    for (const auto mode : {IceCover::open, IceCover::thin, IceCover::thick, IceCover::solid}) {
+        if (!check(mode, inputs.climate, &*inputs.waterfall, mode,
+                   mode == IceCover::thick || mode == IceCover::solid)) return false;
+    }
+    auto incomplete = *inputs.waterfall;
+    incomplete.back().bytes.clear();
+    if (!check(IceCover::thick, {}, &incomplete, IceCover::thick, false)
+        || !check(IceCover::thick, {}, nullptr, IceCover::thick, false)) return false;
+    CalendarSettings settings;
+    settings.fixed_season = Season::winter;
+    const auto cold = read_calendar(settings, std::nullopt);
+    if (!cold || !check(*cold, {}, &*inputs.waterfall, IceCover::open, false)) return false;
+    // At the waterfall lip nearly all of the sample comes from column 128.
+    // The receiving pool is farther east. Put a freeze boundary between them
+    // and reverse its direction so a shared pool decision fails both cases.
+    for (const bool firm_at_lip : {true, false}) {
+        auto climate = inputs.climate;
+        for (std::size_t texel = 0; texel < climate_texels; ++texel) {
+            const bool east = texel % climate_side >= 129;
+            climate[128 + 4 * texel] = static_cast<std::uint8_t>(
+                firm_at_lip ? (east ? 255 : 190) : (east ? 160 : 210));
+        }
+        if (!check(*cold, climate, &*inputs.waterfall,
+                   firm_at_lip ? IceCover::thin : IceCover::thick, firm_at_lip)) return false;
+    }
+    return true;
+}
+
 bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache,
                    const std::vector<std::uint8_t>& stock, const std::vector<std::uint8_t>& cold)
 {
     if (inputs.climate != stock) return false;
     const auto catalog = pywel::NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
         inputs.prefab, inputs.climate, requested_winter);
-    if (!catalog || catalog->entries().size() != pywel::NasWaterResources::capacity
+    if (!catalog || catalog->entries().size() != pywel::NasWaterResources::entry_count + 2
         || catalog->last_climate_request() != -1 || catalog->resolve("other/climate_texture_1.dds")) return false;
     const auto* first = catalog->resolve("texture/climate_texture_1.dds");
     if (!first || catalog->last_climate_request() != 0 || read(first->path) != stock) return false;
@@ -112,7 +165,7 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 6 && argc != 8) {
+    if (argc != 6 && argc != 8 && argc != 9) {
         std::fputs("Expected the game root, a fresh scratch path, and three reference assets.\n", stderr);
         return 2;
     }
@@ -134,7 +187,7 @@ int wmain(int argc, wchar_t** argv)
     if (!catalog || catalog->entries().size() != 24) {
         return 1;
     }
-    if (argc == 8) {
+    if (argc >= 8) {
         if (!check_ice(*inputs, scratch / L"cache")) {
             std::fputs("Nas startup ice selection or authored resource routing differed.\n", stderr);
             return 1;
@@ -144,6 +197,13 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
         std::puts("Current archive, stock/Winter/stock lookups, captured file bytes and CPU temperature restoration passed.");
+    }
+    if (argc == 9) {
+        if (!check_waterfall(*inputs, scratch / L"cache", argv[8])) {
+            std::fputs("Placed waterfall eligibility, source bytes or headwater selection differed.\n", stderr);
+            return 1;
+        }
+        std::puts("Verified three exact waterfall files, four manual ice states, two opposed headwater/pool gradients and stock fallback.");
     }
 
     const auto wrong = scratch / L"changed-index";

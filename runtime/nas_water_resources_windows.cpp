@@ -179,7 +179,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
-    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice)
+    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -195,19 +195,19 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     const auto* fixed_ice = std::get_if<IceCover>(&ice);
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
-    int startup_ice_mode = fixed_ice ? static_cast<int>(*fixed_ice) : 0;
     auto stock_grid = (winter_for_texture || automatic_ice_season) && !climate.empty()
         ? decode_climate_grid(climate) : std::nullopt;
-    if (automatic_ice_season && stock_grid) {
-        // This is the placement of the authored Nas surface, in the temperate Hernand region.
-        auto high = sample_climate_day_high(*stock_grid, nas_water_authored_xz[0], nas_water_authored_xz[1]);
-        if (high && apply_season_to_day_high(*high, *automatic_ice_season, nas_water_authored_xz)) {
-            if (const auto cover = choose_auto_ice(automatic_ice_season->season, WaterKind::river, high)) {
-                startup_ice_mode = static_cast<int>(*cover);
-                catalog->startup_ice_from_climate_ = true;
-            }
-        }
-    }
+    const auto cover_at = [&](const std::array<float, 2>& position) -> std::optional<IceCover> {
+        if (fixed_ice) return *fixed_ice;
+        if (!stock_grid || !automatic_ice_season) return std::nullopt;
+        auto high = sample_climate_day_high(*stock_grid, position[0], position[1]);
+        if (!high || !apply_season_to_day_high(*high, *automatic_ice_season, position)) return std::nullopt;
+        return choose_auto_ice(automatic_ice_season->season, WaterKind::river, high);
+    };
+    const auto pool_cover = cover_at(nas_water_authored_xz);
+    const int startup_ice_mode = static_cast<int>(pool_cover.value_or(IceCover::open));
+    catalog->startup_ice_from_climate_ = automatic_ice_season && pool_cover.has_value();
+    const auto lip_cover = waterfall ? cover_at(nas_waterfall_lip_xz) : std::nullopt;
     std::size_t next = 0;
     for (std::size_t variant = 0; variant < families->size(); ++variant) {
         const auto* family = &(*families)[variant];
@@ -255,14 +255,31 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
                 }
             }
             auto grid = variant == 0 ? std::move(stock_grid) : decode_climate_grid(dds);
-            if (!grid) return catalog;
+            if (!grid) break;
             const std::string name = variant ? "pywel/climate/nas-winter.dds" : "pywel/climate/nas-stock.dds";
             auto file = materialize(cache_directory, {name, dds});
-            if (!file) return catalog;
+            if (!file) break;
             catalog->entries_[next++] = {name, std::move(*file)};
             catalog->climate_grids_[variant] = std::move(*grid);
         }
-        catalog->winter_for_texture_ = winter_for_texture;
+        if (next == entry_count + 2) {
+            catalog->winter_for_texture_ = winter_for_texture;
+            catalog->populated_ = next;
+        }
+    }
+    catalog->waterfall_begin_ = catalog->populated_;
+    catalog->waterfall_flowing_ = waterfall && (lip_cover == IceCover::open || lip_cover == IceCover::thin);
+    if (waterfall && (lip_cover == IceCover::thick || lip_cover == IceCover::solid)) {
+        next = catalog->waterfall_begin_;
+        for (std::size_t i = 0; i < waterfall->size(); ++i) {
+            const auto& payload = (*waterfall)[i];
+            if (payload.path != nas_waterfall_paths[i] || payload.bytes.empty()) return catalog;
+            auto file = materialize(cache_directory, payload);
+            if (!file) return catalog;
+            catalog->entries_[next++] = {payload.path, std::move(*file)};
+        }
+        // Only publish the redirected level when both of its dependencies exist.
+        catalog->populated_ = next;
     }
     return catalog;
 }
@@ -311,6 +328,12 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
         startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
         return nullptr;
     }
+    for (auto i = waterfall_begin_; i < populated_; ++i) {
+        if (matches(entries_[i].logical)) {
+            waterfall_requests_.fetch_or(1u << (i - waterfall_begin_), std::memory_order_relaxed);
+            return &entries_[i].resource;
+        }
+    }
     for (const auto& entry : std::span(entries_).first(entry_count)) {
         if (matches(entry.logical)) {
             if (&entry == startup_geometry_) startup_requests_.fetch_or(geometry, std::memory_order_relaxed);
@@ -319,6 +342,17 @@ const NasWaterResolvedResource* NasWaterResources::resolve(std::string_view path
         }
     }
     return nullptr;
+}
+
+std::wstring_view NasWaterResources::waterfall_status() const noexcept
+{
+    if (waterfall_flowing_) return L"Nas waterfall uses its original flowing effect for this launch.";
+    if (populated_ == waterfall_begin_) return {};
+    const auto requests = waterfall_requests_.load(std::memory_order_relaxed);
+    if (!(requests & 1u)) return L"Nas waterfall ice selected. Waiting for the game to request the level.";
+    if (!(requests & 2u)) return L"Nas waterfall level requested. Waiting for the curtain prefab.";
+    if (!(requests & 4u)) return L"Nas waterfall prefab requested. Waiting for the frozen effect.";
+    return L"Nas waterfall level, prefab and frozen effect requested.";
 }
 
 void NasWaterResources::filename_requested(const NasWaterResolvedResource* resource) const noexcept

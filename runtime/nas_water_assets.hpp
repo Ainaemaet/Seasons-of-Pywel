@@ -22,6 +22,16 @@ struct NasWaterResourcePayload {
     std::vector<std::uint8_t> bytes;
 };
 
+// Steam 26776744, UID 43. The upper stream meets the curtain at this XZ,
+// above the separately placed Nas ice surface.
+inline constexpr std::array<float, 2> nas_waterfall_lip_xz{-10201.4228515625f, -4413.2626953125f};
+inline constexpr std::array<std::string_view, 3> nas_waterfall_paths{
+    "leveldata/bin__/rootlevel/aka_waterfall_fx_01.palevel",
+    "pywel/bin__/waterfalls/8378a0591e0e89dce3cbefdb9f0b18ca6408a831d8d7bb040c5226d37c632a2b/nas_20m.prefab",
+    "effect/binary__/releasebin/pywel/waterfalls/8e2a09fffa3819b075f9320581b9ab7eae4624fc53ede8028515228a7c99dc85/fx_waterfall_20m_a__waterfall1.pae",
+};
+using NasWaterfallAssets = std::array<NasWaterResourcePayload, nas_waterfall_paths.size()>;
+
 struct NasWaterResourceAlias {
     std::string path;
     std::string_view source;

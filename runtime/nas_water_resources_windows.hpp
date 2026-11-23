@@ -32,13 +32,14 @@ class NasWaterResources {
 public:
     static constexpr std::size_t mode_count = std::tuple_size_v<NasWaterResourceFamilies>;
     static constexpr std::size_t entry_count = 6 * mode_count;
-    static constexpr std::size_t capacity = entry_count + 2;
+    static constexpr std::size_t capacity = entry_count + 2 + nas_waterfall_paths.size();
 
     static std::unique_ptr<const NasWaterResources> prepare(
         const std::filesystem::path& cache_directory,
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
-        bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open);
+        bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
+        const NasWaterfallAssets* waterfall = nullptr);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -46,11 +47,12 @@ public:
     // No allocation, file reads or wait on the lookup path.
     const NasWaterResolvedResource* resolve(std::string_view path) const noexcept;
     std::span<const NasWaterResourceEntry> entries() const noexcept {
-        return std::span(entries_).first(winter_for_texture_ ? capacity : entry_count);
+        return std::span(entries_).first(populated_);
     }
     // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
     int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
     int startup_ice_mode() const noexcept { return startup_ice_mode_; }
+    std::wstring_view waterfall_status() const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
                               surface_file = 8, stock_collision = 16 };
@@ -66,6 +68,10 @@ private:
     NasWaterResources() = default;
 
     std::array<NasWaterResourceEntry, capacity> entries_;
+    std::size_t populated_ = entry_count;
+    std::size_t waterfall_begin_ = entry_count;
+    bool waterfall_flowing_ = false;
+    mutable std::atomic<unsigned> waterfall_requests_{0};
     std::array<std::vector<std::uint32_t>, 2> climate_grids_;
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};

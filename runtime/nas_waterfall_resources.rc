@@ -1,0 +1,4 @@
+// Private build inputs prepared by waterfall_placement.py from local game assets.
+321 RCDATA "nas-waterfall-level.bin"
+322 RCDATA "nas-waterfall-prefab.bin"
+323 RCDATA "nas-waterfall-effect.bin"

@@ -13,6 +13,10 @@
 #include "almanac_host_windows.hpp"
 #include "almanac_profile_save_windows.hpp"
 #include "almanac_window_input.hpp"
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+#include "nas_water_reader_windows.hpp"
+#include "nas_water_resources_windows.hpp"
+#endif
 #ifdef PYWEL_LIVE_SEASONS
 #include "native_season_sampler.hpp"
 #endif
@@ -683,10 +687,16 @@ struct AlmanacBook::View {
             }
         }
         if (canvas) {
-            canvas->text(water.fixed_level_offset && offset != 0
-                ? L"Offsets are saved for later. Choose Authored height for the Nas Riverside test."
-                : L"Live test at Nas Riverside, at the original waterline.",
-                box(424, 443, 674, 30), Text::caption, muted);
+            std::wstring_view note = L"Live test at Nas Riverside, at the original waterline.";
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+            if (const auto* catalog = published_climate_catalog()) {
+                const auto progress = catalog->waterfall_status();
+                if (!progress.empty()) note = progress;
+            }
+#endif
+            if (water.fixed_level_offset && offset != 0)
+                note = L"Offsets are saved for later. Choose Authored height for the Nas Riverside test.";
+            canvas->text(note, box(424, 443, 674, 42), Text::caption, muted);
             canvas->line(424, 486, 1098, 486, rule);
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
             const std::string_view status = nas_water_profile_status();

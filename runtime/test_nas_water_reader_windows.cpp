@@ -143,7 +143,7 @@ struct FileHandle {
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 6 && argc != 7) {
+    if (argc < 6 || argc > 8) {
         return 2;
     }
     check_dmm_publication();
@@ -151,13 +151,21 @@ int wmain(int argc, wchar_t** argv)
     const auto pami = read(argv[3]);
     const auto meshinfo = read(argv[4]);
     const auto prefab = read(argv[5]);
-    const auto climate = argc == 7 ? read(argv[6]) : std::vector<std::uint8_t>{};
+    const auto climate = argc >= 7 ? read(argv[6]) : std::vector<std::uint8_t>{};
+    NasWaterfallAssets waterfall;
+    if (argc == 8) {
+        for (std::size_t i = 0; i < waterfall.size(); ++i) {
+            waterfall[i].path = nas_waterfall_paths[i];
+            waterfall[i].bytes = read(std::filesystem::path(argv[7]) / nas_waterfall_paths[i]);
+            need(!waterfall[i].bytes.empty(), "private waterfall fixture");
+        }
+    }
     static bool winter = false;
     const auto liquid = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
     need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->startup_requests(),
          "Off on restart forwards the original river path");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
-        []() noexcept { return winter; }, IceCover::thick);
+        []() noexcept { return winter; }, IceCover::thick, argc == 8 ? &waterfall : nullptr);
     need(bool(catalog_fixture), "prepared exact catalog");
     need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
     need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");
@@ -229,7 +237,11 @@ int wmain(int argc, wchar_t** argv)
          "physical file resolution and stock collision lookup remain distinguishable after exit");
     std::puts("Verified authored Thick route, native mesh, private collision, DLC isolation and Off forwarding.");
 
-    for (const auto& entry : catalog_fixture->entries().first(NasWaterResources::entry_count)) {
+    if (argc == 8) need(catalog_fixture->entries().size() == NasWaterResources::capacity,
+                        "all private waterfall handles populated");
+    for (const auto& entry : catalog_fixture->entries()) {
+        // The two private climate files are only reachable via the native DDS name.
+        if (entry.logical.starts_with("pywel/climate/")) continue;
         input = {entry.logical.c_str(), static_cast<std::uint32_t>(entry.logical.size())};
         auto* reader = lookup(path);
         need(reader && reader->map.asset == &entry.resource, "exact resolved asset binding");
@@ -246,7 +258,8 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if (argc == 7) {
+    if (argc == 8) std::puts("Verified placed level, private prefab and release PAE through the compiled reader.");
+    if (argc >= 7) {
         constexpr char climate_name[] = "texture/climate_texture_1.dds";
         input = {climate_name, sizeof(climate_name) - 1};
         for (const auto cold : {true, false}) {

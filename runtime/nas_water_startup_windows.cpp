@@ -15,6 +15,8 @@
 
 #pragma comment(lib, "bcrypt.lib")
 
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
 namespace pywel {
 namespace {
 
@@ -123,6 +125,46 @@ std::optional<std::vector<std::uint8_t>> read_window(
         return std::nullopt;
     }
     return bytes;
+}
+
+// Optional private resources for the one placed Nas curtain. The ordinary
+// build can omit the complete group. Resolve the assets from this ASI itself.
+std::optional<NasWaterfallAssets> load_nas_waterfall(
+    const std::filesystem::path& root, const ArchiveHash& hash)
+{
+    struct EmbeddedAsset { WORD id; DWORD size; std::string_view sha256; };
+    constexpr std::array<EmbeddedAsset, 3> assets{{
+        {321, 39163, "121de74378a8f04ccde78f665c8f46c557c9b9fef829557d5db3910f4175d9cc"},
+        {322, 6338, "8378a0591e0e89dce3cbefdb9f0b18ca6408a831d8d7bb040c5226d37c632a2b"},
+        {323, 25202, "89368a75ea0e881bf4ab5b3d8e5d1abd626ae7eb8f4149403853a6c605691a2b"},
+    }};
+    NasWaterfallAssets result;
+    const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        const auto& asset = assets[i];
+        const auto info = FindResourceW(module, MAKEINTRESOURCEW(asset.id), MAKEINTRESOURCEW(10));
+        if (!info || SizeofResource(module, info) != asset.size) return std::nullopt;
+        const auto data = static_cast<const std::uint8_t*>(LockResource(LoadResource(module, info)));
+        if (!data) return std::nullopt;
+        result[i].bytes.assign(data, data + asset.size);
+        if (!hash.matches(result[i].bytes, asset.sha256)) return std::nullopt;
+        result[i].path = nas_waterfall_paths[i];
+    }
+    // The caller has qualified the base object and level indexes. Confirm the
+    // stored level, shared FX inputs and the DLC indexes checked for overrides.
+    constexpr ArchiveWindow windows[]{
+        {L"0015/0.paz", 61425520, 10271, "64635c40d36bf197ed50313e80dff8ab5e91a7683aa16bc219b4f1fc8e7d12a3"},
+        {L"0000/15.paz", 95623872, 2015, "d9980efb653e9f8ec82e37e4d1917933ea5e4c1883658263c864733faa6c1b37"},
+        {L"0007/0.paz", 117117696, 21762, "451c25bd46fdacf62c3cf5b8c6050cecc8e3df3ab6b2f2a06c9406adb36a5dde"},
+        {L"0007/0.pamt", 0, 410085, "8fdc56fe1d695efccdafcd98805183325faaadf6879599cb7efe6711d953ad31"},
+        {L"dlc/dlc_01/0000/0.pamt", 0, 169323, "68f70035aba726b5903371d0e0f33db045a3c1beeb23c548266f4871724dc3bd"},
+        {L"dlc/dlc_01/0007/0.pamt", 0, 33, "96b4b349172bb5ec6489c537191df16b49ecee826587d6f20e521ba6e183b653"},
+        {L"dlc/dlc_01/0015/0.pamt", 0, 3130193, "78d341b033650fd89d9a91009018deb369d93e4c3db3d6fe105ca845ff1c89bc"},
+    };
+    for (const auto& window : windows) {
+        if (!read_window(root, window, hash)) return std::nullopt;
+    }
+    return result;
 }
 
 // This archive entry is a single LZ4 block following its 128-byte DDS header.
@@ -257,8 +299,12 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     if (!hash.matches(*pami, decoded_pami_sha)) {
         return std::nullopt;
     }
-    return NasWaterArchiveInputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab),
-        profile == archive_profiles.end() - 1 ? load_nas_climate_texture(game_root, hash) : std::vector<std::uint8_t>{}};
+    NasWaterArchiveInputs inputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab), {}, {}};
+    if (profile == archive_profiles.end() - 1) {
+        inputs.climate = load_nas_climate_texture(game_root, hash);
+        inputs.waterfall = load_nas_waterfall(game_root, hash);
+    }
+    return inputs;
 }
 
 std::string_view start_nas_water_reader(const std::filesystem::path& game_root, bool has_donor_queue,
@@ -270,7 +316,8 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
             return "local archives refused";
         }
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
-            inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice);
+            inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
+            inputs->waterfall ? &*inputs->waterfall : nullptr);
         if (!resources) {
             return "paired resource cache refused";
         }
