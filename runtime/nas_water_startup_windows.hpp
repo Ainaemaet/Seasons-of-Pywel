@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nas_water_assets.hpp"
+#include "nas_shipyard_schedule.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -16,6 +17,7 @@ struct NasWaterArchiveInputs {
     std::vector<std::uint8_t> prefab;
     std::vector<std::uint8_t> climate;
     std::optional<NasWaterfallAssets> waterfall;
+    NasShipyardArchive shipyard = NasShipyardArchive::unavailable;
 };
 
 // Reads the admitted water assets and the current build's base climate texture.

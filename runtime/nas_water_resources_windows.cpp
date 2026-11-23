@@ -179,7 +179,8 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
-    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall)
+    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
+    NasShipyardArchive shipyard)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -193,6 +194,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     }
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
+    catalog->shipyard_ = shipyard;
     const auto* fixed_ice = std::get_if<IceCover>(&ice);
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
     auto stock_grid = (winter_for_texture || automatic_ice_season) && !climate.empty()

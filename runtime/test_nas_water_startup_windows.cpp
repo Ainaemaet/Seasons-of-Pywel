@@ -22,6 +22,41 @@ std::vector<std::uint8_t> read(const std::filesystem::path& path)
 bool winter = false;
 bool requested_winter() noexcept { return winter; }
 
+bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasWaterResources& fallback,
+                    const std::filesystem::path& expected_rows)
+{
+    using namespace pywel;
+    std::ifstream file(expected_rows);
+    std::array<bool, 60> seen{};
+    unsigned tagged = 0;
+    constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
+    NasShipyardRow row{0x97669a74u,0,0,0};
+    std::uint32_t action;
+    while (file >> row.handle >> row.index >> row.point_count >> action) {
+        if (row.index >= seen.size() || seen[row.index] || !row.point_count || row.point_count > 255) return false;
+        seen[row.index] = true;
+        const auto points = available.angler_points(row);
+        if (!fallback.angler_points(row).empty() || points.size() != (action ? 1u : 0u)) return false;
+        if (action) {
+            ++tagged;
+            if (points.front().action != action) return false;
+        }
+        for (unsigned i = 0; i < row.point_count; ++i) {
+            const auto slot = static_cast<std::uint8_t>(i);
+            const AnglerPlacementSelection selection{1,{slot,0},{slot,0}};
+            const bool allowed = !action || slot != 0;
+            if (allow_nas_resident_assignment(true,slot,points,bank,Season::winter,IceCover::thick) != allowed
+                || allow_nas_angler_placement(true,selection,points,bank,Season::winter,IceCover::thick) != allowed
+                || !allow_nas_resident_assignment(true,slot,points,bank,Season::winter,IceCover::open)
+                || !allow_nas_angler_placement(true,selection,points,bank,Season::spring,IceCover::thick)) return false;
+        }
+    }
+    return file.eof() && tagged == 22 && std::ranges::all_of(seen, [](bool v){ return v; })
+        && available.angler_points({0x97669a74u,220,55,2}).empty()
+        && available.angler_points({0x97669a74u,224,55,1}).empty()
+        && available.angler_points({0,224,55,2}).empty();
+}
+
 bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
 {
     using namespace pywel;
@@ -165,7 +200,7 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 6 && argc != 8 && argc != 9) {
+    if (argc != 6 && argc != 8 && argc != 9 && argc != 10) {
         std::fputs("Expected the game root, a fresh scratch path, and three reference assets.\n", stderr);
         return 2;
     }
@@ -198,12 +233,22 @@ int wmain(int argc, wchar_t** argv)
         }
         std::puts("Current archive, stock/Winter/stock lookups, captured file bytes and CPU temperature restoration passed.");
     }
-    if (argc == 9) {
+    if (argc >= 9) {
         if (!check_waterfall(*inputs, scratch / L"cache", argv[8])) {
             std::fputs("Placed waterfall eligibility, source bytes or headwater selection differed.\n", stderr);
             return 1;
         }
         std::puts("Verified three exact waterfall files, four manual ice states, two opposed headwater/pool gradients and stock fallback.");
+    }
+    if (argc == 10) {
+        const auto shipyard = pywel::NasWaterResources::prepare(scratch / L"cache",
+            inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, requested_winter,
+            pywel::IceCover::thick, &*inputs->waterfall, inputs->shipyard);
+        if (!shipyard || !check_shipyard(*shipyard, *catalog, argv[9])) {
+            std::fputs("Shipyard archive identity, assignment or stock fallback differed.\n", stderr);
+            return 1;
+        }
+        std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
     }
 
     const auto wrong = scratch / L"changed-index";

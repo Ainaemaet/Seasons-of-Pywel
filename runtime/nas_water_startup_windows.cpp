@@ -127,6 +127,22 @@ std::optional<std::vector<std::uint8_t>> read_window(
     return bytes;
 }
 
+// Verify the effective base/DLC shipyard mapping and both packed entries
+// before publishing the row data. A schedule update only disables this lookup.
+NasShipyardArchive identify_nas_shipyard(const std::filesystem::path& root, const ArchiveHash& hash)
+{
+    constexpr ArchiveWindow windows[]{
+        {L"0014/0.pamt", 0, 520474, "94f047ecafa2ad76686702bcd4bf6c91131914c890891ab7bdf4ef99ed184fcc"},
+        {L"dlc/dlc_01/0014/0.pamt", 0, 27438, "e80e38dc02008cc72f2f432781e4fc08f3703a32e0edb912f64837c3e1be2ee3"},
+        {L"0014/0.paz", 9353984, 503802, "a8782517cb2c21d4ef0895893093fd4364454cafdbb619964dcf18619a0ae940"},
+        {L"0014/0.paz", 32483536, 5932, "ef684d963ce4d06d982d5dc4084238ff177a5116e144d0eb5efc9e80c9450848"},
+    };
+    for (const auto& window : windows) {
+        if (!read_window(root, window, hash)) return NasShipyardArchive::unavailable;
+    }
+    return NasShipyardArchive::build_26776744;
+}
+
 // Optional private resources for the one placed Nas curtain. The ordinary
 // build can omit the complete group. Resolve the assets from this ASI itself.
 std::optional<NasWaterfallAssets> load_nas_waterfall(
@@ -303,6 +319,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     if (profile == archive_profiles.end() - 1) {
         inputs.climate = load_nas_climate_texture(game_root, hash);
         inputs.waterfall = load_nas_waterfall(game_root, hash);
+        inputs.shipyard = identify_nas_shipyard(game_root, hash);
     }
     return inputs;
 }
@@ -317,7 +334,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
         }
         auto resources = NasWaterResources::prepare(game_root / L"PywelClimateRuntimeCache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
-            inputs->waterfall ? &*inputs->waterfall : nullptr);
+            inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard);
         if (!resources) {
             return "paired resource cache refused";
         }

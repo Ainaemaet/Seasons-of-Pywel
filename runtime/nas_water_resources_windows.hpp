@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nas_water_assets.hpp"
+#include "nas_shipyard_schedule.hpp"
 #include "native_water_pami_reference.hpp"
 #include "native_bytes.hpp"
 
@@ -39,7 +40,7 @@ public:
         std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
         std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate = {},
         bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
-        const NasWaterfallAssets* waterfall = nullptr);
+        const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable);
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -52,6 +53,9 @@ public:
     // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
     int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
     int startup_ice_mode() const noexcept { return startup_ice_mode_; }
+    std::span<const AnglerSchedulePoint> angler_points(NasShipyardRow row) const noexcept {
+        return nas_shipyard_fishing_points(shipyard_, row);
+    }
     std::wstring_view waterfall_status() const noexcept;
     bool startup_ice_from_climate() const noexcept { return startup_ice_from_climate_; }
     enum Request : unsigned { authored_surface = 1, geometry = 2, collision = 4,
@@ -69,6 +73,7 @@ private:
 
     std::array<NasWaterResourceEntry, capacity> entries_;
     std::size_t populated_ = entry_count;
+    NasShipyardArchive shipyard_ = NasShipyardArchive::unavailable;
     std::size_t waterfall_begin_ = entry_count;
     bool waterfall_flowing_ = false;
     mutable std::atomic<unsigned> waterfall_requests_{0};
