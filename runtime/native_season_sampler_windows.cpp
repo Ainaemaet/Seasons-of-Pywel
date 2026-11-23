@@ -65,7 +65,9 @@ std::atomic<WeatherAmount> original_rain = nullptr;
 std::atomic<WeatherAmount> original_snow = nullptr;
 std::atomic<WeatherAmount> original_effect_wind = nullptr;
 std::atomic<bool> particle_weather_installed = false;
+std::atomic<bool> render_weather_installed = false;
 thread_local std::optional<ParticleWeather> particle_weather;
+thread_local std::optional<ParticleWeather> render_weather;
 #endif
 
 std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -195,23 +197,35 @@ std::optional<ParticleWeather> capture_particle_weather()
         ? result : std::nullopt;
 }
 
+void begin_weather_pass(std::optional<ParticleWeather>& weather) noexcept
+{
+    const auto error = GetLastError();
+    weather.reset();
+    try { weather = capture_particle_weather(); } catch (...) {}
+    SetLastError(error);
+}
+
 float __fastcall sample_particle_rain(const void* manager) noexcept
 {
     const auto original = original_rain.load(std::memory_order_acquire);
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto address = reinterpret_cast<std::uintptr_t>(manager);
+    if (caller == image_base + steam_26776744_render_rain_return
+        && render_weather_installed.load(std::memory_order_acquire)) {
+        begin_weather_pass(render_weather);
+        return render_weather && render_weather->amounts && render_weather->manager == address
+            ? render_weather->amounts->rain : original(manager);
+    }
     if (!particle_weather_installed.load(std::memory_order_acquire)
         || !is_weather_effect_query(image_base, caller, PrecipitationChannel::rain)) return original(manager);
     const auto rva = caller - image_base;
     if (rva == steam_26776744_weather_rain_start) {
         // Both channels in one presentation pass use the same weather sample.
-        const auto error = GetLastError();
-        particle_weather.reset();
-        try { particle_weather = capture_particle_weather(); } catch (...) {}
-        SetLastError(error);
+        begin_weather_pass(particle_weather);
     }
     const auto weather = rva == steam_26776744_weather_rain_end
         ? std::exchange(particle_weather, std::nullopt) : particle_weather;
-    return weather && weather->amounts && weather->manager == reinterpret_cast<std::uintptr_t>(manager)
+    return weather && weather->amounts && weather->manager == address
         ? weather->amounts->rain : original(manager);
 }
 
@@ -225,15 +239,22 @@ float __fastcall sample_particle_snow(const void* manager) noexcept
         ? particle_weather->amounts->snow : original(manager);
 }
 
-float __fastcall sample_heavy_snow_wind(const void* manager) noexcept
+float __fastcall sample_weather_wind(const void* manager) noexcept
 {
     const auto original = original_effect_wind.load(std::memory_order_acquire);
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     const float native = original(manager);
+    const auto address = reinterpret_cast<std::uintptr_t>(manager);
+    if (caller == image_base + steam_26776744_render_wind_return
+        && render_weather_installed.load(std::memory_order_acquire)) {
+        const auto weather = std::exchange(render_weather, std::nullopt);
+        return weather && weather->heavy_snow_wind && weather->manager == address
+            ? std::max(native, *weather->heavy_snow_wind) : native;
+    }
     // Keep the game's other wind contributors, including effects with an authored floor.
     if (caller == image_base + steam_26776744_heavy_snow_wind_return
         && particle_weather && particle_weather->heavy_snow_wind
-        && particle_weather->manager == reinterpret_cast<std::uintptr_t>(manager)) {
+        && particle_weather->manager == address) {
         return std::max(native, *particle_weather->heavy_snow_wind);
     }
     return native;
@@ -389,9 +410,11 @@ void install_seasonal_precipitation(std::uint64_t image) noexcept
         return;
     }
     particle_weather_installed.store(true, std::memory_order_release);
-    if (matches_steam_26776744_heavy_snow_wind(image, read_process_bytes, nullptr)) {
-        install_hook(reinterpret_cast<void*>(image + steam_26776744_weather_effect_wind),
-                     reinterpret_cast<void*>(sample_heavy_snow_wind), original_effect_wind);
+    if (matches_steam_26776744_heavy_snow_wind(image, read_process_bytes, nullptr)
+        && install_hook(reinterpret_cast<void*>(image + steam_26776744_weather_effect_wind),
+                        reinterpret_cast<void*>(sample_weather_wind), original_effect_wind)
+        && matches_steam_26776744_render_weather(image, read_process_bytes, nullptr)) {
+        render_weather_installed.store(true, std::memory_order_release);
     }
 }
 #endif

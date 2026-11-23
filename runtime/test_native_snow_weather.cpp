@@ -168,6 +168,27 @@ void verify_particle_route()
     check(wind_matches(),"qualified snow wind consumer refused");
     f.put(image+0x61c42a8,25.0f);
     check(!wind_matches(),"different snow onset accepted");
+
+    const std::array<std::uint8_t,22> record_inputs{
+        0xe8,0xf0,0x6a,0,0,0x48,0x8b,0xcf,0xc5,0xfa,0x11,0x03,0xe8,0x44,0x6c,0,0,0xc5,0xfa,0x11,0x43,0x04};
+    const std::array<std::uint8_t,4> local_record{0x4c,0x8d,0x45,0xd0};
+    const std::array<std::uint8_t,5> record_call{0xe8,0x3c,0xf3,0xff,0xff};
+    const std::array<std::uint8_t,5> record_load{0xc5,0xfc,0x10,0x45,0xd0};
+    const std::array<std::uint8_t,17> record_publish{
+        0x48,0x8b,0x83,0x20,0x02,0x10,0,0x89,0x4d,0xc0,0x48,0x8b,0x08,0xc5,0xfc,0x11,0x01};
+    f.put(image+0x41406bb,record_inputs);
+    f.put(image+0x4141327,local_record);
+    f.put(image+0x414135f,record_call);
+    f.put(image+0x41417e3,record_load);
+    f.put(image+0x414181f,record_publish);
+    const auto render_matches = [&] { return matches_steam_26776744_render_weather(image,Frame::read,&f); };
+    check(render_matches(),"qualified render weather record refused");
+    for (const auto address : {image+0x41406bb, image+0x414135f, image+0x41417e3, image+0x414181f}) {
+        f.blocks[address].back() ^= 1u;
+        check(!render_matches(),"different render weather route was admitted");
+        f.blocks[address].back() ^= 1u;
+    }
+    std::cout<<"Render weather qualification passed for both input floats, the caller and the published record.\n";
 }
 
 void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitation storm) {

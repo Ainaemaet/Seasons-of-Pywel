@@ -223,6 +223,25 @@ bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeRead
         && matches(0x61c4340, 60.0f) && matches(0x61c42a8, 20.0f) && matches(0x61c42e8, 30.0f);
 }
 
+bool matches_steam_26776744_render_weather(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+    const Reader reader{read, context};
+    // Rain and wind occupy the first two floats of one render weather record.
+    constexpr std::array<std::uint8_t,22> record_inputs{
+        0xe8,0xf0,0x6a,0,0,0x48,0x8b,0xcf,0xc5,0xfa,0x11,0x03,0xe8,0x44,0x6c,0,0,0xc5,0xfa,0x11,0x43,0x04};
+    constexpr std::array<std::uint8_t,4> local_record{0x4c,0x8d,0x45,0xd0};
+    constexpr std::array<std::uint8_t,5> record_call{0xe8,0x3c,0xf3,0xff,0xff};
+    constexpr std::array<std::uint8_t,5> record_load{0xc5,0xfc,0x10,0x45,0xd0};
+    constexpr std::array<std::uint8_t,17> record_publish{
+        0x48,0x8b,0x83,0x20,0x02,0x10,0,0x89,0x4d,0xc0,0x48,0x8b,0x08,0xc5,0xfc,0x11,0x01};
+    const auto matches = [&](std::uint32_t rva, auto expected) {
+        auto observed = expected;
+        return reader.copy(image, rva, observed) && observed == expected;
+    };
+    return matches(steam_26776744_render_rain_return-5, record_inputs)
+        && matches(0x4141327, local_record) && matches(0x414135f, record_call)
+        && matches(0x41417e3, record_load) && matches(0x414181f, record_publish);
+}
+
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
     const SeasonReading& season) noexcept {

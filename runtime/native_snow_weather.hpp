@@ -27,8 +27,11 @@ constexpr std::uint32_t steam_26776744_weather_effect_wind = 0x4147310;
 constexpr std::uint32_t steam_26776744_heavy_snow_wind_return = 0xe9e175;
 constexpr std::uint32_t steam_26776744_weather_rain_start = 0xe9de21;
 constexpr std::uint32_t steam_26776744_weather_rain_end = 0xe9e6ff;
+constexpr std::uint32_t steam_26776744_render_rain_return = 0x41406c0;
+constexpr std::uint32_t steam_26776744_render_wind_return = 0x41406cc;
 bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+bool matches_steam_26776744_render_weather(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) noexcept;
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
