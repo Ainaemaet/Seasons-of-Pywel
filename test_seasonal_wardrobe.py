@@ -85,6 +85,29 @@ class WardrobeTests(unittest.TestCase):
         xml = outfit("standard", ("stock",))
         self.assertIsNone(Look.read(xml.replace(b'Name="stock"', b'Name="stock" Condition="event"')))
 
+    def test_cloak_preserves_native_garment_preview_attributes(self):
+        rig = "rig_nude_20_01"
+        parts = ("own_ub", "own_foot")
+        stock = outfit(rig, parts).replace(b'Name="own_ub"', b'Name="own_ub" Preview="true"')
+        retained = outfit(rig, parts + (CLOAK,))
+        donor = outfit(rig, ("coat", CLOAK))
+        for current, selected in (
+                (stock.replace(b'Preview="true"', b'Condition="weather"'), retained),
+                (stock.replace(b'voice="original"', b'voice="new"'), retained),
+                (stock, outfit(rig, parts[::-1] + (CLOAK,))),
+                (stock, outfit(rig, parts + ("untested_cloak",))),
+                (stock.replace(b"own_foot", b"own_cloak"), retained.replace(b"own_foot", b"own_cloak"))):
+            wardrobe = Wardrobe({BOY: current, DONOR: donor}, [PREFAB])
+            self.assertNotEqual(wardrobe.qualify("spring", BOY, "cloak", selected), "qualified")
+            self.assertEqual(wardrobe.appearance(BOY, "spring"), current)
+        wardrobe = Wardrobe({BOY: stock, DONOR: donor}, [PREFAB])
+        for season in ("spring", "autumn"):
+            self.assertEqual(wardrobe.qualify(season, BOY, "cloak", retained), "qualified")
+            dressed = wardrobe.appearance(BOY, season)
+            self.assertEqual(dressed.replace(f'\r\n\t\t<Prefab Name="{CLOAK}"/>'.encode(), b""), stock)
+        self.assertNotEqual(wardrobe.qualify("winter", BOY, "layered", retained), "qualified")
+        self.assertEqual(wardrobe.appearance(BOY, "summer"), stock)
+
     def test_winter_donor_survives_an_unqualified_optional_cloak(self):
         name = DONOR.rsplit("/", 1)[1]
         good = name.encode()
