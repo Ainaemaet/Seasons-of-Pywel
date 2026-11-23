@@ -33,23 +33,36 @@ struct WeatherFrame : ActiveWeatherLayer {
     bool operator==(const WeatherFrame&) const = default;
 };
 
-// CPU rows 196..204, columns 125..133 from the verified settlement-caps.bin for
-// build 26776744 (SHA-256 f8c0d7b43294e7dea0bb709e7cbe7c8adc14b459308727c956528a12422e4824).
-constexpr std::array<std::uint8_t,81> nas_depth_caps{
-    50,50,50,50,50,25, 0, 0, 0,
-    25,25,25,25,25,25, 0, 0, 0,
-     0, 0, 0, 0,25,25, 0, 0, 0,
-     0, 0, 0, 0,25,25,25,25,25,
-     0, 0, 0, 0,25,50,50,50,25,
-     0, 0, 0, 0,25,50,50,50,50,
-     0, 0, 0, 0,25,25,25,25,25,
-     0, 0, 0, 0, 0, 0, 0, 0, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0};
+// South-first depth allowances for the original Nas area and the four-cell
+// surround of Hernand Castle. 255 withholds cells outside the qualified regions.
+// Mask SHA-256 f9a817d96f1c515fb076c90f16e0edc696d5a0c967d777e0bfb578f966f7ed3e.
+using TerrainRows = NasSnowTextureRows;
+constexpr std::array<std::uint8_t, TerrainRows::cells> depth_caps{
+    255, 255, 255, 255, 255, 255, 255, 255,  50,  50,  50,  50,  50,  25,   0,   0,   0,
+    255, 255, 255, 255, 255, 255, 255, 255,  25,  25,  25,  25,  25,  25,   0,   0,   0,
+    255, 255, 255, 255, 255, 255, 255, 255,   0,   0,   0,   0,  25,  25,   0,   0,   0,
+    255, 255, 255, 255, 255, 255, 255, 255,   0,   0,   0,   0,  25,  25,  25,  25,  25,
+    255, 255, 255, 255, 255, 255, 255, 255,   0,   0,   0,   0,  25,  50,  50,  50,  25,
+    255, 255, 255, 255, 255, 255, 255, 255,   0,   0,   0,   0,  25,  50,  50,  50,  50,
+     50,  50,  50,  25,   0,   0,   0,   0,   0,   0,   0,   0,  25,  25,  25,  25,  25,
+     25,  25,  25,  25,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+     25,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+     25,   0,   0,   0,  25,  25,  25,  25,  25,  25,  25,   0, 255, 255, 255, 255, 255,
+     25,   0,   0,   0,   0,   0,   0,   0,  25,  50,  25,   0, 255, 255, 255, 255, 255,
+     25,  25,  25,  25,   0,   0,   0,   0,  25,  50,  25,   0, 255, 255, 255, 255, 255,
+     50,  50,  50,  25,   0,   0,   0,   0,  25,  50,  25,  25, 255, 255, 255, 255, 255,
+     75,  75,  50,  25,  25,  25,  25,  25,  25,  50,  50,  50, 255, 255, 255, 255, 255,
+    100,  75,  50,  50,  50,  50,  50,  50,  50,  50,  75,  75, 255, 255, 255, 255, 255,
+    100,  75,  75,  75,  75,  75,  75,  75,  75,  75,  75,  75, 255, 255, 255, 255, 255,
+    100, 100, 100, 100,  75,  50,  50,  50,  50,  50,  50,  50, 255, 255, 255, 255, 255};
 
-std::optional<std::size_t> nas_patch_cell(std::size_t cell) noexcept {
+std::optional<std::size_t> snow_patch_cell(std::size_t cell) noexcept {
     const auto row = cell / climate_side, col = cell % climate_side;
-    if (row < 196 || row > 204 || col < 125 || col > 133) return {};
-    return (row - 196) * 9 + col - 125;
+    if (row < TerrainRows::south || row >= TerrainRows::south + TerrainRows::side
+        || col < TerrainRows::left || col >= TerrainRows::left + TerrainRows::side) return {};
+    const auto local = (row - TerrainRows::south) * TerrainRows::side + col - TerrainRows::left;
+    if (depth_caps[local] > 100) return {};
+    return local;
 }
 
 float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonReading& season) noexcept {
@@ -175,7 +188,7 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
         f = stable_weather(build, image, read, context, true, &xz);
-        if (f && nas_patch_cell(f->cell)) {
+        if (f && snow_patch_cell(f->cell)) {
             const auto high = local_seasonal_high(stock[f->cell], f->cell, *season);
             if (std::isfinite(high)) {
                 const auto local = precipitation(*f);
@@ -189,20 +202,23 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (!history_ && observation) history_ = RegionalSnow::start(*time, 0);
     if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace) && f && season
         && std::isfinite(season->temperature_shift_c)) {
-        if (observation) observed_.set(*nas_patch_cell(observation->cell));
+        if (observation) observed_.set(*snow_patch_cell(observation->cell));
         if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {
             for (std::size_t i = 0; i < display_.size(); ++i) {
                 if (!observed_[i]) continue;
-                const auto cell = (196 + i / 9) * climate_side + 125 + i % 9;
+                const auto cell = (TerrainRows::south + i / TerrainRows::side) * climate_side
+                    + TerrainRows::left + i % TerrainRows::side;
                 const auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
-                    season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), nas_depth_caps[i]);
+                    season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), depth_caps[i]);
                 if (!layers) continue;
                 display_[i] = snow_display_channel(static_cast<std::uint8_t>(stock[cell] >> 24), *layers, *thresholds);
             }
             display_map_ = f->map;
             display_words_ = f->words;
             display_world_ = *f;
-            if (observation) position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*nas_patch_cell(f->cell)]};
+            if (observation && f->cell / climate_side >= 196 && f->cell / climate_side <= 204
+                && f->cell % climate_side >= 125 && f->cell % climate_side <= 133)
+                position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*snow_patch_cell(f->cell)]};
         }
     }
     last_sample_ms_ = wall_ms;
@@ -222,7 +238,7 @@ std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint6
     bool observed = false;
     for (std::size_t i = 0; i < correction.size(); ++i) {
         const auto cell = footprint->rows[i/2] + i%2;
-        const auto local = nas_patch_cell(cell);
+        const auto local = snow_patch_cell(cell);
         if (local && observed_[*local]) {
             correction[i] = (static_cast<float>(display_[*local]) - static_cast<float>(stock[cell] >> 24)) * (100.0f / 255.0f);
             observed = true;

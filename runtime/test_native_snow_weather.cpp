@@ -403,7 +403,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(layers().depth == 0,"Summer did not melt registered field snow");
         locate(-10610,-3880);
         frame(52751,12660000,stock_words);
-        check(session.history()->layers()[hernand].depth == 0,"unqualified region inherited the Nas policy");
+        check(session.history()->layers()[hernand].depth == 0,"travel carried Nas accumulation into Hernand");
         const auto old = session.sample_time()->field();
         locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
         ++field.registration;
@@ -420,35 +420,49 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(!texture(53754),"retired field produced a terrain patch");
         check(!query(cx,cz,53754,revision,storage,-10),"retired field kept its snow presentation");
         // Exercise settlement fringes against the full-map transfer using the authentic caps.
-        for (const unsigned col : {129u,130u}) {
+        struct SnowSite { unsigned col, row, cap; };
+        for (const auto [col,row,cap] : std::array<SnowSite,5>{{
+                 {129,200,25}, {130,200,50}, {123,207,0}, {117,209,75}, {117,210,100}}}) {
             const float east = (static_cast<float>(col)-255.5f)*80;
-            const auto cell = 200*climate_side+col;
+            const float north = (static_cast<float>(row)-255.5f)*80;
+            const auto cell = row*climate_side+col;
             field.day = 92;
             settings.fixed_season = Season::winter;
             season = read_calendar(settings,field.day);
-            locate(east,cz);
+            locate(east,north);
             for (unsigned m=0; m<=120; ++m) frame(60000+m*250,m*60000,stock_words);
             auto reference = highs;
-            reference[cell] = sample_climate_day_high(stock_words,east,cz).value();
-            check(apply_season_to_day_high(reference[cell],*season,std::array{east,cz}),"fringe Winter reference");
+            reference[cell] = sample_climate_day_high(stock_words,east,north).value();
+            check(apply_season_to_day_high(reference[cell],*season,std::array{east,north}),"fringe Winter reference");
             const auto output = session.history()->prepare_transfer(*session.sample_time(),stock,original,regions,
                 caps,reference,true,thresholds);
-            const auto red = output->rgba_rows[(311*512+col)*4];
-            verify_pixel(texture(90000).value(),col,200,output->rgba_rows);
-            check(caps[cell]==(col==129?25:50) && red==(output->cpu_words[cell]>>24)
-                  && std::abs(query(east,cz,90000,revision,storage,-10).value()-0.75f-
-                      sample_climate_day_high(output->cpu_words,east,cz).value())<1e-4f,"settlement fringe sample");
+            const auto red = output->rgba_rows[((511-row)*512+col)*4];
+            verify_pixel(texture(90000).value(),col,row,output->rgba_rows);
+            check(caps[cell]==cap && red<stock_words[cell]>>24 && red==(output->cpu_words[cell]>>24)
+                  && std::abs(query(east,north,90000,revision,storage,-10).value()-0.75f-
+                      sample_climate_day_high(output->cpu_words,east,north).value())<1e-4f,"settlement fringe sample");
+            const float encoded = red*(100.0f/255)-50;
+            if (row >= 207) {
+                check(cap ? encoded < thresholds.depth_start : encoded >= thresholds.depth_start,
+                      "Hernand Castle must have shallow cover and its cold countryside can accumulate depth");
+                check(!session.position_sample(),"Hernand produced a Nas diagnostic");
+            }
             settings.fixed_season = Season::summer;
             season = read_calendar(settings,field.day);
             ++revision;
             for (unsigned m=121; m<=700; ++m) frame(60000+m*250,m*60000,stock_words);
-            const float stock_high = sample_climate_day_high(stock_words,east,cz).value();
-            verify_pixel(texture(235000).value(),col,200,std::span(stock).subspan(128));
+            const float stock_high = sample_climate_day_high(stock_words,east,north).value();
+            verify_pixel(texture(235000).value(),col,row,std::span(stock).subspan(128));
             check(session.history()->layers()[cell].ground_cover==0
-                  && std::abs(query(east,cz,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
+                  && std::abs(query(east,north,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
                   "complete Summer thaw retained a display adjustment");
             session.clear();
         }
+        locate((132.0f-255.5f)*80,(210.0f-255.5f)*80);
+        frame(245000,0,stock_words);
+        check(!session.history() && !texture(245000),"unused corner of terrain rectangle acquired snow");
+        session.clear();
+        std::cout<<"Hernand Castle shallow cover, countryside 75/100 depth caps, untouched corner and stock thaw passed.\n";
         // Asymmetric rows detect a transpose or vertical mirror at the Nas boundary.
         locate(cx,(196.0f-255.5f)*80);
         frame(260000,0,stock_words);

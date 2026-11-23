@@ -17,7 +17,7 @@ constexpr UINT side = NasSnowTextureRows::side;
 constexpr UINT shades = 256, cells = side * side, pitch = shades * 4;
 constexpr UINT atlas_bytes = pitch * cells;
 constexpr auto format = DXGI_FORMAT_R8G8B8A8_UNORM;
-constexpr GUID atlas_key{0x4959d04c,0xe756,0x4f4d,{0x9e,0x87,0x55,0x27,0x4b,0xd1,0xe9,0x77}};
+constexpr GUID atlas_key{0x64ccfb87,0xbd23,0x450d,{0x91,0xd6,0x2e,0xcb,0x28,0xb7,0xb8,0x2b}};
 using CopyMethod = decltype(ID3D12GraphicsCommandListVtbl::CopyTextureRegion);
 using BarrierMethod = decltype(ID3D12GraphicsCommandListVtbl::ResourceBarrier);
 std::atomic<CopyMethod> forward_copy{};

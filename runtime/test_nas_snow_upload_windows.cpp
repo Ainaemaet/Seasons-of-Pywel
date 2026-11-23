@@ -49,7 +49,7 @@ void setup()
         D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES state,
         const D3D12_CLEAR_VALUE*, REFIID iid, void** out) -> HRESULT {
         check(h->Type == D3D12_HEAP_TYPE_UPLOAD && d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
-            && d->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && d->Width == 81*1024
+            && d->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR && d->Width == NasSnowTextureRows::cells*1024
             && state == D3D12_RESOURCE_STATE_GENERIC_READ && iid == IID_ID3D12Resource, "upload descriptor");
         check(references == 0, "replaced live upload");
         staging.resize(d->Width); ++allocations; ++references; *out = &upload; return S_OK;
@@ -80,9 +80,9 @@ void setup()
         check(dst->pResource == &texture && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
             && dst->SubresourceIndex == 0 && x < 512 && y < 512 && z == 0 && src->pResource == &upload
             && src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT && f.Offset == 0
-            && f.Footprint.RowPitch == 1024 && f.Footprint.Width == 256 && f.Footprint.Height == 81
+            && f.Footprint.RowPitch == 1024 && f.Footprint.Width == 256 && f.Footprint.Height == NasSnowTextureRows::cells
             && f.Footprint.Depth == 1 && f.Footprint.Format == DXGI_FORMAT_R8G8B8A8_UNORM
-            && box->left < 256 && box->top < 81 && box->right == box->left+1 && box->bottom == box->top+1
+            && box->left < 256 && box->top < NasSnowTextureRows::cells && box->right == box->left+1 && box->bottom == box->top+1
             && box->front == 0 && box->back == 1 && attached && references == 2, "copy location or lifetime");
         ++copies;
         std::memcpy(&pixels[(y*512+x)*4], &staging[box->top*f.Footprint.RowPitch+box->left*4], 4);
@@ -149,10 +149,14 @@ void run(const char* dds)
     check(!target(), "unrelated texture admitted");
 
     NasSnowTextureRows rows{};
-    constexpr std::array<UINT,4> cells{0, 1, 40, 80};
+    constexpr auto index = [](UINT x, UINT y) -> UINT {
+        return (y-NasSnowTextureRows::top)*NasSnowTextureRows::side+x-NasSnowTextureRows::left;
+    };
+    constexpr auto clipped_cell = index(129,311);
+    constexpr std::array<UINT,4> cells{index(117,299), index(123,304), clipped_cell, index(125,315)};
     for (const auto i : cells) {
         rows.covered.set(i);
-        const auto offset = ((rows.top+i/9)*512+rows.left+i%9)*4;
+        const auto offset = ((rows.top+i/rows.side)*512+rows.left+i%rows.side)*4;
         std::copy_n(stock.data()+offset,4,rows.rgba[i].begin());
         rows.rgba[i][0] ^= 0xff; expected[offset] ^= 0xff;
     }
@@ -160,7 +164,7 @@ void run(const char* dds)
     const D3D12_SUBRESOURCE_FOOTPRINT full{DXGI_FORMAT_R8G8B8A8_UNORM,512,512,1,2048};
     const D3D12_BOX one{401,302,0,402,303,1};
     limit_nas_snow_to_upload(clipped,129,311,0,full,&one);
-    check(clipped.covered.count() == 1 && clipped.covered[40], "partial native upload changed neighbors");
+    check(clipped.covered.count() == 1 && clipped.covered[clipped_cell], "partial native upload changed neighbors");
     limit_nas_snow_to_upload(clipped,UINT_MAX,311,0,full,&one);
     check(clipped.covered.none(), "out-of-range destination");
     limit_nas_snow_to_upload(rows,0,0,0,full,nullptr);
@@ -170,9 +174,9 @@ void run(const char* dds)
     texture_desc.MipLevels = 2;
     check(!record(), "wrong resource shape");
     texture_desc.MipLevels = 1;
-    rows.rgba[80][3] ^= 1;
+    rows.rgba[cells.back()][3] ^= 1;
     check(!record() && !copies, "partial writes on invalid stock");
-    rows.rgba[80][3] ^= 1;
+    rows.rgba[cells.back()][3] ^= 1;
     check(record() && pixels == expected && copies == cells.size() && references == 1, "sparse freeze");
     const auto first_upload = staging;
     for (const auto i : cells) rows.rgba[i][0] ^= 0xff;

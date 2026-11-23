@@ -38,6 +38,15 @@ and its matching time record are offline replay fixtures. The player's
 Hernand dyehouse screenshot is the visual reference for the transition.
 The named Delesyia Dyehouse is a different site.
 
+The staged field simulation covers the original 81 Nas cells and 120 more
+around Hernand Castle. The castle's settlement cells allow shallow cover.
+The surrounding four-cell band uses the most restrictive nearby settlement
+limit and reaches full depth in open countryside. Each cell needs its own
+weather observations. The current castle bounds, terrain heights and stock
+climate qualified the extension on build 26776744. Its seven software-rendered
+terrain readbacks and its accumulation and thaw replay are offline evidence.
+Player confirmation of snow at the castle and its approaches is pending.
+
 On Steam build 26776744 the default surface cover ranges from −5 to −20 °C.
 Deep snow starts below −20 °C and reaches full depth at −30 °C. The regional
 display map accepts the shared threshold and keeps shallow cover on its warm
@@ -54,8 +63,9 @@ The model estimates weather between consecutive updates in the same cell for
 up to one game minute. On travel, missing readings, or a grid replacement, it
 preserves the pack and starts a new observation. Fresh field selections start
 their own history. The offline Nas-to-Hernand replay covers those boundaries.
-Live use still needs a field-time callback and publication of the map. Restoring
-history across launches also needs a save identity. The retained writer at
+The native candidate reads the field clock and publishes observed cells to
+the terrain texture when the game updates it. Restoring history across
+launches also needs a save identity. The retained writer at
 `bb04fad` used one `snow_depth.map` beside the mod's configuration.
 
 The regional policy combines a qualified native daytime-high sample, the

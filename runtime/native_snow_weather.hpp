@@ -24,12 +24,12 @@ std::optional<LocalSnowReading> read_local_snow_weather(AlmanacGameBuild build, 
 std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 
-// Only marked texels belong to the local snow simulation. File/GPU row 307
-// corresponds to CPU row 204. Each marked pixel includes all four RGBA bytes.
+// Sparse Nas and Hernand terrain output. File/GPU row zero faces north.
 struct NasSnowTextureRows {
-    static constexpr std::size_t left = 125, top = 307, side = 9;
-    std::bitset<side * side> covered;
-    std::array<std::array<std::uint8_t, 4>, side * side> rgba{};
+    static constexpr std::size_t left = 117, south = 196, side = 17;
+    static constexpr std::size_t top = climate_side - south - side, cells = side * side;
+    std::bitset<cells> covered;
+    std::array<std::array<std::uint8_t, 4>, cells> rgba{};
 };
 
 // Updated by the serialized registered-clock callback. History belongs to this
@@ -58,8 +58,8 @@ private:
     std::optional<RegionalSnow> history_;
     std::optional<FieldClockInstant> sample_time_;
     std::uint64_t generation_{}, last_frame_ms_{}, last_sample_ms_{}, ordinal_{}, revision_{};
-    std::bitset<81> observed_;
-    std::array<std::uint8_t, 81> display_{};
+    std::bitset<NasSnowTextureRows::cells> observed_;
+    std::array<std::uint8_t, NasSnowTextureRows::cells> display_{};
     ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};
 };
