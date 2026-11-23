@@ -79,9 +79,7 @@ def winding_and_clearance(rings, x, z):
 
 
 def audit_nas_footprint(pam, pami, sector):
-    for data, expected in ((pam, PAM_SHA256), (pami, PAMI_SHA256), (sector, SECTOR_SHA256)):
-        require(sha256(data).hexdigest() == expected, "unrecognized Nas River input")
-
+    require(sha256(sector).hexdigest() == SECTOR_SHA256, "unrecognized Nas River input")
     placement = sector[0x845a0:0x845b0].hex()
     uid = unpack_from("<I", sector, 0x8459c)[0]
     scale_rotation = unpack_from("<7f", sector, 0x84548)
@@ -89,7 +87,14 @@ def audit_nas_footprint(pam, pami, sector):
     require(placement == PLACEMENT_UUID and uid == 395523 and scale_rotation == (1, 1, 1, 0, 0, 0, 1),
             "unsupported placement transform")
     require(sector.count((PAM_PATH + "i").encode("ascii")) == 1, "ambiguous sector path")
+    return {"uid": uid, "uuid": placement, **audit_nas_surface(pam, pami, origin)}
 
+
+def audit_nas_surface(pam, pami, origin, *, shore_samples=()):
+    """Measure the known Nas mesh at its separately verified unrotated, unit-scale placement."""
+    for data, expected in ((pam, PAM_SHA256), (pami, PAMI_SHA256)):
+        require(sha256(data).hexdigest() == expected, "unrecognized Nas River input")
+    require(len(origin) == 3 and all(isfinite(v) for v in origin), "invalid Nas placement")
     instance = ElementTree.fromstring(pami)
     require(instance.find("StaticMesh").attrib["Path"] == PAM_PATH, "different surface mesh")
     expected_materials = {"shader": "Water", "watervolume": "WaterVolume"}
@@ -146,8 +151,8 @@ def audit_nas_footprint(pam, pami, sector):
     inner_point = tuple(sum(p[axis] for p in inner) / 3 for axis in range(2))
     require(winding_and_clearance(world_rings, *inner_point)[0] == 0, "unexpected inner contour winding")
 
-    return {
-        "uid": uid, "uuid": placement, "origin_xyz": origin,
+    report = {
+        "origin_xyz": origin,
         "primitives": {name: {**offsets[name], "counts": counts[name]} for name in counts},
         "surface_plane_y": minimum[1] + 65534 * scale[1],
         "contour_lengths": sorted(map(len, rings)),
@@ -156,6 +161,15 @@ def audit_nas_footprint(pam, pami, sector):
         "witness_clearance_world_units": clearance,
         "witness_cell_half_width": half_width,
     }
+    if shore_samples:
+        samples = []
+        for x, y, z in shore_samples:
+            require(all(isfinite(v) for v in (x, y, z)), "non-finite shore sample")
+            winding, clearance = winding_and_clearance(world_rings, x, z)
+            samples.append({"over_surface": winding != 0, "shore_distance": clearance,
+                            "above_surface": y - report["surface_plane_y"]})
+        report["shore_samples"] = samples
+    return report
 
 
 def audit_nas_collision(hkx, render):
