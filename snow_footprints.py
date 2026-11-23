@@ -12,7 +12,6 @@ STOCK = {
     "human_right": "cbabfa48ee042db7a7209add43ccd131e17a2bda0dd7062c145b82571a4fba7b",
 }
 LIFETIME = 600.0
-FADE_SECONDS = 30.0
 
 
 def build_snow_footprint(blob, variant, parse, decode):
@@ -28,21 +27,14 @@ def build_snow_footprint(blob, variant, parse, decode):
         values = decode(scene, cls, pos, fields)
         if name == "EmitterCurveData":
             curve = values["_splineID"]["value"]
-            if curve in (2, 5):
+            if curve == 2:
                 start, end = values["_splineData"]["value"]["span"]
-                stride = 2 if curve == 2 else 8
                 samples = start + 5
-                if end - samples != 128 * stride or struct.unpack_from("<BI", blob, start) != (0, 128 * stride // 2):
-                    raise ValueError("Unexpected snow track curve dimensions")
-                for i in range(128):
-                    # Grow over the native five seconds and fade near the end.
-                    if curve == 5:
-                        source = min(127, round(i * LIFETIME / 5.0))
-                    else:
-                        source = max(0, 127 - round((127 - i) * LIFETIME / FADE_SECONDS))
-                    at = samples + i * stride
-                    original = samples + source * stride
-                    output[at:at + stride] = blob[original:original + stride]
+                if end - samples != 256 or struct.unpack_from("<BI", blob, start) != (0, 128):
+                    raise ValueError("Unexpected snow track threshold dimensions")
+                # This is the project's formation threshold. Zero reveals the print.
+                # Reach its final value by sample 1 (4.72 seconds at the retained lifetime).
+                output[samples + 2:end] = bytes(254)
             continue
         for key in ("_effectLifeCycleTime", "_defaultMaxParticleLifeTime", "_maxParticleLifeTime",
                     "_lifeTimeMin", "_lifeTimeMax"):

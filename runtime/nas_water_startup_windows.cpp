@@ -171,10 +171,10 @@ std::vector<std::uint8_t> embedded_bytes(const EmbeddedAsset& asset, const Archi
 std::optional<SnowFootprintAssets> load_snow_footprints(const std::filesystem::path& root, const ArchiveHash& hash)
 {
     constexpr std::array<EmbeddedAsset, 4> assets{{
-        {325, 35394, "7ed228333f470999045489d02128dcb79e2248d25262eb6f1a8de42ea3e80598"},
-        {326, 21997, "39be5d44a0d67780e1bfcc1db80596ca86441faf0d4458fc9c73aeabb063205a"},
-        {327, 21963, "6e693b18fb821b4602fadd159fb389f890b03204f475d09809e89a6e5ce3834c"},
-        {328, 21964, "1eea3e8bd934e1e890efaf0fbb26a6196c456a145f4cc7e3348f7d4f09b3afcb"},
+        {325, 35394, "01f624ee960b9a777c5ba11cca7c7067850f835f047e5ff820d47fc3f38b8dde"},
+        {326, 21997, "c21608056052effbc7e260ba6eba045bca44128cbc2300f50dd6e6f2fc33c758"},
+        {327, 21963, "98ba8a83942f5e67ae32b8017c4ba28c05e362a3a5eb0eb03191cae7e090e78c"},
+        {328, 21964, "a5d0c708d2f4146280490bea49bde2de512cc09c197a2e3aed66f9259845f42c"},
     }};
     SnowFootprintAssets result;
     for (std::size_t i = 0; i < assets.size(); ++i) {
