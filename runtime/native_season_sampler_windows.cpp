@@ -71,6 +71,7 @@ std::atomic<bool> render_weather_installed = false;
 std::atomic<bool> storm_fog_installed = false;
 thread_local std::optional<ParticleWeather> particle_weather;
 thread_local std::optional<ParticleWeather> render_weather;
+std::span<const std::uint8_t> region_wind_map;
 #endif
 
 std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -194,7 +195,8 @@ std::optional<ParticleWeather> capture_particle_weather()
     const auto revision = selection.revision;
     if (!selection.reading || revision != calendar_profile_saves().revision()) return {};
     const auto result = read_seasonal_particle_weather(AlmanacGameBuild::steam_26776744, image_base,
-        read_process_bytes, nullptr, catalog->stock_climate_grid(), *selection.reading);
+        read_process_bytes, nullptr, catalog->stock_climate_grid(), *selection.reading,
+        selection.settings->wind_percent, region_wind_map);
     return result && revision == calendar_profile_saves().revision()
         && is_current_steam_26776744_field(image_base, field->day, read_process_bytes, nullptr)
         ? result : std::nullopt;
@@ -250,16 +252,15 @@ float __fastcall sample_weather_wind(const void* manager) noexcept
     const auto address = reinterpret_cast<std::uintptr_t>(manager);
     if (caller == image_base + steam_26776744_render_wind_return
         && render_weather_installed.load(std::memory_order_acquire)) {
-        const auto weather = storm_fog_installed.load(std::memory_order_acquire)
-            ? render_weather : std::exchange(render_weather, std::nullopt);
-        return weather && weather->heavy_snow_wind && weather->manager == address
-            ? std::max(native, *weather->heavy_snow_wind) : native;
+        const auto adjusted = render_weather && render_weather->manager == address
+            ? particle_wind(*render_weather,native,true) : std::nullopt;
+        if (!adjusted || !storm_fog_installed.load(std::memory_order_acquire)) render_weather.reset();
+        return adjusted.value_or(native);
     }
     // Keep the game's other wind contributors, including effects with an authored floor.
     if (caller == image_base + steam_26776744_heavy_snow_wind_return
-        && particle_weather && particle_weather->heavy_snow_wind
-        && particle_weather->manager == address) {
-        return std::max(native, *particle_weather->heavy_snow_wind);
+        && particle_weather && particle_weather->manager == address) {
+        return particle_wind(*particle_weather,native,true).value_or(native);
     }
     return native;
 }
@@ -500,7 +501,8 @@ std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned
 #endif
 
 NativeSeasonInstallation install_native_season_sampler(
-    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept
+    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup,
+    std::span<const std::uint8_t> wind_regions) noexcept
 {
     using Installed = NativeSeasonInstallation;
     if (build != AlmanacGameBuild::steam_26776744 || original_sampler.load(std::memory_order_acquire)) {
@@ -531,7 +533,10 @@ NativeSeasonInstallation install_native_season_sampler(
     const auto result = clock ? Installed::fixed_and_automatic : Installed::fixed;
     installation.store(result, std::memory_order_release);
 #ifdef PYWEL_SEASONAL_PRECIPITATION
+    region_wind_map = wind_regions;
     if (clock) install_seasonal_precipitation(image);
+#else
+    (void)wind_regions;
 #endif
     return result;
 }

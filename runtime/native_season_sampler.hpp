@@ -49,7 +49,8 @@ struct NativeSeasonObservation {
     std::optional<Season> season{};
 };
 NativeSeasonInstallation install_native_season_sampler(
-    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept;
+    AlmanacGameBuild build, const std::optional<CalendarSettings>& startup,
+    std::span<const std::uint8_t> wind_regions = {}) noexcept;
 NativeSeasonObservation observe_native_season();
 std::optional<Season> current_npc_schedule_season() noexcept;
 std::optional<SeasonReading> current_water_resource_season() noexcept;

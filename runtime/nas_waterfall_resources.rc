@@ -5,6 +5,9 @@
 #ifdef PYWEL_PRIVATE_WARDROBE
 324 RCDATA "wardrobe.bin"
 #endif
+#ifdef PYWEL_PRIVATE_REGIONAL_WIND
+329 RCDATA "wind-regions.bin"
+#endif
 #ifdef PYWEL_PRIVATE_SNOW_FOOTPRINTS
 325 RCDATA "snow-track-parent.bin"
 326 RCDATA "snow-track-animal.bin"

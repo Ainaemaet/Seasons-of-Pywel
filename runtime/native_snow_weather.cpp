@@ -151,22 +151,32 @@ LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
             std::clamp(f.snow_rain[0] * scale, 0.0f, 1.0f)};
 }
 
-std::optional<float> heavy_snow_wind(const Reader& reader, std::uint64_t image, const WeatherFrame& frame) noexcept {
-    const auto read = [&]() -> std::optional<std::array<float,2>> {
+struct WindInput {
+    float authored, boost, fallback;
+    bool operator==(const WindInput&) const = default;
+
+    float speed(float multiplier) const noexcept {
+        return std::max(std::clamp(authored*multiplier+boost, 0.0f, 60.0f), fallback);
+    }
+};
+
+std::optional<WindInput> read_wind(const Reader& reader, std::uint64_t image, const WeatherFrame& frame,
+                                 bool regional) noexcept {
+    const auto read = [&]() -> std::optional<WindInput> {
         std::uint64_t table{};
+        float fallback_scale = 0;
         std::array<std::uint8_t,0x78> values{};
         if (!reader.copy(frame.weather, 0, table) || table != image + 0x61378d0
-            || !reader.copy(frame.weather, 0x138, values)) return {};
-        return std::array{native_bytes::value_at<float>(values,0),native_bytes::value_at<float>(values,0x74)};
+            || !reader.copy(frame.weather, 0x138, values)
+            || (regional && !reader.copy(frame.manager, 0x100218, fallback_scale))) return {};
+        const float wind = native_bytes::value_at<float>(values,0);
+        const float boost = native_bytes::value_at<float>(values,0x74);
+        const float fallback = regional ? native_bytes::value_at<float>(values,0x24)*fallback_scale : 0;
+        if (!(wind >= 0 && wind <= 60) || !std::isfinite(boost) || !std::isfinite(fallback)) return {};
+        return WindInput{wind,boost,fallback};
     };
     const auto input = read();
-    if (!input || input != read() || copy_weather(reader, image, true) != frame) return {};
-    const auto [wind, authored_boost] = *input;
-    if (!(wind > 0 && wind <= 60) || !std::isfinite(authored_boost)) return {};
-    const float stock = std::clamp(wind + authored_boost, 0.0f, 60.0f);
-    const float blizzard = std::clamp(2 * wind + authored_boost, 0.0f, 60.0f);
-    if (blizzard <= stock || blizzard <= 20.0f) return {}; // The stock emitter has a 20-unit onset.
-    return blizzard;
+    return input && input == read() && copy_weather(reader, image, true) == frame ? input : std::nullopt;
 }
 
 std::optional<StormFog> storm_fog(const Reader& reader, const WeatherFrame& frame, float wind) noexcept {
@@ -223,12 +233,15 @@ bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeRead
         0x80,0x79,0x31,0};
     constexpr std::array<std::uint8_t,12> snow_consumer{
         0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
+    constexpr std::array<std::uint8_t,40> ambient_fallback{
+        0xc5,0xfa,0x5f,0xd1,0x4d,0x85,0xc0,0x49,0x8d,0x80,0x5c,0x01,0,0,0xba,0x84,0x01,0,0,0x48,0x0f,0x44,0xc2,
+        0xc5,0xfa,0x10,0,0xc5,0xfa,0x59,0x89,0x18,0x02,0x10,0,0xc5,0xea,0x5f,0xc1,0xc3};
     const auto matches = [&](std::uint32_t rva, auto expected) {
         auto observed = expected;
         return reader.copy(image, rva, observed) && observed == expected;
     };
     return matches(steam_26776744_weather_effect_wind, wind_entry)
-        && matches(0x4147336, wind_inputs)
+        && matches(0x4147336, wind_inputs) && matches(0x414736b, ambient_fallback)
         && matches(steam_26776744_heavy_snow_wind_return-12, snow_consumer)
         && matches(0x61c4340, 60.0f) && matches(0x61c42a8, 20.0f) && matches(0x61c42e8, 30.0f);
 }
@@ -279,27 +292,64 @@ std::optional<float> storm_fog_density(const StormFog& fog, std::uint64_t slot, 
     return fog.density;
 }
 
+unsigned local_wind_percent(const RegionalWind& wind, std::uint8_t membership) noexcept {
+    unsigned percent = 100;
+    const auto apply = [&](WindRegion region) {
+        if (const auto override = wind[static_cast<std::size_t>(region)]; override && *override <= max_wind_percent)
+            percent = *override;
+    };
+    apply(WindRegion::everywhere);
+    const auto province = membership & 7u;
+    if (province > static_cast<unsigned>(WindRegion::crimson_desert) || (membership & 0xc0u)) return percent;
+    if (province) apply(static_cast<WindRegion>(province));
+    if (membership & 8u) apply(WindRegion::mountains);
+    if (membership & 16u) apply(WindRegion::desert);
+    if (membership & 32u) apply(WindRegion::settlements);
+    return percent;
+}
+
+std::optional<float> particle_wind(const ParticleWeather& weather, float native_wind, bool storm) noexcept {
+    float steady = native_wind;
+    if (weather.regional_wind) {
+        if (std::abs(native_wind-weather.regional_wind->stock) > 0.001f || !std::isfinite(native_wind))
+            return {};
+        steady = weather.regional_wind->regional;
+    }
+    return storm && weather.heavy_snow_wind ? std::max(steady,*weather.heavy_snow_wind) : steady;
+}
+
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
-    const SeasonReading& season) noexcept {
+    const SeasonReading& season, const RegionalWind& wind_settings, std::span<const std::uint8_t> regions) noexcept {
     if (stock.size() != climate_texels) return {};
     const auto f = stable_weather(build, image, read, context, true);
     if (!f || f->direct) return {};
     auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
     if (!high) return {};
     const bool native_above_freezing = *high > 0;
-    if (!apply_season_to_day_high(*high, season, f->xz) || *high > 0) return {};
+    if (!apply_season_to_day_high(*high, season, f->xz)) return {};
     auto amounts = precipitation(*f);
-    const bool convert_rain = native_above_freezing && amounts.rain > 0;
+    const bool convert_rain = *high <= 0 && native_above_freezing && amounts.rain > 0;
     if (convert_rain) {
         // Use the stronger of the stock channels to avoid doubling an existing storm.
         amounts = {0, std::max(amounts.rain, amounts.snow)};
     }
     const Reader reader{read, context};
-    const auto wind = amounts.snow >= 0.85f ? heavy_snow_wind(reader, image, *f) : std::nullopt;
-    if (!convert_rain && !wind) return {};
+    const auto percent = local_wind_percent(wind_settings, regions.size() == climate_texels ? regions[f->cell] : 0);
+    const bool strong_snow = *high <= 0 && amounts.snow >= 0.85f;
+    const auto climate_wind = (strong_snow || percent != 100) ? read_wind(reader,image,*f,percent != 100) : std::nullopt;
+    std::optional<float> wind;
+    std::optional<WindProjection> regional;
+    if (climate_wind) {
+        const float multiplier = static_cast<float>(percent) / 100;
+        const float scaled = climate_wind->speed(multiplier);
+        if (percent != 100) regional = WindProjection{climate_wind->speed(1), scaled};
+        const float storm_speed = climate_wind->speed(2*multiplier);
+        if (strong_snow && storm_speed > scaled && storm_speed > 20) wind = storm_speed;
+    }
+    if (!convert_rain && !wind && !regional) return {};
     return ParticleWeather{f->manager, convert_rain ? std::optional{amounts} : std::nullopt,
-        wind, wind ? storm_fog(reader, *f, *wind) : std::nullopt};
+        wind, wind ? storm_fog(reader, *f, *wind) : std::nullopt, regional};
 }
 
 std::optional<LocalPrecipitation> read_local_precipitation(

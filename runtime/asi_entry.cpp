@@ -32,6 +32,16 @@ namespace {
 HMODULE self = nullptr;
 constinit std::atomic_flag initialized{};
 
+#ifdef PYWEL_LIVE_SEASONS
+std::span<const std::uint8_t> load_wind_regions() noexcept {
+    const auto info = FindResourceW(self, MAKEINTRESOURCEW(329), MAKEINTRESOURCEW(10));
+    if (!info) return {};
+    const auto data = LoadResource(self, info);
+    const auto* bytes = static_cast<const std::uint8_t*>(LockResource(data));
+    return bytes ? std::span(bytes, SizeofResource(self, info)) : std::span<const std::uint8_t>{};
+}
+#endif
+
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
     char line[1024]{};
@@ -103,7 +113,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                     captured, _ReturnAddress(), &qualified_almanac_startup, build);
 #ifdef PYWEL_LIVE_SEASONS
                 if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
-                    switch (pywel::install_native_season_sampler(build, status.profile.settings)) {
+                    switch (pywel::install_native_season_sampler(build, status.profile.settings, load_wind_regions())) {
                     case pywel::NativeSeasonInstallation::unavailable: status.season_sampler_status = "native profile refused"; break;
                     case pywel::NativeSeasonInstallation::fixed: status.season_sampler_status = "fixed seasons enabled"; break;
                     case pywel::NativeSeasonInstallation::fixed_and_automatic:

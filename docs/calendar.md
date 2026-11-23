@@ -58,6 +58,15 @@ accumulates, settles in dry weather, and melts. Save the calendar profile
 to apply it to subsequent weather intervals. The optional `snow_pace`
 key accepts `slow`, `normal`, or `fast`. Existing profiles default to `normal`.
 
+The private regional wind build reads optional wind percentages from the same
+profile. Use 0–400, where 100 is the authored speed. An omitted value inherits
+the previous rule. Precedence runs from `wind_everywhere` to the local
+province, then `wind_mountains`, `wind_desert`, and `wind_settlements`.
+The province keys are `wind_hernand`, `wind_pailune`, `wind_demeniss`,
+`wind_delesyia`, and `wind_crimson_desert`.
+These rules scale the authored wind component used by the renderer and
+heavy snowfall. The game’s separate wind contribution still applies.
+
 Set `season=calendar` to follow the supplied game day. The profile checker
 accepts an explicit positive day for an offline comparison. With no day,
 calendar mode reports that it is waiting and fixed mode reports the

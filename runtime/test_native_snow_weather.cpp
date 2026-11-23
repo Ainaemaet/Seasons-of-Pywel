@@ -158,8 +158,12 @@ void verify_particle_route()
     const std::array<std::uint8_t,26> wind_inputs{0x49,0x8d,0x90,0xac,0x01,0,0,0x48,0x0f,0x44,0xd0,
         0x49,0x8d,0x80,0x38,0x01,0,0,0x49,0x0f,0x44,0xc1,0x80,0x79,0x31,0};
     const std::array<std::uint8_t,12> snow_consumer{0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
+    const std::array<std::uint8_t,40> ambient_fallback{
+        0xc5,0xfa,0x5f,0xd1,0x4d,0x85,0xc0,0x49,0x8d,0x80,0x5c,0x01,0,0,0xba,0x84,0x01,0,0,0x48,0x0f,0x44,0xc2,
+        0xc5,0xfa,0x10,0,0xc5,0xfa,0x59,0x89,0x18,0x02,0x10,0,0xc5,0xea,0x5f,0xc1,0xc3};
     f.put(image+0x4147310,wind_entry);
     f.put(image+0x4147336,wind_inputs);
+    f.put(image+0x414736b,ambient_fallback);
     f.put(image+0xe9e169,snow_consumer);
     f.put(image+0x61c4340,60.0f);
     f.put(image+0x61c42a8,20.0f);
@@ -424,6 +428,38 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             check(projected->fog && !projection(winter)->fog,"denser authored fog was overwritten");
             f.put(atmosphere+0x9c,0.002f);
             std::cout<<"Storm fog replay passed for converted and native snow, original neighbors, denser presets and atmosphere replacement.\n";
+            RegionalWind regional{};
+            const auto setting = [&](WindRegion region) -> std::optional<unsigned>& {
+                return regional[static_cast<std::size_t>(region)];
+            };
+            setting(WindRegion::everywhere)=120;
+            setting(WindRegion::hernand)=50;
+            setting(WindRegion::mountains)=150;
+            setting(WindRegion::desert)=180;
+            setting(WindRegion::settlements)=0;
+            check(local_wind_percent(regional,0)==120 && local_wind_percent(regional,1)==50
+                  && local_wind_percent(regional,9)==150 && local_wind_percent(regional,29)==180
+                  && local_wind_percent(regional,33)==0 && local_wind_percent(regional,255)==120,
+                  "regional wind precedence");
+            f.put(manager+0x100218,2.0f);
+            const auto fallback = 4.0f;
+            std::memcpy(f.blocks[weather+0x138].data()+0x24,&fallback,sizeof(fallback));
+            std::vector<std::uint8_t> regions(climate_texels);
+            const auto local = [&](const SeasonReading& season, std::uint8_t region) {
+                regions[nas]=region;
+                return read_seasonal_particle_weather(build,image,Frame::read,&f,mild,season,regional,regions);
+            };
+            f.put(weather+0x16c,std::array{0.0f,0.0f});
+            const auto sheltered=local(summer,33).value();
+            check(!sheltered.amounts && !sheltered.fog && particle_wind(sheltered,20,true)==8
+                  && !particle_wind(sheltered,19,true),"sheltered wind lost native fallback or accepted a stale reading");
+            f.put(weather+0x16c,std::array{0.88f,0.0f});
+            const auto exposed=local(winter,9).value();
+            check(particle_wind(exposed,20,false)==29 && particle_wind(exposed,20,true)==56 && exposed.fog,
+                  "regional wind did not drive the existing snowstorm rule");
+            const auto valley=local(winter,1).value();
+            check(particle_wind(valley,20,true)==11 && !valley.fog,"slow regional wind kept blizzard fog");
+            std::cout<<"Regional wind replay passed for precedence, dry-weather scaling, native fallback and storm fog.\n";
             wind(35,2);
             check(projection(winter)->heavy_snow_wind==60.0f,"snow wind exceeded the stock ceiling");
             wind(3,2);

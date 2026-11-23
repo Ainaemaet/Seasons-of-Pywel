@@ -20,11 +20,14 @@ namespace {
 constexpr std::string_view profile_header = "[pywel-calendar-v1]";
 constexpr std::array<std::string_view, 4> names{"spring", "summer", "autumn", "winter"};
 constexpr std::array<std::string_view, 3> snow_paces{"slow", "normal", "fast"};
-constexpr std::array<std::string_view, 8> keys{
+constexpr std::array<std::string_view, 17> keys{
     "season", "year_start", "transition_days", "spring_days", "summer_days",
-    "autumn_days", "winter_days", "snow_pace"
+    "autumn_days", "winter_days", "snow_pace",
+    "wind_everywhere", "wind_hernand", "wind_pailune", "wind_demeniss", "wind_delesyia",
+    "wind_crimson_desert", "wind_mountains", "wind_desert", "wind_settlements"
 };
-enum Field : std::size_t { selection, year_start, transition_days, first_duration };
+enum Field : std::size_t { selection, year_start, transition_days, first_duration, first_wind=8 };
+static_assert(keys.size()-first_wind == static_cast<std::size_t>(WindRegion::count));
 
 std::string_view trim(std::string_view text)
 {
@@ -126,22 +129,28 @@ CalendarProfileResult read_calendar_profile(std::istream& input)
             continue;
         }
 
-        unsigned days = 0;
+        unsigned number = 0;
+        const auto number_error = field >= first_wind ? "expected a wind percentage" : "expected an unsigned day count";
         if (value.empty()) {
-            return {{}, "expected an unsigned day count", line_number};
+            return {{}, number_error, line_number};
         }
         const char* end = value.data() + value.size();
-        const auto [after, error] = std::from_chars(value.data(), end, days);
+        const auto [after, error] = std::from_chars(value.data(), end, number);
         if (error != std::errc{} || after != end) {
-            return {{}, "expected an unsigned day count", line_number};
+            return {{}, number_error, line_number};
+        }
+        if (field >= first_wind) {
+            if (number > max_wind_percent) return {{}, "wind must be between 0 and 400 percent", line_number};
+            settings.wind_percent[field-first_wind] = number;
+            continue;
         }
         if (field == transition_days) {
-            settings.changeover_days = days;
+            settings.changeover_days = number;
         } else {
-            if (days > max_calendar_season_days) {
+            if (number > max_calendar_season_days) {
                 return {{}, "season length must be between 0 and 365", line_number};
             }
-            settings.season_days[field - first_duration] = days;
+            settings.season_days[field - first_duration] = number;
         }
     }
 
@@ -180,6 +189,12 @@ std::optional<std::string> serialize_calendar_profile(const CalendarSettings& se
     }
     // Normal is the historical default. Preserve existing profiles on an ordinary save.
     if (settings.snow_pace != SnowPace::normal) append("snow_pace", snow_paces[pace]);
+    for (std::size_t index = 0; index < settings.wind_percent.size(); ++index) {
+        if (const auto wind = settings.wind_percent[index]) {
+            if (*wind > max_wind_percent) return {};
+            append(keys[first_wind+index],std::to_string(*wind));
+        }
+    }
     return text;
 }
 
