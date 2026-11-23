@@ -28,6 +28,14 @@ std::optional<float> sample_climate_day_high(
     std::span<const std::uint32_t> words, float world_x, float world_z) noexcept;
 // The containing CPU texel, using the same negative-boundary rule as the sampler.
 std::optional<std::size_t> climate_cell_at(float world_x, float world_z) noexcept;
+struct ClimateSampleFootprint {
+    // Two CPU row starts. Within each row the words are in ascending column order.
+    std::array<std::size_t, 2> rows;
+    float toward_center_x, toward_second_row;
+    bool center_on_right;
+    float day_high(const std::array<std::uint32_t, 4>& words) const noexcept;
+};
+std::optional<ClimateSampleFootprint> climate_sample_footprint(float world_x, float world_z) noexcept;
 
 struct ClimateTextureLifetime {
     std::uint64_t owner;

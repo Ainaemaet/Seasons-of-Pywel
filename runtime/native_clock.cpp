@@ -236,6 +236,15 @@ std::optional<FieldClockInstant> FieldClockInstant::capture(const NativeFieldCap
     return FieldClockInstant(field.before.identity, *reading);
 }
 
+std::optional<FieldClockInstant> FieldClockInstant::from_registered(
+    const RegisteredFieldDay& field, std::uint64_t generation) noexcept
+{
+    if (!generation || !field.registration || field.field_index == unselected_index || !field.day
+        || field.millisecond_of_day >= 86400000 || !field.route.frame_owner || !field.route.controller
+        || !field.route.producer || !field.route.wrapper || !field.route.field) return {};
+    return FieldClockInstant({generation, field.field_index}, {field.day, field.millisecond_of_day});
+}
+
 std::optional<ClientFieldSelection> ClientFieldCollector::observe_selection(
     std::uint32_t write_rva, std::uint64_t owner, std::uint16_t index) noexcept
 {

@@ -210,6 +210,53 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     const ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
         512,512,1,0,0,2048,std::span(stock).subspan(128)};
     const std::vector<RegionClimate> regions(climate_texels,RegionClimate::temperate);
+    {
+        FieldSnowSession session;
+        RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
+        CalendarSettings settings;
+        settings.fixed_season = Season::winter;
+        auto season = read_calendar(settings, field.day);
+        std::uint64_t revision = 0;
+        auto frame = [&](std::uint64_t wall, std::uint32_t ms, std::span<const std::uint32_t> words) {
+            field.millisecond_of_day = ms;
+            session.update(field, wall, revision, season, words, build, image, Frame::read, &f);
+        };
+        locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+        frame(0,0,{});
+        check(!session.history(),"missing stock started a snowpack");
+        for (unsigned minute=0; minute<=120; ++minute) frame(250+250*minute,minute*60000,stock_words);
+        const auto layers = [&] { return session.history()->layers()[nas]; };
+        check(session.history() && std::abs(layers().depth - 0.4f) < 1e-5f && layers().ground_cover == 1,
+              "original Nas grid and fixed Winter did not accumulate two hours of snow");
+        const auto covered = session.history()->prepare_transfer(*session.sample_time(), stock, original, regions,
+            caps, highs, true, thresholds);
+        check(covered && covered->cpu_words[nas] != stock_words[nas], "registered time failed paired snow transfer");
+        const auto at_winter = layers().depth;
+        settings.fixed_season = Season::summer;
+        season = read_calendar(settings, field.day);
+        ++revision;
+        frame(30251,7260000,stock_words);
+        check(layers().depth == at_winter,"profile save aged through the season change");
+        for (unsigned minute=122; minute<=210; ++minute) frame(30251+250*(minute-121),minute*60000,stock_words);
+        check(layers().depth == 0,"Summer did not melt registered field snow");
+        locate(-10610,-3880);
+        frame(52751,12660000,stock_words);
+        check(session.history()->layers()[hernand].depth == 0,"unqualified region inherited the Nas policy");
+        const auto old = session.sample_time()->field();
+        locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+        ++field.registration;
+        frame(52752,12660000,stock_words);
+        check(session.sample_time()->field() != old,"same index, new registration retained old field");
+        const auto reselected = session.sample_time()->field();
+        frame(52753,12659999,stock_words);
+        check(session.sample_time()->field() != reselected,"sub-cadence rewind retained old field");
+        const auto rewound = session.sample_time()->field();
+        frame(53753,12659999,stock_words);
+        check(session.sample_time()->field() != rewound,"unobserved frame gap retained potential old save");
+        frame(53754,86400000,stock_words);
+        check(!session.history() && !session.sample_time(),"invalid clock retained field history");
+        std::cout<<"Registered field snow replay passed: stock to Winter accumulation, Summer melt, restart and reload.\n";
+    }
     auto render = [&](unsigned minute) {
         return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();
     };

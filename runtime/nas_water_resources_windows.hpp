@@ -73,6 +73,8 @@ public:
     // -1 until a package lookup, 0 for the stock map and 1 for the Nas Winter map.
     int last_climate_request() const noexcept { return last_climate_.load(std::memory_order_relaxed); }
     int startup_ice_mode() const noexcept { return startup_ice_mode_; }
+    // Decoded once from the verified archive, before preparing the Winter variant.
+    std::span<const std::uint32_t> stock_climate_grid() const noexcept { return climate_grids_[0]; }
     std::optional<IceCover> authored_fishing_cover() const noexcept {
         if (startup_ice_from_climate_ || startup_surface_) return static_cast<IceCover>(startup_ice_mode_);
         return {};

@@ -635,6 +635,29 @@ std::optional<std::size_t> climate_cell_at(float world_x, float world_z) noexcep
     return z->center * climate_side + x->center;
 }
 
+std::optional<ClimateSampleFootprint> climate_sample_footprint(float world_x, float world_z) noexcept
+{
+    const auto x = sample_axis(world_x);
+    const auto z = sample_axis(world_z);
+    if (!x || !z) return {};
+    const auto left = std::min(x->center, x->neighbor);
+    return ClimateSampleFootprint{{z->neighbor * climate_side + left, z->center * climate_side + left},
+                                 x->toward_center, z->toward_center, x->neighbor < x->center};
+}
+
+float ClimateSampleFootprint::day_high(const std::array<std::uint32_t, 4>& words) const noexcept
+{
+    const auto channel = [&](std::size_t i) { return static_cast<float>(words[i] >> 24) / 255.0f; };
+    const auto mix = [](float a, float b, float t) { return a + (b - a) * t; };
+    const auto pair = [&](std::size_t left) {
+        const auto center = left + (center_on_right ? 1 : 0);
+        const auto neighbor = left + (center_on_right ? 0 : 1);
+        return mix(channel(neighbor), channel(center), toward_center_x);
+    };
+    const float value = mix(pair(0), pair(2), toward_second_row);
+    return std::clamp((value * 2.0f - 1.0f) * 50.0f, -50.0f, 50.0f);
+}
+
 std::optional<float> sample_climate_day_high(
     std::span<const std::uint32_t> words, float world_x, float world_z) noexcept
 {
@@ -642,25 +665,10 @@ std::optional<float> sample_climate_day_high(
         return std::nullopt;
     }
 
-    const auto x = sample_axis(world_x);
-    const auto z = sample_axis(world_z);
-    if (!x || !z) {
-        return std::nullopt;
-    }
-
-    const auto temperature_byte = [&](std::size_t column, std::size_t row) {
-        return static_cast<float>(words[row * climate_side + column] >> 24) / 255.0f;
-    };
-    const auto interpolate = [](float from, float to, float weight) {
-        return from + (to - from) * weight;
-    };
-    const auto row_temperature = [&](std::size_t row) {
-        return interpolate(temperature_byte(x->neighbor, row), temperature_byte(x->center, row),
-                           x->toward_center);
-    };
-    const float normalized = interpolate(row_temperature(z->neighbor), row_temperature(z->center),
-                                         z->toward_center);
-    return std::clamp((normalized * 2.0f - 1.0f) * 50.0f, -50.0f, 50.0f);
+    const auto footprint = climate_sample_footprint(world_x, world_z);
+    if (!footprint) return {};
+    const auto [a, b] = footprint->rows;
+    return footprint->day_high({words[a], words[a+1], words[b], words[b+1]});
 }
 
 std::optional<ClimateTextureLifetime> qualify_climate_texture_owner(

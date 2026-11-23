@@ -118,4 +118,51 @@ std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
     return t && t->valid() && t == capture() ? t : std::nullopt;
 }
 
+void FieldSnowSession::clear() noexcept {
+    field_.reset();
+    sample_time_.reset();
+    history_.reset();
+    ordinal_ = 0;
+}
+
+void FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
+    const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) {
+    if (field_ && (field_->route != field.route || field_->field_index != field.field_index
+        || field_->registration != field.registration || wall_ms - last_frame_ms_ > 500
+        || field.day < field_->day
+        || (field.day == field_->day && field.millisecond_of_day < field_->millisecond_of_day))) clear();
+    if (!field_) ++generation_;
+    const auto time = FieldClockInstant::from_registered(field, generation_);
+    if (!time) { clear(); return; }
+    field_ = field;
+    last_frame_ms_ = wall_ms;
+    // Field identity is checked every frame. Sample the local weather at most
+    // four times per wall second unless the saved calendar has just changed.
+    if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return;
+    std::optional<LocalSnowReading> observation;
+    if (season && stock.size() == climate_texels) {
+        if (const auto f = stable_weather(build, image, read, context, true)) {
+            const auto row = f->cell / climate_side, col = f->cell % climate_side;
+            // This private route has qualified the temperate Nas patch only.
+            if (row >= 196 && row <= 204 && col >= 125 && col <= 133) {
+                const std::array center{(static_cast<float>(col) - 255.5f) * 80.0f,
+                                        (static_cast<float>(row) - 255.5f) * 80.0f};
+                float high = (static_cast<float>(stock[f->cell] >> 24) / 255.0f * 2 - 1) * 50;
+                if (apply_season_to_day_high(high, *season, center)) {
+                    const auto local = precipitation(*f);
+                    observation = LocalSnowReading{f->cell, high, std::max(local.rain, local.snow),
+                        f->clock, f->map, f->words, f->weather};
+                }
+            }
+        }
+    }
+    if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
+    revision_ = revision;
+    if (!history_ && observation) history_ = RegionalSnow::start(*time, 0);
+    if (history_) history_->observe_local(*time, ++ordinal_, observation);
+    last_sample_ms_ = wall_ms;
+    sample_time_ = time;
+}
+
 } // namespace pywel

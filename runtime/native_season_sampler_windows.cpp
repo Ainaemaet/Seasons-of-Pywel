@@ -1,6 +1,12 @@
 #include "native_season_sampler.hpp"
 #include "calendar_profile.hpp"
 #include "native_clock.hpp"
+#ifdef PYWEL_REGIONAL_SNOW
+#include "native_snow_weather.hpp"
+#if !defined(PYWEL_NAS_WATER_READER) || defined(PYWEL_FIXED_SEASONS_ONLY)
+#error Regional snow requires the registered field clock and the original climate resource.
+#endif
+#endif
 #ifdef PYWEL_NAS_WATER_READER
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
@@ -42,6 +48,10 @@ std::mutex field_day_mutex;
 std::optional<TimedFieldDay> field_day;
 // If the owner stops updating, stop consulting its borrowed field identity.
 constexpr std::uint64_t field_day_max_age_ms = 500;
+#ifdef PYWEL_REGIONAL_SNOW
+FieldSnowSession field_snow;
+void observe_field_snow(const TimedFieldDay& frame);
+#endif
 
 std::size_t read_process_bytes(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
 {
@@ -84,8 +94,14 @@ extern "C" void __fastcall PywelObserveFieldClock(void* producer, float elapsed,
         if (before && after && before->route == after->route && before->field_index == after->field_index
             && before->registration == after->registration) {
             field_day = TimedFieldDay{*after, GetTickCount64()};
+#ifdef PYWEL_REGIONAL_SNOW
+            observe_field_snow(*field_day);
+#endif
         } else {
             field_day.reset();
+#ifdef PYWEL_REGIONAL_SNOW
+            field_snow.clear();
+#endif
         }
     } catch (...) {
         // Clock observation is optional. The native frame already completed.
@@ -116,7 +132,7 @@ struct SampleSelection {
     std::optional<SeasonReading> reading;
 };
 
-const SampleSelection& current_selection()
+const SampleSelection& current_selection(std::optional<std::uint32_t> observed_day = {})
 {
     thread_local SampleSelection selection{0, startup_settings, 0,
         startup_settings ? read_calendar(*startup_settings, std::nullopt) : std::nullopt};
@@ -129,13 +145,30 @@ const SampleSelection& current_selection()
     if (!selection.settings) {
         return selection;
     }
-    const auto day = selection.settings->fixed_season ? 0 : current_day();
+    const auto day = selection.settings->fixed_season ? 0 : (observed_day ? *observed_day : current_day());
     if (changed || day != selection.day) {
         selection.day = day;
         selection.reading = read_calendar(*selection.settings, day ? std::optional<std::int64_t>{day} : std::nullopt);
     }
     return selection;
 }
+
+#ifdef PYWEL_REGIONAL_SNOW
+void observe_field_snow(const TimedFieldDay& frame)
+{
+    // The field mutex is held. Use this callback's day directly, including for
+    // automatic seasons, so the calendar never needs to reacquire the mutex.
+    const auto& selection = current_selection(frame.day.day);
+    const auto* catalog = published_climate_catalog();
+    const auto stock = catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
+    const auto previous_time = field_snow.sample_time();
+    field_snow.update(frame.day, frame.updated_ms, selection.revision,
+        selection.revision == calendar_profile_saves().revision() ? selection.reading : std::nullopt, stock,
+        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr);
+    if (field_snow.sample_time() != previous_time
+        && !is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr)) field_snow.clear();
+}
+#endif
 
 void record_sample(std::atomic<std::uint64_t>& observed, std::uint64_t revision) noexcept
 {

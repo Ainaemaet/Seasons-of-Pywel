@@ -81,9 +81,13 @@ bool is_qualified_native_field(const NativeFieldCapture& capture) noexcept;
 
 // An owned instant from the registered record of one completed field selection.
 // A field generation is local to a session. It is not a persistent save ID.
+struct RegisteredFieldDay;
 class FieldClockInstant {
 public:
     static std::optional<FieldClockInstant> capture(const NativeFieldCapture& field) noexcept;
+    // The caller owns the generation and supplies the admitted current frame record.
+    static std::optional<FieldClockInstant> from_registered(
+        const RegisteredFieldDay& field, std::uint64_t generation) noexcept;
     NativeFieldIdentity field() const noexcept { return field_; }
     std::uint64_t milliseconds() const noexcept { return milliseconds_; }
     // Historical SNOWMAP1 uses displayed day * 24 + local time (day one starts at 24).

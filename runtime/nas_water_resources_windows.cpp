@@ -643,17 +643,28 @@ float NasWaterResources::remove_loaded_cooling(float high, float x, float z, std
     // the CPU actually holds before correcting the native sampler.
     if (!winter_for_texture_ || !read || !std::isfinite(high) || x < -10600 || x > -9600
         || z < -4900 || z > -3950) return high;
-    constexpr std::size_t witness = (511 - 311) * climate_side + 129;
+    const auto footprint = climate_sample_footprint(x, z);
+    if (!footprint) return high;
     constexpr std::uintptr_t last = 0x00007fffffff0000;
     std::array<std::uint8_t, 8> bytes{};
     if (grid < 0x10000 || grid > last - 0x20 || read(context, grid + 0x18, bytes) != bytes.size()) return high;
     const auto data = native_bytes::value_at<std::uintptr_t>(bytes, 0);
-    if (data < 0x10000 || data > last - climate_dds_bytes
-        || read(context, data + witness * 4, bytes) != bytes.size()
-        || std::memcmp(bytes.data(), climate_grids_[1].data() + witness, bytes.size()) != 0) return high;
-    const auto original = sample_climate_day_high(climate_grids_[0], x, z);
-    const auto loaded = sample_climate_day_high(climate_grids_[1], x, z);
-    return original && loaded ? std::clamp(high + (*original - *loaded), -50.0f, 50.0f) : high;
+    if (data < 0x10000 || data > last - climate_dds_bytes) return high;
+    std::array<std::uint32_t, 4> observed{}, uncooled{};
+    for (std::size_t i = 0; i < footprint->rows.size(); ++i) {
+        const auto row = footprint->rows[i];
+        if (read(context, data + row * 4, bytes) != bytes.size()) return high;
+        for (std::size_t j = 0; j < 2; ++j) {
+            const auto actual = native_bytes::value_at<std::uint32_t>(bytes, j * 4);
+            observed[i * 2 + j] = actual;
+            // Undo our own known substitution. Preserve stock and unrelated edits.
+            uncooled[i * 2 + j] = actual == climate_grids_[1][row+j] ? climate_grids_[0][row+j] : actual;
+        }
+    }
+    if (read(context, grid + 0x18, bytes) != bytes.size()
+        || native_bytes::value_at<std::uintptr_t>(bytes, 0) != data) return high;
+    if (observed == uncooled) return high;
+    return std::clamp(high + (footprint->day_high(uncooled) - footprint->day_high(observed)), -50.0f, 50.0f);
 }
 
 }  // namespace pywel

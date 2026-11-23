@@ -4,6 +4,7 @@
 #include "climate_grid.hpp"
 #include "native_season_sampler.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -475,7 +476,7 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
 
     constexpr float x = -10175.3945f, z = -4408.3726f;
     const auto baseline = pywel::decode_climate_grid(stock);
-    if (!baseline) return false;
+    if (!baseline || !std::ranges::equal(*baseline, catalog->stock_climate_grid())) return false;
     const auto native = pywel::sample_climate_day_high(*baseline, x, z);
     if (!native) return false;
     for (const auto* bytes : {&stock, &cold}) {
@@ -492,6 +493,56 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
             reinterpret_cast<std::uintptr_t>(descriptor.data()), read_grid, nullptr);
         if (std::abs(*native - restored) > 0.01f) return false;
     }
+    // Test a bank away from the former central witness. Each of the four
+    // contributors may independently hold the stock, Winter or a foreign word.
+    constexpr float bank_x = -10345.0f, bank_z = -4605.0f;
+    const auto sample = pywel::climate_sample_footprint(bank_x, bank_z);
+    const auto winter_grid = pywel::decode_climate_grid(cold);
+    if (!sample || !winter_grid) return false;
+    const auto [a, b] = sample->rows;
+    const std::array ids{a, a+1, b, b+1};
+    struct Backing {
+        std::array<std::uintptr_t, 4> descriptor;
+        unsigned descriptor_reads = 0;
+        bool replaced = false;
+    };
+    const auto read_bank = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+        auto& backing = *static_cast<Backing*>(context);
+        if (address == reinterpret_cast<std::uintptr_t>(&backing.descriptor[3])
+            && ++backing.descriptor_reads == 2 && backing.replaced) {
+            std::fill(out.begin(), out.end(), std::uint8_t{0});
+        } else {
+            std::memcpy(out.data(), reinterpret_cast<const void*>(address), out.size());
+        }
+        return out.size();
+    };
+    auto mixed = *baseline;
+    auto expected = *baseline;
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        constexpr auto witness = 200 * pywel::climate_side + 129;
+        // The rest of the map may already have loaded the opposite variant.
+        std::copy_n((mask & 1 ? *baseline : *winter_grid).data()+witness, 2, mixed.data()+witness);
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            const auto cell = ids[i];
+            if ((*baseline)[cell] == (*winter_grid)[cell]) return false;
+            expected[cell] = (*baseline)[cell];
+            mixed[cell] = mask & (1u << i) ? (*winter_grid)[cell] : expected[cell];
+            if (i == 2 && !(mask & 4)) {
+                expected[cell] ^= 0x03000000u;
+                mixed[cell] = expected[cell];
+            }
+        }
+        const auto actual = pywel::sample_climate_day_high(mixed, bank_x, bank_z);
+        const auto wanted = pywel::sample_climate_day_high(expected, bank_x, bank_z);
+        if (!actual || !wanted) return false;
+        for (bool replaced : {false, true}) {
+            Backing backing{{0,0,0,reinterpret_cast<std::uintptr_t>(mixed.data())},0,replaced};
+            const auto result = catalog->remove_loaded_cooling(*actual + 1.25f, bank_x, bank_z,
+                reinterpret_cast<std::uintptr_t>(backing.descriptor.data()), read_bank, &backing);
+            if (std::abs(result - (replaced ? *actual : *wanted) - 1.25f) > 0.001f) return false;
+        }
+    }
+    std::puts("Verified 16 mixed Nas climate footprints, original temperatures, unrelated edits and storage replacement.");
     return true;
 }
 
