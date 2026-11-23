@@ -15,10 +15,16 @@ struct LocalPrecipitation {
 
 enum class PrecipitationChannel { rain, snow };
 
+struct StormFog {
+    std::uint64_t atmosphere_slot, atmosphere;
+    float stock, density;
+};
+
 struct ParticleWeather {
     std::uint64_t manager;
     std::optional<LocalPrecipitation> amounts;
     std::optional<float> heavy_snow_wind;
+    std::optional<StormFog> fog;
 };
 
 constexpr std::uint32_t steam_26776744_rain_amount = 0x41471b0;
@@ -29,9 +35,15 @@ constexpr std::uint32_t steam_26776744_weather_rain_start = 0xe9de21;
 constexpr std::uint32_t steam_26776744_weather_rain_end = 0xe9e6ff;
 constexpr std::uint32_t steam_26776744_render_rain_return = 0x41406c0;
 constexpr std::uint32_t steam_26776744_render_wind_return = 0x41406cc;
+constexpr std::uint32_t steam_26776744_atmosphere_record = 0x4140990;
+constexpr std::uint32_t steam_26776744_atmosphere_return = 0x41413a4;
+constexpr std::size_t steam_26776744_atmosphere_fog_index = 0x5c / sizeof(float);
 bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 bool matches_steam_26776744_render_weather(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+bool matches_steam_26776744_storm_fog(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+std::optional<float> storm_fog_density(const StormFog& fog, std::uint64_t slot, float native_density,
+    NativeRangeReader read, void* context) noexcept;
 bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) noexcept;
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,

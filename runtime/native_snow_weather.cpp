@@ -169,6 +169,16 @@ std::optional<float> heavy_snow_wind(const Reader& reader, std::uint64_t image, 
     return blizzard;
 }
 
+std::optional<StormFog> storm_fog(const Reader& reader, const WeatherFrame& frame, float wind) noexcept {
+    // This density occurs in the stock non-boss WeatherCloudiness preset.
+    constexpr float overcast_density = 0.007f;
+    float density{}, confirm{};
+    if (!reader.copy(frame.atmosphere, 0x9c, density) || !(density >= 0 && density < overcast_density)
+        || !reader.copy(frame.atmosphere, 0x9c, confirm) || confirm != density) return {};
+    const float weight = std::clamp((wind-20.0f)/30.0f, 0.0f, 1.0f);
+    return StormFog{frame.layers+0x28, frame.atmosphere, density, std::lerp(density, overcast_density, weight)};
+}
+
 } // namespace
 
 bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
@@ -242,6 +252,33 @@ bool matches_steam_26776744_render_weather(std::uint64_t image, NativeRangeReade
         && matches(0x41417e3, record_load) && matches(0x414181f, record_publish);
 }
 
+bool matches_steam_26776744_storm_fog(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+    const Reader reader{read, context};
+    constexpr std::array<std::uint8_t,16> record_entry{
+        0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
+    constexpr std::array<std::uint8_t,5> record_call{0xe8,0xec,0xf5,0xff,0xff};
+    constexpr std::array<std::uint8_t,7> fog_input{0x48,0x8d,0x88,0x9c,0,0,0};
+    constexpr std::array<std::uint8_t,5> fog_output{0x8b,0x01,0x89,0x47,0x5c};
+    const auto matches = [&](std::uint32_t rva, auto expected) {
+        auto observed = expected;
+        return reader.copy(image, rva, observed) && observed == expected;
+    };
+    return matches(steam_26776744_atmosphere_record, record_entry)
+        && matches(steam_26776744_atmosphere_return-5, record_call)
+        && matches(0x4140c02, fog_input) && matches(0x4140c15, fog_output);
+}
+
+std::optional<float> storm_fog_density(const StormFog& fog, std::uint64_t slot, float native_density,
+    NativeRangeReader read, void* context) noexcept {
+    if (slot != fog.atmosphere_slot || native_density != fog.stock) return {};
+    const Reader reader{read, context};
+    std::uint64_t atmosphere{};
+    std::uint8_t retiring{};
+    if (!reader.copy(slot, 0, atmosphere) || atmosphere != fog.atmosphere
+        || !reader.copy(atmosphere, 0x15, retiring) || retiring) return {};
+    return fog.density;
+}
+
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
     const SeasonReading& season) noexcept {
@@ -258,9 +295,11 @@ std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild b
         // Use the stronger of the stock channels to avoid doubling an existing storm.
         amounts = {0, std::max(amounts.rain, amounts.snow)};
     }
-    const auto wind = amounts.snow >= 0.85f ? heavy_snow_wind(Reader{read, context}, image, *f) : std::nullopt;
+    const Reader reader{read, context};
+    const auto wind = amounts.snow >= 0.85f ? heavy_snow_wind(reader, image, *f) : std::nullopt;
     if (!convert_rain && !wind) return {};
-    return ParticleWeather{f->manager, convert_rain ? std::optional{amounts} : std::nullopt, wind};
+    return ParticleWeather{f->manager, convert_rain ? std::optional{amounts} : std::nullopt,
+        wind, wind ? storm_fog(reader, *f, *wind) : std::nullopt};
 }
 
 std::optional<LocalPrecipitation> read_local_precipitation(

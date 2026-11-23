@@ -61,11 +61,14 @@ void observe_field_snow(const TimedFieldDay& frame);
 #error Seasonal precipitation requires the registered field clock and weather observer.
 #endif
 using WeatherAmount = float (__fastcall*)(const void* manager);
+using AtmosphereRecord = void (__fastcall*)(const void* slot, float* record);
 std::atomic<WeatherAmount> original_rain = nullptr;
 std::atomic<WeatherAmount> original_snow = nullptr;
 std::atomic<WeatherAmount> original_effect_wind = nullptr;
+std::atomic<AtmosphereRecord> original_atmosphere_record = nullptr;
 std::atomic<bool> particle_weather_installed = false;
 std::atomic<bool> render_weather_installed = false;
+std::atomic<bool> storm_fog_installed = false;
 thread_local std::optional<ParticleWeather> particle_weather;
 thread_local std::optional<ParticleWeather> render_weather;
 #endif
@@ -247,7 +250,8 @@ float __fastcall sample_weather_wind(const void* manager) noexcept
     const auto address = reinterpret_cast<std::uintptr_t>(manager);
     if (caller == image_base + steam_26776744_render_wind_return
         && render_weather_installed.load(std::memory_order_acquire)) {
-        const auto weather = std::exchange(render_weather, std::nullopt);
+        const auto weather = storm_fog_installed.load(std::memory_order_acquire)
+            ? render_weather : std::exchange(render_weather, std::nullopt);
         return weather && weather->heavy_snow_wind && weather->manager == address
             ? std::max(native, *weather->heavy_snow_wind) : native;
     }
@@ -258,6 +262,26 @@ float __fastcall sample_weather_wind(const void* manager) noexcept
         return std::max(native, *particle_weather->heavy_snow_wind);
     }
     return native;
+}
+
+void __fastcall sample_atmosphere_record(const void* slot, float* record) noexcept
+{
+    const auto original = original_atmosphere_record.load(std::memory_order_acquire);
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    original(slot, record);
+    if (caller != image_base + steam_26776744_atmosphere_return
+        || !storm_fog_installed.load(std::memory_order_acquire)) return;
+    const auto weather = std::exchange(render_weather, std::nullopt);
+    if (!record || !weather || !weather->fog) return;
+
+    // The caller has just filled its own local atmosphere record.
+    auto& output = record[steam_26776744_atmosphere_fog_index];
+    const auto error = GetLastError();
+    if (const auto density = storm_fog_density(*weather->fog, reinterpret_cast<std::uintptr_t>(slot),
+                                               output, read_process_bytes, nullptr)) {
+        output = *density;
+    }
+    SetLastError(error);
 }
 #endif
 
@@ -414,6 +438,11 @@ void install_seasonal_precipitation(std::uint64_t image) noexcept
         && install_hook(reinterpret_cast<void*>(image + steam_26776744_weather_effect_wind),
                         reinterpret_cast<void*>(sample_weather_wind), original_effect_wind)
         && matches_steam_26776744_render_weather(image, read_process_bytes, nullptr)) {
+        if (matches_steam_26776744_storm_fog(image, read_process_bytes, nullptr)
+            && install_hook(reinterpret_cast<void*>(image + steam_26776744_atmosphere_record),
+                            reinterpret_cast<void*>(sample_atmosphere_record), original_atmosphere_record)) {
+            storm_fog_installed.store(true, std::memory_order_release);
+        }
         render_weather_installed.store(true, std::memory_order_release);
     }
 }

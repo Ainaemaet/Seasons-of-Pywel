@@ -189,6 +189,23 @@ void verify_particle_route()
         f.blocks[address].back() ^= 1u;
     }
     std::cout<<"Render weather qualification passed for both input floats, the caller and the published record.\n";
+
+    const std::array<std::uint8_t,16> atmosphere_entry{
+        0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
+    const std::array<std::uint8_t,5> atmosphere_call{0xe8,0xec,0xf5,0xff,0xff};
+    const std::array<std::uint8_t,7> fog_input{0x48,0x8d,0x88,0x9c,0,0,0};
+    const std::array<std::uint8_t,5> fog_output{0x8b,0x01,0x89,0x47,0x5c};
+    f.put(image+0x4140990,atmosphere_entry);
+    f.put(image+0x414139f,atmosphere_call);
+    f.put(image+0x4140c02,fog_input);
+    f.put(image+0x4140c15,fog_output);
+    const auto fog_matches = [&] { return matches_steam_26776744_storm_fog(image,Frame::read,&f); };
+    check(fog_matches(),"qualified atmosphere record refused");
+    for (const auto address : {image+0x414139f, image+0x4140c02, image+0x4140c15}) {
+        f.blocks[address].back() ^= 1u;
+        check(!fog_matches(),"changed fog record route accepted");
+        f.blocks[address].back() ^= 1u;
+    }
 }
 
 void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitation storm) {
@@ -377,14 +394,36 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
                 f.put(weather+0x138,values);
             };
             wind(18,2);
+            constexpr std::uint64_t atmosphere=0x77000000, slot=0x74000000+0x28;
+            f.put(atmosphere+0x9c,0.002f);
             f.put(weather+0x16c,std::array{0.0f,0.88f});
             projected=projection(winter);
             check(projected && projected->amounts==LocalPrecipitation{0,0.88f}
                   && projected->heavy_snow_wind==38.0f && !projection(summer),"cold storm did not reach heavy snow");
+            check(projected->fog && projected->fog->stock==0.002f,"cold storm did not retain the live atmosphere");
+            const auto fog=*projected->fog;
+            std::array<float,72> record{};
+            record.fill(0.002f);
+            const auto density=storm_fog_density(fog,slot,record[23],Frame::read,&f);
+            check(density && std::abs(*density-0.005f)<1e-7f,"storm fog did not blend toward the stock overcast reference");
+            record[steam_26776744_atmosphere_fog_index]=*density;
+            check(std::ranges::count(record,0.002f)==71 && record[23]==*density,"storm fog affected adjacent atmosphere values");
+            check(!storm_fog_density(fog,slot,0.003f,Frame::read,&f)
+                  && !storm_fog_density(fog,slot+8,0.002f,Frame::read,&f),"replaced source reached the fog record");
+            f.put(slot,atmosphere+0x100);
+            check(!storm_fog_density(fog,slot,0.002f,Frame::read,&f),"replacement atmosphere inherited fog");
+            f.put(slot,atmosphere);
+            f.put(atmosphere+0x15,std::uint8_t{1});
+            check(!storm_fog_density(fog,slot,0.002f,Frame::read,&f),"retired atmosphere inherited fog");
+            f.put(atmosphere+0x15,std::uint8_t{0});
             f.put(weather+0x16c,std::array{0.88f,0.0f});
             projected=projection(winter);
             check(projected && !projected->amounts && projected->heavy_snow_wind==38.0f,
                   "native snowfall was replaced to drive the heavy effect");
+            f.put(atmosphere+0x9c,0.02f);
+            check(projected->fog && !projection(winter)->fog,"denser authored fog was overwritten");
+            f.put(atmosphere+0x9c,0.002f);
+            std::cout<<"Storm fog replay passed for converted and native snow, original neighbors, denser presets and atmosphere replacement.\n";
             wind(35,2);
             check(projection(winter)->heavy_snow_wind==60.0f,"snow wind exceeded the stock ceiling");
             wind(3,2);
