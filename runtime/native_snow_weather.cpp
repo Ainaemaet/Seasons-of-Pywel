@@ -155,7 +155,7 @@ void FieldSnowSession::clear() noexcept {
 
 bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
     const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
-    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) {
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, SnowPace pace) {
     if (field_ && (field_->route != field.route || field_->field_index != field.field_index
         || field_->registration != field.registration || wall_ms - last_frame_ms_ > 500
         || field.day < field_->day
@@ -187,7 +187,7 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
     revision_ = revision;
     if (!history_ && observation) history_ = RegionalSnow::start(*time, 0);
-    if (history_ && history_->observe_local(*time, ++ordinal_, observation) && f && season
+    if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace) && f && season
         && std::isfinite(season->temperature_shift_c)) {
         if (observation) observed_.set(*nas_patch_cell(observation->cell));
         if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {

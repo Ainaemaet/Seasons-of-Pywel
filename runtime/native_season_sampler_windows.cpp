@@ -168,7 +168,8 @@ void observe_field_snow(const TimedFieldDay& frame)
     const auto stock = catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
     if (field_snow.update(frame.day, frame.updated_ms, selection.revision,
         season, stock,
-        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr)) {
+        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr,
+        selection.settings ? selection.settings->snow_pace : SnowPace::normal)) {
         if (!is_current_steam_26776744_field(image_base, frame.day, read_process_bytes, nullptr))
             field_snow.clear();
         const auto target = field_snow.history() ? read_resident_climate_texture(

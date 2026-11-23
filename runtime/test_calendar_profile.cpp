@@ -57,6 +57,19 @@ void check_valid_profiles()
     std::string at_limit = "[pywel-calendar-v1]\n#";
     at_limit.resize(pywel::calendar_profile_limit, 'a');
     require(parse(at_limit).settings.has_value(), "exact-size profile should pass");
+
+    for (const std::string name : {"slow", "normal", "fast"}) {
+        const auto profile = parse("[pywel-calendar-v1]\nsnow_pace=" + name);
+        require(profile.settings.has_value(), "saved snow pace refused");
+        const auto saved = pywel::serialize_calendar_profile(*profile.settings);
+        require(saved && parse(*saved).settings == profile.settings, "snow pace failed to round-trip");
+        if (name == "normal") require(saved == pywel::serialize_calendar_profile(*defaults.settings)
+            && saved->find("snow_pace") == std::string::npos, "default profile format changed");
+        else require(saved->find("snow_pace=" + name + "\n") != std::string::npos, "snow pace lost from export");
+    }
+    auto invalid = *defaults.settings;
+    invalid.snow_pace = static_cast<pywel::SnowPace>(99);
+    require(!pywel::serialize_calendar_profile(invalid), "invalid snow pace exported");
 }
 
 void check_refusals()
@@ -69,6 +82,8 @@ void check_refusals()
     constexpr char header[] = "[pywel-calendar-v1]\n";
     const auto with = [&](std::string_view suffix) { return std::string(header) + std::string(suffix); };
     const Invalid cases[]{
+        {with("snow_pace=immediate"), "unknown snow pace", 2},
+        {with("snow_pace=slow\nsnow_pace=fast"), "duplicate calendar key", 3},
         {"", "expected [pywel-calendar-v1] header", 0},
         {"[Calendar]\nMode=day\n", "expected [pywel-calendar-v1] header", 1},
         {"[pywel-calendar-v2]", "expected [pywel-calendar-v1] header", 1},
@@ -105,7 +120,7 @@ int main()
 try {
     check_valid_profiles();
     check_refusals();
-    std::cout << "Verified five calendar profiles, 18 refusal paths and fixed/day model selection\n";
+    std::cout << "Verified calendar profiles, snow pace round-trips, invalid inputs and fixed/day selection\n";
 }
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -19,9 +19,10 @@ namespace {
 
 constexpr std::string_view profile_header = "[pywel-calendar-v1]";
 constexpr std::array<std::string_view, 4> names{"spring", "summer", "autumn", "winter"};
-constexpr std::array<std::string_view, 7> keys{
+constexpr std::array<std::string_view, 3> snow_paces{"slow", "normal", "fast"};
+constexpr std::array<std::string_view, 8> keys{
     "season", "year_start", "transition_days", "spring_days", "summer_days",
-    "autumn_days", "winter_days"
+    "autumn_days", "winter_days", "snow_pace"
 };
 enum Field : std::size_t { selection, year_start, transition_days, first_duration };
 
@@ -102,6 +103,13 @@ CalendarProfileResult read_calendar_profile(std::istream& input)
         }
         seen[field] = true;
 
+        if (key == "snow_pace") {
+            const auto pace = std::ranges::find(snow_paces, value);
+            if (pace == snow_paces.end()) return {{}, "unknown snow pace", line_number};
+            settings.snow_pace = static_cast<SnowPace>(pace - snow_paces.begin());
+            continue;
+        }
+
         if (field == selection && value == "calendar") {
             continue;
         }
@@ -149,7 +157,8 @@ CalendarProfileResult read_calendar_profile(std::istream& input)
 std::optional<std::string> serialize_calendar_profile(const CalendarSettings& settings)
 {
     const auto first = static_cast<std::size_t>(settings.first_season);
-    if (first >= names.size()
+    const auto pace = static_cast<std::size_t>(settings.snow_pace);
+    if (first >= names.size() || pace >= snow_paces.size()
             || std::ranges::any_of(settings.season_days, [](unsigned days) { return days > max_calendar_season_days; })
             || !read_calendar(settings, 1)) {
         return std::nullopt;
@@ -169,6 +178,8 @@ std::optional<std::string> serialize_calendar_profile(const CalendarSettings& se
     for (std::size_t index = 0; index < settings.season_days.size(); ++index) {
         append(keys[first_duration + index], std::to_string(settings.season_days[index]));
     }
+    // Normal is the historical default. Preserve existing profiles on an ordinary save.
+    if (settings.snow_pace != SnowPace::normal) append("snow_pace", snow_paces[pace]);
     return text;
 }
 

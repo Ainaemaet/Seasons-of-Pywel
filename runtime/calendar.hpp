@@ -7,6 +7,7 @@
 namespace pywel {
 
 enum class Season : std::uint8_t { spring, summer, autumn, winter };
+enum class SnowPace : std::uint8_t { slow, normal, fast };
 
 inline constexpr unsigned max_calendar_season_days = 365;
 inline constexpr float summer_temperature_shift_c = 4.0f;
@@ -17,6 +18,7 @@ struct CalendarSettings {
     Season first_season = Season::summer;
     unsigned changeover_days = 4;
     std::optional<Season> fixed_season;
+    SnowPace snow_pace = SnowPace::normal;
 
     bool operator==(const CalendarSettings&) const = default;
 };

@@ -63,6 +63,7 @@ try {
             "texture selection must follow the startup calendar until the first save");
     CalendarSettings winter;
     winter.fixed_season = Season::winter;
+    winter.snow_pace = SnowPace::slow;
     winter.season_days = {27, 35, 23, 45};
     const WaterPreferences inland{IceCover::thick, -1.25};
     calendar.save(module, winter);
@@ -109,6 +110,7 @@ try {
 
     auto spring = winter;
     spring.fixed_season = Season::spring;
+    spring.snow_pace = SnowPace::fast;
     {
         struct ReadLock {
             HANDLE handle;

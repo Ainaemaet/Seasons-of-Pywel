@@ -269,9 +269,45 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         std::uint64_t revision = 0;
         auto frame = [&](std::uint64_t wall, std::uint32_t ms, std::span<const std::uint32_t> words) {
             field.millisecond_of_day = ms;
-            session.update(field, wall, revision, season, words, build, image, Frame::read, &f);
+            session.update(field, wall, revision, season, words, build, image, Frame::read, &f, settings.snow_pace);
         };
         locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+        settings.snow_pace = SnowPace::slow;
+        for (unsigned m=0; m<=60; ++m) frame(250*m,60000*m,stock_words);
+        const auto slow = session.history()->layers()[nas];
+        check(std::abs(slow.depth - 1.0f/7.5f) < 1e-5f, "slow buildup did not reach the field session");
+        settings.snow_pace = SnowPace::fast;
+        ++revision;
+        frame(15010,3600000,stock_words);
+        check(session.history()->layers()[nas].depth == slow.depth, "pace change rewrote accumulated snow");
+        for (unsigned m=61; m<=120; ++m) frame(10+250*m,60000*m,stock_words);
+        const auto fast = session.history()->layers()[nas];
+        check(std::abs(fast.depth - slow.depth - 1.0f/3.5f) < 1e-5f, "fast buildup did not reach the field session");
+        settings.fixed_season = Season::summer;
+        settings.snow_pace = SnowPace::slow;
+        season = read_calendar(settings,field.day);
+        ++revision;
+        frame(30020,7200000,stock_words);
+        for (unsigned m=121; m<=126; ++m) frame(20+250*m,60000*m,stock_words);
+        const auto slow_thaw = session.history()->layers()[nas];
+        settings.snow_pace = SnowPace::fast;
+        ++revision;
+        frame(31530,7560000,stock_words);
+        for (unsigned m=127; m<=132; ++m) frame(30+250*m,60000*m,stock_words);
+        const auto fast_thaw = session.history()->layers()[nas];
+        check(slow_thaw.depth < fast.depth && slow_thaw.ground_cover < fast.ground_cover
+              && std::abs(slow_thaw.depth - fast_thaw.depth - 4*(fast.depth - slow_thaw.depth)) < 1e-5f
+              && std::abs(slow_thaw.ground_cover - fast_thaw.ground_cover - 4*(fast.ground_cover - slow_thaw.ground_cover)) < 1e-5f,
+              "equal thaw intervals did not respect the saved slow and fast rates");
+        for (unsigned m=133; m<=240; ++m) frame(30+250*m,60000*m,stock_words);
+        check(session.history()->layers()[nas].depth == 0 && session.history()->layers()[nas].ground_cover < fast.ground_cover,
+              "fast melt failed to reduce existing snow");
+        std::cout << "Nas snow pace replay passed: preserved depth across saves, Slow/Fast buildup and fourfold melt difference.\n";
+        session.clear();
+        settings.fixed_season = Season::winter;
+        settings.snow_pace = SnowPace::normal;
+        season = read_calendar(settings,field.day);
+        revision = 0;
         frame(0,0,{});
         check(!session.history(),"missing stock started a snowpack");
         for (unsigned minute=0; minute<=120; ++minute) frame(250+250*minute,minute*60000,stock_words);

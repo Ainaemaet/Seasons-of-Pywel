@@ -40,7 +40,8 @@ public:
     // True on a sample or reset, including a fresh sample at a paused game time.
     bool update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t calendar_revision,
         const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
-        AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context);
+        AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context,
+        SnowPace pace = SnowPace::normal);
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
     const std::optional<NasSnowPosition>& position_sample() const noexcept { return position_; }

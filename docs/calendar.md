@@ -53,6 +53,11 @@ autumn_days=30
 winter_days=30
 ```
 
+**Snow buildup & melt** on the Calendar page sets how quickly local snow
+accumulates, settles in dry weather, and melts. Save the calendar profile
+to apply it to subsequent weather intervals. The optional `snow_pace`
+key accepts `slow`, `normal`, or `fast`. Existing profiles default to `normal`.
+
 Set `season=calendar` to follow the supplied game day. The profile checker
 accepts an explicit positive day for an offline comparison. With no day,
 calendar mode reports that it is waiting and fixed mode reports the

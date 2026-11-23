@@ -16,8 +16,6 @@ struct SnowLayers {
     float ground_cover;
 };
 
-enum class SnowPace { slow, normal, fast };
-
 // Conditions covering a complete interval, split at weather or season changes.
 struct SnowWeatherInterval {
     std::span<const float> local_highs;

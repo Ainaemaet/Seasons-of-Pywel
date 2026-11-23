@@ -44,6 +44,7 @@ constexpr unsigned brass = 0xd6b478, ink = 0x151a18, paper = 0xf3e6cb, muted = 0
 constexpr unsigned rule = 0x645d47, field = 0x252c27, focus = 0xffdc91;
 constexpr std::array seasons{L"Spring", L"Summer", L"Autumn", L"Winter"};
 constexpr std::array calendar_modes{L"Calendar", L"Spring", L"Summer", L"Autumn", L"Winter"};
+constexpr std::array snow_paces{L"Slow", L"Normal", L"Fast"};
 constexpr std::array ice_modes{L"Auto", L"Off", L"Thin", L"Thick", L"Solid"};
 constexpr std::array ice_notes{
     L"Save Auto for the climate system.",
@@ -59,7 +60,7 @@ enum class Text { title, heading, body, caption };
 enum class Action {
     calendar, water, close_book, season, first_season, preview, changeover,
     spring_days, summer_days, autumn_days, winter_days, ice, height, offset,
-    save, load, reset, export_profile, book_size,
+    save, load, reset, export_profile, book_size, snow_pace,
 };
 
 struct Control {
@@ -380,6 +381,7 @@ struct AlmanacBook::View {
             calendar.fixed_season = control.value ? std::optional{static_cast<Season>(control.value - 1)} : std::nullopt;
             break;
         case Action::first_season: calendar.first_season = static_cast<Season>(control.value); break;
+        case Action::snow_pace: calendar.snow_pace = static_cast<SnowPace>(control.value); break;
         case Action::ice:
             water.fixed_ice = control.value ? std::optional{static_cast<IceCover>(control.value - 1)} : std::nullopt;
             break;
@@ -590,12 +592,12 @@ struct AlmanacBook::View {
     }
 
     template<std::size_t N>
-    void choices(const Canvas* canvas, float y, Action action, const std::array<const wchar_t*, N>& labels, int active)
+    void choices(const Canvas* canvas, float y, Action action, const std::array<const wchar_t*, N>& labels,
+                 int active, float left = 424, float width = 674)
     {
-        constexpr float width = 674;
         const float cell = (width - 8 * (N - 1)) / N;
         for (std::size_t i = 0; i < N; ++i) {
-            button(canvas, {box(424 + static_cast<float>(i) * (cell + 8), y, cell, 44), action, static_cast<int>(i)},
+            button(canvas, {box(left + static_cast<float>(i) * (cell + 8), y, cell, 44), action, static_cast<int>(i)},
                    labels[i], active == static_cast<int>(i));
         }
     }
@@ -615,9 +617,11 @@ struct AlmanacBook::View {
     void calendar_page(const Canvas* canvas)
     {
         if (canvas) {
-            canvas->text(L"Calendar", box(424, 110, 650, 44), Text::heading, brass);
+            canvas->text(L"Calendar", box(424, 110, 260, 44), Text::heading, brass);
+            canvas->text(L"Snow buildup & melt", box(710, 83, 285, 27), Text::caption, muted);
             canvas->text(L"Season mode", box(424, 160, 650, 27), Text::caption, muted);
         }
+        choices(canvas, 111, Action::snow_pace, snow_paces, static_cast<int>(calendar.snow_pace), 710, 388);
         choices(canvas, 191, Action::season, calendar_modes, calendar.fixed_season ? static_cast<int>(*calendar.fixed_season) + 1 : 0);
         if (canvas) canvas->text(L"Starting season", box(424, 248, 650, 27), Text::caption, muted);
         choices(canvas, 277, Action::first_season, seasons, static_cast<int>(calendar.first_season));
@@ -1140,7 +1144,7 @@ void AlmanacBook::release() noexcept
 #ifdef PYWEL_ALMANAC_BOOK_REPLAY
 namespace pywel::menu {
 
-int replay_almanac_book(const wchar_t* path)
+int replay_almanac_book(const wchar_t* path, bool calendar_preview)
 {
     using Key = AlmanacKey;
     AlmanacBook::View view;
@@ -1161,7 +1165,12 @@ int replay_almanac_book(const wchar_t* path)
         view.input(nullptr, frame);
     };
     view.layout(nullptr);
-    if (view.count != 35 || view.page != Page::calendar) return 1;
+    if (view.count != 38 || view.page != Page::calendar || view.calendar.snow_pace != SnowPace::normal) return 1;
+    click(1040, 132, 1040);
+    if (view.calendar.snow_pace != SnowPace::fast) return 30;
+    command(Key::pad_left);
+    command(Key::pad_accept);
+    if (view.calendar.snow_pace != SnowPace::normal) return 31;
     click(459, 210, 459);
     click(1060, 210, 1060);
     if (view.calendar.fixed_season != Season::winter) return 2;
@@ -1217,6 +1226,7 @@ int replay_almanac_book(const wchar_t* path)
     if (!view.close) return 8;
     view.close = false;
     view.using_pointer = false;
+    if (calendar_preview) view.select_page(Page::calendar);
 
     const BookComApartment apartment;
     if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE) return 9;
@@ -1264,7 +1274,7 @@ int replay_almanac_book(const wchar_t* path)
         || FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))
         || FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr))
         || FAILED(frame->WriteSource(resources.bitmap.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return 13;
-    std::puts("Almanac page, keyboard/controller focus, routed typed values, mouse slider, authored height and software drawing passed.");
+    std::puts("Almanac snow pace, keyboard/controller focus, routed typed values, mouse slider, authored height and software drawing passed.");
     return 0;
 }
 
@@ -1272,6 +1282,7 @@ int replay_almanac_book(const wchar_t* path)
 
 int wmain(int argc, wchar_t** argv)
 {
-    return argc == 2 ? pywel::menu::replay_almanac_book(argv[1]) : 14;
+    const bool calendar_preview = argc == 3 && std::wstring_view(argv[2]) == L"--calendar";
+    return argc == 2 || calendar_preview ? pywel::menu::replay_almanac_book(argv[1], calendar_preview) : 14;
 }
 #endif
