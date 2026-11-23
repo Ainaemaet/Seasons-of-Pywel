@@ -26,6 +26,8 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
 // Sample the default 80-unit map using the 2.04.08 CPU sampler geometry.
 std::optional<float> sample_climate_day_high(
     std::span<const std::uint32_t> words, float world_x, float world_z) noexcept;
+// The containing CPU texel, using the same negative-boundary rule as the sampler.
+std::optional<std::size_t> climate_cell_at(float world_x, float world_z) noexcept;
 
 struct ClimateTextureLifetime {
     std::uint64_t owner;

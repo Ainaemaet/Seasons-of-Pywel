@@ -1,9 +1,12 @@
 #include "native_snow_weather.hpp"
 #include "climate_grid.hpp"
+#include "native_season_sampler.hpp"
+#include "nas_water_assets.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -26,6 +29,8 @@ struct Frame {
     std::map<std::uint64_t,std::vector<std::uint8_t>> blocks;
     std::uint64_t change_on_second{};
     int reads{};
+    std::size_t change_byte{};
+    std::uint8_t change_mask{1};
     template<class T> void put(std::uint64_t address, const T& value) {
         auto& block=blocks[address];
         block.resize(sizeof(T));
@@ -36,7 +41,7 @@ struct Frame {
         auto item=frame.blocks.find(address);
         if (item==frame.blocks.end() || item->second.size()!=out.size()) return 0;
         std::ranges::copy(item->second, out.begin());
-        if (frame.change_on_second==address && ++frame.reads==2) out[0]^=1;
+        if (frame.change_on_second==address && ++frame.reads==2) out[frame.change_byte]^=frame.change_mask;
         return out.size();
     }
 };
@@ -153,6 +158,117 @@ void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitati
     std::cout<<"Current native settings matched the Nas DDS reference; checked "<<checked
              <<" fully covered settlement texels at a fractional threshold. Thaw matched stock.\n";
 }
+
+void local_weather_route(Frame& f, const char* stock_path, const char* caps_path, SnowRenderTemperatures thresholds) {
+    constexpr std::uint64_t root=0x71000000, manager=0x73000000, weather=0x75000000, clock=0x76000000;
+    constexpr std::uint64_t map=0x78000000, name=0x79000000, text=0x7a000000;
+    constexpr char climate_name[] = "texture/climate_texture_1.dds";
+    std::array<std::uint8_t,64> object{};
+    auto put = [&](std::size_t at, auto value) { std::memcpy(object.data()+at,&value,sizeof(value)); };
+    put(0,image + steam_26776744_climate_grid_table);
+    put(0x18,std::uint64_t{0x7b000000});
+    put(0x20,static_cast<std::uint32_t>(climate_texels));
+    put(0x28,name); put(0x30,80.0f); put(0x34,80.0f);
+    put(0x38,512u); put(0x3c,512u);
+    f.put(root,image+0x61a2a28); f.put(manager+0xd8,map);
+    f.put(map,object); f.put(name,text); f.put(text,climate_name);
+    f.put(weather+0x128,std::uint8_t{1}); f.put(manager+0x31,std::uint8_t{0});
+    f.put(weather+0x16c,std::array{1.0f,0.5f});
+    auto locate = [&](float x, float z) { f.put(clock+0xc8,std::array{x,125.0f,z}); };
+    constexpr std::size_t nas = 200*512+128, hernand = 207*512+123;
+    std::vector<float> highs(climate_texels,-8.0f);
+    highs[hernand] = 8.0f;
+    auto read = [&] { return read_local_snow_weather(build,image,Frame::read,&f,highs); };
+    locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+    auto river = read().value();
+    check(river.cell==nas && river.precipitation==0.5f && river.day_high==-8, "Nas weather or XZ mapping");
+    f.change_on_second=clock+0xc8; f.reads=0; f.change_byte=3; f.change_mask=0x80;
+    check(!read(),"position crossed climate cells during capture");
+    f.change_on_second=0;
+    put(0x34,79.0f); f.put(map,object);
+    check(!read(),"nonstandard climate grid spacing");
+    put(0x34,80.0f); f.put(map,object);
+    f.blocks[text][0]='x'; check(!read(),"another named climate grid"); f.put(text,climate_name);
+    f.put(weather+0x128,std::uint8_t{0}); check(!read(),"disabled climate map route");
+    f.put(weather+0x128,std::uint8_t{1}); f.put(manager+0x31,std::uint8_t{1});
+    locate(-10610,-3880); // Inside the current field-name Hernand Castle bounds.
+    auto town = read().value();
+    check(town.cell==hernand && town.precipitation==1 && town.day_high==8,"Hernand direct weather");
+    locate(-20480,0); check(!read(),"off-map position");
+    check(climate_cell_at(-80.0f,0)==256*512+254 && climate_cell_at(-79.99f,0)==256*512+255,
+          "native negative cell-edge convention");
+
+    auto time = [](unsigned minute, std::uint64_t generation = 1, unsigned ms = 0) {
+        const NativeFieldState state{{generation,3},0x18};
+        const std::array<std::uint32_t,8> parts{91,minute/60,minute%60,ms/1000,ms%1000};
+        return FieldClockInstant::capture({state,state,state.identity,
+            {reinterpret_cast<const std::uint8_t*>(parts.data()),sizeof(parts)}}).value();
+    };
+    auto pack = RegionalSnow::start(time(0),0).value();
+    const auto stock=file(stock_path), caps=file(caps_path);
+    const auto stock_words=decode_climate_grid(stock).value();
+    const ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
+        512,512,1,0,0,2048,std::span(stock).subspan(128)};
+    const std::vector<RegionClimate> regions(climate_texels,RegionClimate::temperate);
+    auto render = [&](unsigned minute) {
+        return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();
+    };
+    std::uint64_t tick=1;
+    for (unsigned minute=0;minute<=120;++minute) {
+        river.day_high = -8.0f + minute/120.0f;
+        check(pack.observe_local(time(minute),tick++,river),"contiguous river storm rejected");
+    }
+    const auto before = pack.layers()[nas];
+    check(std::abs(before.depth-0.2f)<1e-5f && std::abs(before.ground_cover-0.5f)<1e-5f,
+          "two hours of half-strength snowfall");
+    check(std::ranges::count_if(pack.layers(),[](auto v){return v.ground_cover!=0 || v.depth!=0;})==1,
+          "a river storm changed another climate cell");
+    const auto covered=render(120);
+    const auto nas_byte=4*((511-nas/512)*512+nas%512);
+    for (std::size_t i=0;i<climate_texels;++i)
+        check((covered.cpu_words[i]!=stock_words[i])==(i==nas),"local CPU footprint");
+    for (std::size_t i=0;i<covered.rgba_rows.size();++i)
+        check((covered.rgba_rows[i]!=stock[128+i])==(i==nas_byte),"local renderer footprint");
+    check(pack.observe_local(time(121),tick++,town) && pack.observe_local(time(122),tick++,town)
+          && pack.observe_local(time(360),tick++,river) && pack.layers()[nas].depth==before.depth,
+          "travel or long gap applied to the river");
+    auto before_gap = pack.layers()[nas].ground_cover;
+    ++tick;
+    check(pack.observe_local(time(361),tick++,river) && pack.observe_local(time(362),tick++,std::nullopt)
+          && pack.observe_local(time(363),tick++,river) && pack.layers()[nas].ground_cover==before_gap,
+          "lost or missing observation aged existing cover");
+    ++river.words;
+    check(pack.observe_local(time(364),tick++,river) && pack.layers()[nas].ground_cover==before_gap,
+          "replaced grid inherited previous interval");
+    check(!pack.observe_local(time(363),tick,river) && !pack.observe_local(time(365,2),tick,river),
+          "rewound or reselected field changed current history");
+    check(pack.observe_local(time(364),tick++,river) && pack.layers()[nas].ground_cover==before_gap,
+          "paused clock accumulated snow");
+    river.day_high=16; river.precipitation=0;
+    for (unsigned minute=365;minute<=560;++minute)
+        check(pack.observe_local(time(minute),tick++,river),"warm river interval rejected");
+    check(pack.layers()[nas].depth==0 && pack.layers()[nas].ground_cover==0 && pack.layers()[hernand].depth==0,
+          "local melt failed");
+    const auto melted=render(560);
+    check(melted.cpu_words==stock_words && std::ranges::equal(melted.rgba_rows,std::span(stock).subspan(128)),
+          "local thaw left stale CPU or render data");
+    // At full cover a 1-ms thaw is smaller than one float ULP. A thousand
+    // such observations must produce the same layers as a one-second update.
+    river.day_high=-8; river.precipitation=1;
+    for (unsigned minute=561;minute<=862;++minute)
+        check(pack.observe_local(time(minute),tick++,river),"full storm rejected");
+    check(pack.layers()[nas].depth==1 && pack.layers()[nas].ground_cover==1,"full storm missed saturation");
+    river.day_high=4; river.precipitation=0;
+    check(pack.observe_local(time(863),tick++,river),"dry baseline rejected");
+    auto coarse = pack;
+    check(coarse.observe_local(time(863,1,1000),tick,river),"one-second melt rejected");
+    for (unsigned ms=1;ms<=1000;++ms)
+        check(pack.observe_local(time(863,1,ms),tick++,river),"millisecond melt rejected");
+    check(pack.layers()[nas].depth==coarse.layers()[nas].depth
+          && pack.layers()[nas].ground_cover==coarse.layers()[nas].ground_cover && pack.layers()[nas].ground_cover<1,
+          "short ticks lost snowmelt");
+    std::cout<<"Localized weather replay passed: Nas accumulation and thaw, Hernand travel, missing ticks and field reload.\n";
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -161,5 +277,6 @@ int main(int argc,char** argv) {
     const auto t=verify_settings(f,argv[1]);
     const auto storm=verify_weather(f);
     replay(argv+2,t,storm);
+    local_weather_route(f,argv[2],argv[3],t);
     std::cout<<"Native snow and precipitation checks passed.\n";
 }

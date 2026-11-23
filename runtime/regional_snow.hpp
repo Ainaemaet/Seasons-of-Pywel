@@ -25,6 +25,12 @@ struct SnowWeatherInterval {
     SnowPace pace = SnowPace::normal;
 };
 
+struct LocalSnowReading {
+    std::size_t cell; // CPU climate order
+    float day_high, precipitation;
+    std::uint64_t clock, climate_map, words, weather_layer;
+};
+
 struct SnowRenderTemperatures {
     float cover_start, cover_full, depth_start, depth_full;
     bool valid() const noexcept;
@@ -51,6 +57,11 @@ public:
     // A gap in weather observations advances the clock without simulating
     // snow or carrying a dry streak across an unknown interval.
     bool advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather);
+    // One ordinal per weather update, including missed or unavailable samples.
+    // A bounded pair in the same cell estimates the local interval. Movement,
+    // missing ticks and clock jumps re-anchor without evolving unobserved snow.
+    bool observe_local(FieldClockInstant time, std::uint64_t ordinal,
+        std::optional<LocalSnowReading> reading, SnowPace pace = SnowPace::normal);
     // Prepare matching CPU words and render rows for this field time from
     // an independently observed original upload. The consumer owns publication.
     std::optional<ClimateTransfer> prepare_transfer(FieldClockInstant time,
@@ -65,6 +76,12 @@ private:
     RegionalSnow(double hour, double dry);
     bool apply(double to, double hours, std::span<const float> local_highs, float precipitation, SnowPace pace);
     std::optional<FieldClockInstant> field_time_;
+    std::optional<LocalSnowReading> last_local_;
+    std::uint64_t last_ordinal_{};
+    double local_dry_{};
+    // Keep sub-texel changes across short updates, including at slow game speeds.
+    double local_depth_{}, local_cover_{};
+    SnowPace last_pace_ = SnowPace::normal;
     double hour_, dry_;
     std::vector<SnowLayers> cells_;
 };

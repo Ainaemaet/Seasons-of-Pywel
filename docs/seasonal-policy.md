@@ -45,9 +45,18 @@ side when encoding an 8-bit texel. The Nas replay prepares matching CPU and
 render buffers from the original upload and restores both on complete melt.
 
 The current executable supplies the active thresholds and the local rain and
-snowfall strengths, including the game's altitude adjustment. A live update
-still needs to associate those local readings with the places and intervals
-they describe, select the active save's snow history, and publish the buffers.
+snowfall strengths, including the game's altitude adjustment. The weather update
+passes the camera's horizontal coordinates to the named climate map. The local
+snow model uses that map's 80-unit cell and the stronger of the rain and snow
+channels. The cell's seasonal daytime high determines accumulation or melt.
+
+The model estimates weather between consecutive updates in the same cell for
+up to one game minute. On travel, missing readings, or a grid replacement, it
+preserves the pack and starts a new observation. Fresh field selections start
+their own history. The offline Nas-to-Hernand replay covers those boundaries.
+Live use still needs a field-time callback and publication of the map. Restoring
+history across launches also needs a save identity. The retained writer at
+`bb04fad` used one `snow_depth.map` beside the mod's configuration.
 
 The regional policy combines a qualified native daytime-high sample, the
 calendar shift, a supplied sum of regional adjustments, a nonpositive

@@ -627,6 +627,14 @@ std::optional<std::vector<std::uint32_t>> decode_climate_grid(std::span<const st
     return decode_climate_pixels(dds.subspan(dds_header_bytes));
 }
 
+std::optional<std::size_t> climate_cell_at(float world_x, float world_z) noexcept
+{
+    const auto x = sample_axis(world_x);
+    const auto z = sample_axis(world_z);
+    if (!x || !z) return {};
+    return z->center * climate_side + x->center;
+}
+
 std::optional<float> sample_climate_day_high(
     std::span<const std::uint32_t> words, float world_x, float world_z) noexcept
 {

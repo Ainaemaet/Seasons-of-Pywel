@@ -24,6 +24,33 @@ std::optional<Rates> rates(SnowPace pace) {
     return {};
 }
 
+struct SnowStep {
+    double hours, next_dry, settling_hours, build, melt_rate;
+    bool storm;
+
+    void update(double& depth, double& cover, float temp) const {
+        double depth_change, cover_change;
+        if (storm && temp < 3) {
+            const double amount = build * (temp < 0 ? 1.0 : 0.5);
+            depth_change = amount / 5;
+            cover_change = amount / 2;
+        } else {
+            const double melt = temp > 0 ? hours * std::min(4.0f, temp / 4) : settling_hours * 0.2;
+            depth_change = -melt / (10 * melt_rate);
+            cover_change = -melt / (24 * melt_rate);
+        }
+        depth = std::clamp(depth + depth_change, 0.0, 1.0);
+        cover = std::clamp(cover + cover_change, 0.0, 1.0);
+    }
+};
+
+SnowStep for_interval(double hours, double dry, float precipitation, Rates speed) {
+    const bool storm = precipitation > 0.05f;
+    const double next_dry = storm ? 0 : dry + hours;
+    return {hours, next_dry, storm ? 0 : std::clamp(next_dry - 5 * speed.keep, 0.0, hours),
+            hours / speed.build * std::max(0.4f, precipitation), speed.melt, storm};
+}
+
 std::uint8_t encode(float fraction) {
     return static_cast<std::uint8_t>(fraction * 255.0f + 0.5f);
 }
@@ -99,7 +126,10 @@ bool RegionalSnow::advance(double from, double to, std::span<const float> highs,
 
 bool RegionalSnow::advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather) {
     if (field_time_ != from || to.field() != from.field() || to.milliseconds() < from.milliseconds()) return false;
-    if (to == from) return true; // Paused or duplicate frame: no grid work.
+    if (to == from) {
+        if (!weather) last_local_.reset();
+        return true;
+    }
     if (weather) {
         const double hours = static_cast<double>(to.milliseconds() - from.milliseconds()) / 3600000.0;
         if (!apply(to.game_hour(), hours, weather->local_highs, weather->precipitation, weather->pace)) return false;
@@ -107,6 +137,8 @@ bool RegionalSnow::advance(FieldClockInstant from, FieldClockInstant to, std::op
         dry_ = 0;
         hour_ = to.game_hour();
     }
+    last_local_.reset();
+    last_ordinal_ = 0;
     field_time_ = to;
     return true;
 }
@@ -116,29 +148,56 @@ bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, 
     if (!unit(precipitation) || !speed
         || highs.size() != cells_.size() || !std::all_of(highs.begin(), highs.end(), high)) return false;
     if (hours == 0) return true;
-    const bool storm = precipitation > 0.05f;
-    const double next_dry = storm ? 0 : dry_ + hours;
-    if (!valid_time(next_dry)) return false;
-    const double settling_hours = storm ? 0 : std::clamp(next_dry - 5 * speed->keep, 0.0, hours);
-    const double build = hours / speed->build * std::max(0.4f, precipitation);
+    const auto step = for_interval(hours, dry_, precipitation, *speed);
+    if (!valid_time(step.next_dry)) return false;
     for (std::size_t i = 0; i < highs.size(); ++i) {
-        const float temp = highs[i];
-        auto& cell = cells_[i];
-        double depth, cover;
-        if (storm && temp < 3) {
-            const double amount = build * (temp < 0 ? 1.0 : 0.5);
-            depth = amount / 5;
-            cover = amount / 2;
-        } else {
-            const double melt = temp > 0 ? hours * std::min(4.0f, temp / 4) : settling_hours * 0.2;
-            depth = -melt / (10 * speed->melt);
-            cover = -melt / (24 * speed->melt);
-        }
-        cell.depth = static_cast<float>(std::clamp(cell.depth + depth, 0.0, 1.0));
-        cell.ground_cover = static_cast<float>(std::clamp(cell.ground_cover + cover, 0.0, 1.0));
+        double depth = cells_[i].depth, cover = cells_[i].ground_cover;
+        step.update(depth, cover, highs[i]);
+        cells_[i] = {static_cast<float>(depth), static_cast<float>(cover)};
     }
-    dry_ = next_dry;
+    dry_ = step.next_dry;
     hour_ = to;
+    return true;
+}
+
+bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
+    std::optional<LocalSnowReading> reading, SnowPace pace) {
+    if (!field_time_ || time.field() != field_time_->field() || time.milliseconds() < field_time_->milliseconds()
+        || ordinal == 0 || ordinal <= last_ordinal_) return false;
+    const auto speed = rates(pace);
+    if (!speed) return false;
+    if (reading && (reading->cell >= cells_.size() || !high(reading->day_high) || !unit(reading->precipitation)
+        || !reading->clock || !reading->climate_map || !reading->words || !reading->weather_layer)) reading.reset();
+    const auto elapsed = time.milliseconds() - field_time_->milliseconds();
+    // One game minute is the maximum interval estimated from two readings.
+    // Longer gaps (including rest or fast travel) start a fresh observation.
+    const bool contiguous = reading && last_local_ && ordinal - last_ordinal_ == 1 && elapsed <= 60000
+        && reading->cell == last_local_->cell && reading->clock == last_local_->clock
+        && reading->climate_map == last_local_->climate_map && reading->words == last_local_->words
+        && reading->weather_layer == last_local_->weather_layer
+        && pace == last_pace_ && (reading->day_high < 3) == (last_local_->day_high < 3)
+        && (reading->day_high < 0) == (last_local_->day_high < 0)
+        && (reading->precipitation > 0.05f) == (last_local_->precipitation > 0.05f);
+    if (!contiguous) {
+        local_dry_ = 0;
+        if (reading) {
+            local_depth_ = cells_[reading->cell].depth;
+            local_cover_ = cells_[reading->cell].ground_cover;
+        }
+    } else if (elapsed != 0) {
+        const float amount = (reading->precipitation + last_local_->precipitation) * 0.5f;
+        const auto step = for_interval(static_cast<double>(elapsed) / 3600000.0, local_dry_, amount, *speed);
+        const float mean_high = (reading->day_high + last_local_->day_high) * 0.5f;
+        step.update(local_depth_, local_cover_, mean_high);
+        cells_[reading->cell] = {static_cast<float>(local_depth_), static_cast<float>(local_cover_)};
+        local_dry_ = step.next_dry;
+    }
+    if (elapsed != 0) dry_ = 0; // A local reading cannot extend a field-wide dry spell.
+    field_time_ = time;
+    hour_ = time.game_hour();
+    last_local_ = reading;
+    last_pace_ = pace;
+    last_ordinal_ = ordinal;
     return true;
 }
 

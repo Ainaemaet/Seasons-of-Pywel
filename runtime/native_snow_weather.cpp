@@ -1,4 +1,5 @@
 #include "native_snow_weather.hpp"
+#include "native_season_sampler.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,10 +28,12 @@ struct WeatherFrame {
     std::uint8_t direct{};
     std::array<float, 2> snow_rain{};
     float altitude{}, cloud_height{};
+    std::uint64_t map{}, words{};
+    std::size_t cell{};
     bool operator==(const WeatherFrame&) const = default;
 };
 
-std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image) noexcept {
+std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate) noexcept {
     WeatherFrame f{};
     std::uint64_t table{};
     std::uint8_t retiring{};
@@ -40,28 +43,64 @@ std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t ima
         || !reader.copy(f.manager, 0x60, f.layers) || !reader.copy(f.layers, 0x20, f.weather)
         || !reader.copy(f.weather, 0x15, retiring) || retiring
         || !reader.copy(f.weather, 0x16c, f.snow_rain)) return {};
-    if (!f.direct && (!reader.copy(f.manager, 0x100, f.clock) || !reader.copy(f.clock, 0xcc, f.altitude)
-        || !reader.copy(f.layers, 0x28, f.atmosphere) || !reader.copy(f.atmosphere, 0x15, retiring) || retiring
+    if ((locate || !f.direct) && !reader.copy(f.manager, 0x100, f.clock)) return {};
+    if (locate) {
+        std::uint8_t enabled{};
+        std::array<float, 3> position{};
+        WorldClimateGridLayout grid{};
+        if (!reader.copy(f.weather, 0x128, enabled) || !enabled
+            || !reader.copy(f.manager, 0xd8, f.map)
+            || !is_steam_26776744_world_climate_grid(image, f.map, reader.read, reader.context, &grid)
+            || grid.spacing_x != 80.0f || grid.spacing_z != 80.0f
+            || !reader.copy(f.clock, 0xc8, position) || !std::isfinite(position[1])) return {};
+        const auto cell = climate_cell_at(position[0], position[2]);
+        if (!cell) return {};
+        f.cell = *cell;
+        f.words = grid.words;
+        if (!f.direct) f.altitude = position[1];
+    } else if (!f.direct && !reader.copy(f.clock, 0xcc, f.altitude)) return {};
+    if (!f.direct && (!reader.copy(f.layers, 0x28, f.atmosphere) || !reader.copy(f.atmosphere, 0x15, retiring) || retiring
         || !reader.copy(f.atmosphere, 0xbc, f.cloud_height))) return {};
     return f;
+}
+
+std::optional<WeatherFrame> stable_weather(
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, bool locate) noexcept {
+    if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX - 0x71662e8) return {};
+    const Reader reader{read, context};
+    // The effect component resolves both getters through this root method.
+    std::uint64_t core_getter{};
+    if (!reader.copy(image, 0x61a2a88, core_getter) || core_getter != image + 0x7d8060) return {};
+    const auto f = copy_weather(reader, image, locate);
+    if (!f || f != copy_weather(reader, image, locate) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
+        || !std::isfinite(f->snow_rain[0]) || !std::isfinite(f->snow_rain[1])) return {};
+    return f;
+}
+
+LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
+    // The two native getters use the same 50-unit fade above the cloud height.
+    const float scale = f.direct ? 1.0f : 1.0f - std::clamp((f.altitude - f.cloud_height) / 50.0f, 0.0f, 1.0f);
+    return {std::clamp(f.snow_rain[1] * scale, 0.0f, 1.0f),
+            std::clamp(f.snow_rain[0] * scale, 0.0f, 1.0f)};
 }
 
 } // namespace
 
 std::optional<LocalPrecipitation> read_local_precipitation(
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept {
-    if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX - 0x71662e8) return {};
-    const Reader reader{read, context};
-    // The effect component resolves both getters through this root method.
-    std::uint64_t core_getter{};
-    if (!reader.copy(image, 0x61a2a88, core_getter) || core_getter != image + 0x7d8060) return {};
-    const auto f = copy_weather(reader, image);
-    if (!f || f != copy_weather(reader, image) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
-        || !std::isfinite(f->snow_rain[0]) || !std::isfinite(f->snow_rain[1])) return {};
-    // The two native getters use the same 50-unit fade above the cloud height.
-    const float scale = f->direct ? 1.0f : 1.0f - std::clamp((f->altitude - f->cloud_height) / 50.0f, 0.0f, 1.0f);
-    return LocalPrecipitation{std::clamp(f->snow_rain[1] * scale, 0.0f, 1.0f),
-                              std::clamp(f->snow_rain[0] * scale, 0.0f, 1.0f)};
+    const auto f = stable_weather(build, image, read, context, false);
+    return f ? std::optional{precipitation(*f)} : std::nullopt;
+}
+
+std::optional<LocalSnowReading> read_local_snow_weather(AlmanacGameBuild build, std::uint64_t image,
+    NativeRangeReader read, void* context, std::span<const float> local_highs) noexcept {
+    if (local_highs.size() != climate_texels) return {};
+    const auto f = stable_weather(build, image, read, context, true);
+    if (!f) return {};
+    const float high = local_highs[f->cell];
+    if (!(high >= -50 && high <= 50)) return {};
+    const auto amounts = precipitation(*f);
+    return LocalSnowReading{f->cell, high, std::max(amounts.rain, amounts.snow), f->clock, f->map, f->words, f->weather};
 }
 
 std::optional<SnowRenderTemperatures> read_snow_render_temperatures(

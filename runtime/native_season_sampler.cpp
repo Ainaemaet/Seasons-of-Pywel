@@ -54,7 +54,8 @@ bool matches_steam_26776744_climate_sampler(std::uint64_t image, NativeRangeRead
 }
 
 bool is_steam_26776744_world_climate_grid(
-    std::uint64_t image, std::uint64_t grid, NativeRangeReader read, void* context) noexcept
+    std::uint64_t image, std::uint64_t grid, NativeRangeReader read, void* context,
+    WorldClimateGridLayout* layout) noexcept
 {
     using native_bytes::value_at;
     std::array<std::uint8_t, 0x40> object{};
@@ -70,9 +71,13 @@ bool is_steam_26776744_world_climate_grid(
 
     std::array<std::uint8_t, 8> string{};
     std::array<std::uint8_t, climate_path.size() + 1> path{};
-    return copy(read, context, value_at<std::uint64_t>(object, 0x28), string)
+    const bool named = copy(read, context, value_at<std::uint64_t>(object, 0x28), string)
         && copy(read, context, value_at<std::uint64_t>(string, 0), path)
         && path.back() == 0 && std::ranges::equal(climate_path, std::span(path).first(climate_path.size()));
+    if (named && layout) {
+        *layout = {value_at<std::uint64_t>(object, 0x18), value_at<float>(object, 0x30), value_at<float>(object, 0x34)};
+    }
+    return named;
 }
 
 bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar,
