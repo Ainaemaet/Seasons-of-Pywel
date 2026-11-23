@@ -308,6 +308,22 @@ std::span<const std::uint32_t> nas_snow_stock_grid() noexcept
     return catalog ? catalog->stock_climate_grid() : std::span<const std::uint32_t>{};
 }
 
+std::optional<SeasonalGroundSnow> nearby_seasonal_ground() noexcept
+{
+    const auto revision = calendar_profile_saves().revision();
+    RegisteredFieldDay day{};
+    std::optional<SeasonalGroundSnow> result;
+    {
+        const std::unique_lock lock(field_day_mutex, std::try_to_lock);
+        if (!lock || !field_day) return {};
+        result = field_snow.nearby_ground(revision, GetTickCount64());
+        if (!result) return {};
+        day = field_day->day;
+    }
+    return is_current_steam_26776744_field(image_base, day, read_process_bytes, nullptr)
+        && revision == calendar_profile_saves().revision() ? result : std::nullopt;
+}
+
 std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept
 {
     if (!owned_resource || installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic)

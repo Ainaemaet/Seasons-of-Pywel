@@ -172,11 +172,13 @@ std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
 
 void FieldSnowSession::clear() noexcept {
     position_.reset();
+    camera_xz_.reset();
     field_.reset();
     sample_time_.reset();
     history_.reset();
     ordinal_ = 0;
     observed_.reset();
+    ground_valid_.reset();
     blanket_.reset();
     // Keep the terrain restoration footprint across resets. A replacement
     // field can reuse the texture without uploading the original pixels again.
@@ -201,7 +203,9 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return false;
     std::optional<LocalSnowReading> observation;
     position_.reset();
+    camera_xz_.reset();
     std::array<float,2> xz{};
+    ground_valid_.reset();
     display_map_ = display_words_ = 0;
     std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
@@ -240,6 +244,9 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
                 if (!layers) continue;
                 // Baseline winter cover follows the calendar. Only actual snowfall feeds the weather history.
                 layers->ground_cover = std::max(layers->ground_cover, baseline);
+                ground_[i] = {static_cast<std::uint8_t>(layers->ground_cover * 255 + 0.5f),
+                              static_cast<std::uint8_t>(layers->depth * 255 + 0.5f)};
+                ground_valid_.set(i, observed_[i] || blanket_[i]);
                 const auto stock_red = static_cast<std::uint8_t>(stock[cell] >> 24);
                 display_[i] = snow_display_channel(stock_red, *layers, *thresholds);
                 if (display_[i] != stock_red) restoration_footprint_.set(i);
@@ -247,6 +254,7 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
             display_map_ = f->map;
             display_words_ = f->words;
             display_world_ = *f;
+            if (observation) camera_xz_ = xz;
             if (observation && f->cell / climate_side >= 196 && f->cell / climate_side <= 204
                 && f->cell % climate_side >= 125 && f->cell % climate_side <= 133)
                 position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*snow_patch_cell(f->cell)]};
@@ -255,6 +263,23 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     last_sample_ms_ = wall_ms;
     sample_time_ = time;
     return true;
+}
+
+std::optional<SeasonalGroundSnow> FieldSnowSession::ground_at(const ActiveWeatherLayer& world, std::uint64_t map,
+    std::uint64_t words, std::uint64_t revision, std::uint64_t wall_ms, float x, float z) const noexcept {
+    if (!map || map != display_map_ || !words || words != display_words_ || world != display_world_
+        || revision != revision_ || wall_ms - last_sample_ms_ > 500) return {};
+    const auto cell = climate_cell_at(x, z);
+    if (!cell) return {};
+    const auto local = snow_patch_cell(*cell);
+    if (!local || !ground_valid_[*local]) return {};
+    return ground_[*local];
+}
+
+std::optional<SeasonalGroundSnow> FieldSnowSession::nearby_ground(std::uint64_t revision,
+    std::uint64_t wall_ms) const noexcept {
+    if (!camera_xz_) return {};
+    return ground_at(display_world_, display_map_, display_words_, revision, wall_ms, (*camera_xz_)[0], (*camera_xz_)[1]);
 }
 
 std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,

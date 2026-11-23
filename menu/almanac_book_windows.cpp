@@ -20,6 +20,9 @@
 #ifdef PYWEL_LIVE_SEASONS
 #include "native_season_sampler.hpp"
 #endif
+#ifdef PYWEL_REGIONAL_SNOW
+#include "native_snow_weather.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -226,6 +229,10 @@ struct AlmanacBook::View {
     float scale = 1, origin_x = 0, origin_y = 0;
     std::size_t book_size = 1;
     HWND window = nullptr;
+#ifdef PYWEL_REGIONAL_SNOW
+    std::optional<SeasonalGroundSnow> ground_snow;
+    ULONGLONG next_ground_read = 0;
+#endif
 
     AlmanacProfileSave& save() noexcept { return page == Page::calendar ? calendar_save : water_save; }
 
@@ -618,6 +625,19 @@ struct AlmanacBook::View {
     {
         if (canvas) {
             canvas->text(L"Calendar", box(424, 110, 260, 44), Text::heading, brass);
+#ifdef PYWEL_REGIONAL_SNOW
+            const auto now = GetTickCount64();
+            if (now >= next_ground_read) {
+                ground_snow = nearby_seasonal_ground();
+                next_ground_read = now + 250;
+            }
+            if (ground_snow) {
+                wchar_t local[80]{};
+                std::swprintf(local, std::size(local), L"Local seasonal snow  \u00b7  Cover %u%%  \u00b7  Depth %u%%",
+                              (100u * ground_snow->cover + 127u) / 255u, (100u * ground_snow->depth + 127u) / 255u);
+                canvas->text(local, box(424, 45, 552, 34), Text::caption, muted);
+            }
+#endif
             canvas->text(L"Snow buildup & melt", box(710, 83, 285, 27), Text::caption, muted);
             canvas->text(L"Season mode", box(424, 160, 650, 27), Text::caption, muted);
         }

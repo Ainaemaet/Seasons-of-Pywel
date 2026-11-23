@@ -13,6 +13,13 @@ struct LocalPrecipitation {
     bool operator==(const LocalPrecipitation&) const = default;
 };
 
+// Seasonal cover and settlement-capped depth, in the retained 0..255 units.
+// These describe the ground cell, independently of the actor's support surface.
+struct SeasonalGroundSnow {
+    std::uint8_t cover, depth;
+    bool operator==(const SeasonalGroundSnow&) const = default;
+};
+
 // Supply the build identified by the host and a bounded, read-only provider.
 // These observations do not supply a save identity or elapsed weather history.
 std::optional<LocalPrecipitation> read_local_precipitation(
@@ -45,6 +52,9 @@ public:
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
     const std::optional<NasSnowPosition>& position_sample() const noexcept { return position_; }
+    std::optional<SeasonalGroundSnow> ground_at(const ActiveWeatherLayer& world, std::uint64_t map,
+        std::uint64_t words, std::uint64_t revision, std::uint64_t wall_ms, float x, float z) const noexcept;
+    std::optional<SeasonalGroundSnow> nearby_ground(std::uint64_t revision, std::uint64_t wall_ms) const noexcept;
     // Called only for a named 80-unit map by the game's snow presentation queries.
     std::optional<float> snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
         std::uint64_t wall_ms, std::span<const std::uint32_t> stock, float x, float z,
@@ -61,6 +71,9 @@ private:
     std::bitset<NasSnowTextureRows::cells> observed_;
     std::bitset<NasSnowTextureRows::cells> blanket_, restoration_footprint_;
     std::array<std::uint8_t, NasSnowTextureRows::cells> display_{};
+    std::array<SeasonalGroundSnow, NasSnowTextureRows::cells> ground_{};
+    std::bitset<NasSnowTextureRows::cells> ground_valid_;
+    std::optional<std::array<float, 2>> camera_xz_;
     ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};
 };
@@ -69,6 +82,7 @@ private:
 // Fast rejection for unrelated graphics commands. Never dereference the hint.
 std::uint64_t nas_snow_texture_hint() noexcept;
 std::span<const std::uint32_t> nas_snow_stock_grid() noexcept;
+std::optional<SeasonalGroundSnow> nearby_seasonal_ground() noexcept;
 // The renderer supplies a resource it already owns. The captured game addresses
 // are compared by value only. This transfers neither COM ownership nor queue state.
 std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept;

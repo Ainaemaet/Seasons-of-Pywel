@@ -462,6 +462,20 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             if (cap == 0 || cap >= 75)
                 check(cap ? encoded < thresholds.depth_start : encoded >= thresholds.depth_start,
                       "settlements must have shallow cover and cold countryside can accumulate depth");
+            const auto effective = regional_snow_cover(session.history()->layers()[cell], RegionClimate::temperate,
+                true, reference[cell], static_cast<std::uint8_t>(cap)).value();
+            const SeasonalGroundSnow expected{static_cast<std::uint8_t>(effective.ground_cover*255+0.5f),
+                                             static_cast<std::uint8_t>(effective.depth*255+0.5f)};
+            auto other_world = world;
+            other_world.weather += 8;
+            check(session.nearby_ground(revision,90000)==expected
+                  && session.ground_at(world,map,storage,revision,90000,east,north)==expected,
+                  "local reading disagreed with the settlement-capped terrain");
+            check(!session.ground_at(other_world,map,storage,revision,90000,east,north)
+                  && !session.ground_at(world,map+8,storage,revision,90000,east,north)
+                  && !session.ground_at(world,map,storage+8,revision,90000,east,north)
+                  && !session.nearby_ground(revision,90501) && !session.nearby_ground(revision+1,90000),
+                  "stale or unrelated ground reading admitted");
             if (row >= 205 || col < 125) {
                 check(!session.position_sample(),"Hernand produced a Nas diagnostic");
             }
@@ -472,9 +486,30 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             const float stock_high = sample_climate_day_high(stock_words,east,north).value();
             verify_pixel(texture(235000).value(),col,row,std::span(stock).subspan(128));
             check(session.history()->layers()[cell].ground_cover==0
+                  && session.nearby_ground(revision,235000)==SeasonalGroundSnow{0,0}
                   && std::abs(query(east,north,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
                   "complete Summer thaw retained a display adjustment");
         }
+        // Sample country and town in the same field. A nearby actor can stand in a different cell.
+        session = FieldSnowSession{};
+        settings.fixed_season = Season::winter;
+        season = read_calendar(settings,field.day);
+        ++revision;
+        const auto center = [](unsigned index) { return (static_cast<float>(index)-255.5f)*80; };
+        locate(center(117),center(210));
+        for (unsigned m=0;m<=360;++m) frame(250*m,m*60000,stock_words);
+        check(session.nearby_ground(revision,90000)==SeasonalGroundSnow{255,255},"full country depth missing");
+        locate(center(123),center(207));
+        for (unsigned m=361;m<=730;++m) frame(250*m,m*60000,stock_words);
+        check(session.nearby_ground(revision,182500)==SeasonalGroundSnow{255,0}
+              && session.ground_at(world,map,storage,revision,182500,center(117),center(210))==SeasonalGroundSnow{255,255}
+              && !session.ground_at(world,map,storage,revision,182500,center(118),center(210)),
+              "changing the camera mixed settlement, countryside or unobserved ground");
+        session.clear();
+        check(!session.nearby_ground(revision,182500)
+              && !session.ground_at(world,map,storage,revision,182500,center(117),center(210)),
+              "retired field retained local ground");
+        std::cout<<"Local snow cover and depth passed: capped cells, field identity, camera travel and Summer thaw.\n";
         session = FieldSnowSession{};
         locate((132.0f-255.5f)*80,(210.0f-255.5f)*80);
         frame(245000,0,stock_words);
@@ -545,6 +580,8 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
                 const auto cx=(static_cast<float>(x)-255.5f)*80, cz=(static_cast<float>(z)-255.5f)*80;
                 const float base = sample_climate_day_high(stock_words,cx,cz).value();
                 const auto sampled = session.snow_sample(map,0x7b000000,revision,wall,stock_words,cx,cz,base,base-24);
+                check(session.ground_at(world,map,0x7b000000,revision,wall,cx,cz)==SeasonalGroundSnow{255,0},
+                      "dry Winter cover acquired depth");
                 check(sampled && std::abs(*sampled-(peak.rgba[i][0]*(100.0f/255)-50))<1e-4f,
                       "dry Winter CPU/GPU snow mismatch");
             }
