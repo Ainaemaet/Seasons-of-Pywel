@@ -34,10 +34,20 @@ After complete melt, the output matches the original texture byte for byte.
 The current settlement bounds are in the base and DLC field-name misc tables.
 The private cap map covers 94 agreed settlement boxes. Value 255 marks cells
 where a disputed DLC box would change the limit. The retained Build 116 map
-and its matching time record are offline replay fixtures. A live snow update
-still needs the active save, elapsed game time, precipitation, and qualified
-render thresholds. The player's Hernand dyehouse screenshot is the visual
-reference for the transition. The named Delesyia Dyehouse is a different site.
+and its matching time record are offline replay fixtures. The player's
+Hernand dyehouse screenshot is the visual reference for the transition.
+The named Delesyia Dyehouse is a different site.
+
+On Steam build 26776744 the default surface cover ranges from −5 to −20 °C.
+Deep snow starts below −20 °C and reaches full depth at −30 °C. The regional
+display map accepts the shared threshold and keeps shallow cover on its warm
+side when encoding an 8-bit texel. The Nas replay prepares matching CPU and
+render buffers from the original upload and restores both on complete melt.
+
+The current executable supplies the active thresholds and the local rain and
+snowfall strengths, including the game's altitude adjustment. A live update
+still needs to associate those local readings with the places and intervals
+they describe, select the active save's snow history, and publish the buffers.
 
 The regional policy combines a qualified native daytime-high sample, the
 calendar shift, a supplied sum of regional adjustments, a nonpositive

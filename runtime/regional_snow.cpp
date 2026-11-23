@@ -1,5 +1,4 @@
 #include "regional_snow.hpp"
-#include "climate_grid.hpp"
 
 #include <algorithm>
 #include <array>
@@ -152,15 +151,21 @@ std::optional<SnowLayers> regional_snow_cover(SnowLayers pack, RegionClimate reg
     return SnowLayers{depth, pack.ground_cover};
 }
 
+bool SnowRenderTemperatures::valid() const noexcept {
+    return high(cover_start) && high(cover_full) && high(depth_start) && high(depth_full)
+        && depth_full < depth_start && depth_start <= cover_full && cover_full < cover_start;
+}
+
 std::optional<std::vector<std::uint8_t>> regional_snow_texture(
     std::span<const std::uint8_t> stock, const RegionalSnow& history,
     std::span<const RegionClimate> regions, std::span<const std::uint8_t> limits,
     std::span<const float> reference, bool winter, SnowRenderTemperatures t) {
     if (history.layers().size() != climate_texels || regions.size() != climate_texels
         || limits.size() != climate_texels || reference.size() != climate_texels
-        || !high(t.cover_start) || !high(t.cover_full) || !high(t.depth_start) || !high(t.depth_full)
-        || !(t.depth_full < t.depth_start && t.depth_start < t.cover_full && t.cover_full < t.cover_start)
-        || !valid_climate_dds(stock)) return {};
+        || !t.valid() || !valid_climate_dds(stock)) return {};
+    // Full cover and the start of depth can share a threshold. Rounding the
+    // target to the nearest DDS byte must not cool a shallow cell into depth.
+    const auto shallow_floor = static_cast<std::uint8_t>(std::ceil((t.depth_start + 50.0) * 255.0 / 100.0));
     std::vector<std::uint8_t> dds(stock.begin(), stock.end());
     for (std::size_t i = 0; i < climate_texels; ++i) {
         const auto snow = regional_snow_cover(history.layers()[i], regions[i], winter, reference[i], limits[i]);
@@ -172,8 +177,19 @@ std::optional<std::vector<std::uint8_t>> regional_snow_texture(
             : std::lerp(t.cover_start, t.cover_full, snow->ground_cover);
         const std::size_t row = climate_side - 1 - i / climate_side;
         auto& display = dds[128 + 4 * (row * climate_side + i % climate_side)];
-        display = std::min(display, encode(std::clamp((target + 50.0f) / 100.0f, 0.0f, 1.0f)));
+        const auto encoded = encode(std::clamp((target + 50.0f) / 100.0f, 0.0f, 1.0f));
+        display = std::min(display, deep ? encoded : std::max(shallow_floor, encoded));
     }
     return dds;
+}
+
+std::optional<ClimateTransfer> RegionalSnow::prepare_transfer(FieldClockInstant time,
+    std::span<const std::uint8_t> stock, const ClimateUploadObservation& original,
+    std::span<const RegionClimate> regions, std::span<const std::uint8_t> limits,
+    std::span<const float> reference, bool winter, SnowRenderTemperatures thresholds) const {
+    if (field_time_ != time) return {};
+    const auto dds = regional_snow_texture(stock, *this, regions, limits, reference, winter, thresholds);
+    if (!dds) return {};
+    return prepare_climate_transfer(stock, *dds, original);
 }
 }  // namespace pywel

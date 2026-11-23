@@ -2,6 +2,7 @@
 
 #include "seasonal_policy.hpp"
 #include "native_clock.hpp"
+#include "climate_grid.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -24,6 +25,12 @@ struct SnowWeatherInterval {
     SnowPace pace = SnowPace::normal;
 };
 
+struct SnowRenderTemperatures {
+    float cover_start, cover_full, depth_start, depth_full;
+    bool valid() const noexcept;
+    bool operator==(const SnowRenderTemperatures&) const = default;
+};
+
 // One world's history in CPU climate order (south first). The owner selects
 // the matching save. Historical SNOWMAP1 records contain a time but no save ID.
 class RegionalSnow {
@@ -44,6 +51,12 @@ public:
     // A gap in weather observations advances the clock without simulating
     // snow or carrying a dry streak across an unknown interval.
     bool advance(FieldClockInstant from, FieldClockInstant to, std::optional<SnowWeatherInterval> weather);
+    // Prepare matching CPU words and render rows for this field time from
+    // an independently observed original upload. The consumer owns publication.
+    std::optional<ClimateTransfer> prepare_transfer(FieldClockInstant time,
+        std::span<const std::uint8_t> stock, const ClimateUploadObservation& original,
+        std::span<const RegionClimate> regions, std::span<const std::uint8_t> depth_limits,
+        std::span<const float> winter_reference_highs, bool winter, SnowRenderTemperatures thresholds) const;
     double hour() const noexcept { return hour_; }
     double dry_hours() const noexcept { return dry_; }
     std::span<const SnowLayers> layers() const noexcept { return cells_; }
@@ -61,10 +74,6 @@ private:
 // ground cover intact, including the residual cover throughout a thaw.
 std::optional<SnowLayers> regional_snow_cover(SnowLayers pack, RegionClimate region,
     bool winter, float winter_reference_high_c, std::uint8_t depth_limit_percent) noexcept;
-
-struct SnowRenderTemperatures {
-    float cover_start, cover_full, depth_start, depth_full;
-};
 
 // Always compose the display map from the original DDS. Do not feed its
 // rendered temperatures back into the next regional weather interval.
