@@ -166,7 +166,8 @@ void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitati
 }
 
 void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const char* caps_path,
-                         SnowRenderTemperatures thresholds, std::span<const std::uint32_t> stock_words) {
+                         SnowRenderTemperatures thresholds, std::span<const std::uint32_t> stock_words,
+                         std::span<const std::uint16_t> elevations = {}, const char* renderer_replay = nullptr) {
     constexpr std::uint64_t root=0x71000000, manager=0x73000000, weather=0x75000000, clock=0x76000000;
     constexpr std::uint64_t map=0x78000000, name=0x79000000, text=0x7a000000;
     constexpr char climate_name[] = "texture/climate_texture_1.dds";
@@ -485,6 +486,92 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         std::cout<<"Native snow sample replay passed: settlement 0/25/50, blended bank, stock thaw, stale rejection.\n";
         std::cout<<"Registered field snow replay passed: stock to Winter accumulation, Summer melt, restart and reload.\n";
     }
+    if (!elevations.empty()) {
+        FieldSnowSession session;
+        RegisteredFieldDay field{{1,2,3,4,5},6,3,1,0};
+        CalendarSettings calendar;
+        calendar.first_season = Season::winter;
+        calendar.season_days = {30,30,30,8};
+        calendar.changeover_days = 4;
+        locate(-10610,-3880);
+        f.put(weather+0x16c,std::array{0.0f,0.0f});
+        std::uint64_t wall = 0;
+        unsigned revision = 1;
+        auto day = [&](unsigned number) {
+            field.day = number;
+            wall += 250;
+            session.update(field,wall,revision,read_calendar(calendar,field.day),stock_words,build,image,
+                           Frame::read,&f,SnowPace::normal,elevations);
+            auto rows = session.texture_rows(resource,revision,wall,stock_words,build,image,Frame::read,&f);
+            check(rows.has_value(),"dry Winter terrain rows missing");
+            return *rows;
+        };
+        auto verify = [&](const NasSnowTextureRows& rows,unsigned x,unsigned z,float cover) {
+            const auto cell = z*climate_side+x;
+            const auto i = (511-z-rows.top)*rows.side+x-rows.left;
+            const auto stock_red = static_cast<std::uint8_t>(stock_words[cell]>>24);
+            const auto red = snow_display_channel(stock_red,{0,cover},thresholds);
+            check((rows.covered[i] ? rows.rgba[i][0] : stock_red)==red,"dry snowline red channel");
+        };
+        day(1);
+        const auto early = day(2);
+        verify(early,123,207,0.10f);
+        verify(early,117,210,0.425f);
+        verify(early,128,200,0.0f);
+        const auto peak = day(4);
+        check(peak.covered.count()==201,"dry Winter omitted eligible cells or changed excluded cells");
+        for (std::size_t i=0;i<peak.rgba.size();++i) {
+            const auto x = static_cast<unsigned>(peak.left+i%peak.side);
+            const auto z = static_cast<unsigned>(511-peak.top-i/peak.side);
+            if (peak.covered[i]) {
+                verify(peak,x,z,1.0f);
+                const auto cx=(static_cast<float>(x)-255.5f)*80, cz=(static_cast<float>(z)-255.5f)*80;
+                const float base = sample_climate_day_high(stock_words,cx,cz).value();
+                const auto sampled = session.snow_sample(map,0x7b000000,revision,wall,stock_words,cx,cz,base,base-24);
+                check(sampled && std::abs(*sampled-(peak.rgba[i][0]*(100.0f/255)-50))<1e-4f,
+                      "dry Winter CPU/GPU snow mismatch");
+            }
+        }
+        const auto late = day(6);
+        verify(late,123,207,0.2f);
+        verify(late,117,210,0.85f);
+        verify(late,128,200,0);
+        const auto spring = day(9);
+        check(spring.covered==peak.covered,"thaw lost the Winter restoration footprint");
+        for (std::size_t i=0;i<spring.rgba.size();++i) {
+            if (!spring.covered[i]) continue;
+            const auto offset = ((spring.top+i/spring.side)*512+spring.left+i%spring.side)*4;
+            check(std::ranges::equal(spring.rgba[i],stock.subspan(128+offset,4)),"Spring retained Winter cover");
+        }
+        calendar.fixed_season = Season::winter;
+        ++revision;
+        check(day(9).rgba==peak.rgba,"fixed dry Winter failed to cover the full area");
+        calendar.fixed_season = Season::summer;
+        ++revision;
+        check(day(9).rgba==spring.rgba,"fixed Summer failed to withdraw blanket");
+        session.clear();
+        locate((140.0f-255.5f)*80,(210.0f-255.5f)*80);
+        check(day(9).covered==peak.covered && day(9).rgba==spring.rgba,
+              "field replacement away from the patch failed to restore stock");
+        calendar.fixed_season.reset();
+        calendar.season_days[3] = 1;
+        ++revision;
+        check(day(1).rgba==peak.rgba,"one-day Winter missed the lowlands");
+        check(std::ranges::none_of(session.history()->layers(),[](auto v){return v.ground_cover || v.depth;}),
+              "dry Winter produced precipitation history");
+        if (renderer_replay) {
+            std::ofstream replay_rows(renderer_replay,std::ios::binary);
+            for (const auto* rows : {&peak,&late,&spring}) {
+                for (std::size_t i=0;i<rows->rgba.size();++i) {
+                    replay_rows.put(rows->covered[i] ? 1 : 0);
+                    replay_rows.write(reinterpret_cast<const char*>(rows->rgba[i].data()),4);
+                }
+            }
+            replay_rows.close();
+            check(replay_rows.good(),"could not save the software-renderer replay");
+        }
+        std::cout<<"Dry Winter blanket passed at 201 cells: elevation changeover, fixed seasons, CPU/render agreement and stock thaw.\n";
+    }
     auto render = [&](unsigned minute) {
         return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();
     };
@@ -548,7 +635,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
 
 int main(int argc,char** argv) {
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
-    check(argc==8,"expected snow fixtures, game root and scratch cache");
+    check(argc>=8 && argc<=10,"expected snow fixtures, game root, scratch cache and optional terrain reference and replay path");
 #else
     check(argc==6,"expected native default quartet, stock DDS, cap map, retained snow and reference DDS");
 #endif
@@ -558,13 +645,22 @@ int main(int argc,char** argv) {
     replay(argv+2,t,storm);
     const auto stock=file(argv[2]);
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
-    const auto inputs = load_nas_water_inputs(argv[6]);
+    auto inputs = load_nas_water_inputs(argv[6]);
     check(inputs && inputs->climate == stock, "current archive climate differs from fixture");
     const auto catalog = NasWaterResources::prepare(argv[7], inputs->pami, inputs->meshinfo, inputs->prefab,
         inputs->climate, nullptr, IceCover::thick, inputs->waterfall ? &*inputs->waterfall : nullptr,
-        inputs->shipyard, inputs->wardrobe, []() noexcept { return std::optional{Season::winter}; });
+        inputs->shipyard, inputs->wardrobe, []() noexcept { return std::optional{Season::winter}; },
+        nullptr, {}, std::move(inputs->elevations));
     check(catalog && catalog->stock_climate_grid().size() == climate_texels, "missing clock-build stock grid");
-    local_weather_route(f, stock, argv[3], t, catalog->stock_climate_grid());
+    const auto elevations = catalog->terrain_elevations();
+    check(elevations.size()==climate_texels,"missing current archive elevations");
+    if (argc>=9) {
+        const auto raw = file(argv[8]);
+        check(raw.size()==climate_texels*2,"terrain reference size");
+        for (std::size_t i=0;i<elevations.size();++i)
+            check(elevations[i]==((raw[2*i] | raw[2*i+1]<<8)*5/2),"terrain elevation decode");
+    }
+    local_weather_route(f, stock, argv[3], t, catalog->stock_climate_grid(), elevations, argc==10 ? argv[9] : nullptr);
     std::cout << "Regional snow replay consumed the clock-build catalog from the private archive.\n";
 #else
     local_weather_route(f,stock,argv[3],t,decode_climate_grid(stock).value());

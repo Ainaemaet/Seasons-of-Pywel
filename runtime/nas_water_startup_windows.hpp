@@ -20,6 +20,7 @@ struct NasWaterArchiveInputs {
     std::optional<NasWaterfallAssets> waterfall;
     NasShipyardArchive shipyard = NasShipyardArchive::unavailable;
     std::vector<std::uint8_t> wardrobe;
+    std::vector<std::uint16_t> elevations; // Whole metres in south-first climate grid order.
 };
 
 // Reads the admitted water assets and the current build's base climate texture.

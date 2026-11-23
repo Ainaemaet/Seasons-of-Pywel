@@ -41,11 +41,19 @@ The named Delesyia Dyehouse is a different site.
 The staged field simulation covers the original 81 Nas cells and 120 more
 around Hernand Castle. The castle's settlement cells allow shallow cover.
 The surrounding four-cell band uses the most restrictive nearby settlement
-limit and reaches full depth in open countryside. Each cell needs its own
-weather observations. The current castle bounds, terrain heights and stock
-climate qualified the extension on build 26776744. Its seven software-rendered
-terrain readbacks and its accumulation and thaw replay are offline evidence.
-Player confirmation of snow at the castle and its approaches is pending.
+limit and reaches full depth in open countryside. Fixed Winter gives all 201
+eligible cells shallow ground cover even in dry weather. In calendar mode,
+the snowline descends from 1,300 metres at the start of Winter and rises again
+near its end. A 200-metre band blends the cover at the snowline. The transition
+takes up to seven days on each side, bounded by the configured changeover and
+half the Winter length. The runtime reads elevations from the game's terrain
+map on build 26776744. Without a matching map it uses observed weather alone.
+
+Local precipitation can add cover and depth. Withdrawing the Winter blanket
+exposes any snow that still has to melt. Where a dry Winter left only the
+blanket, Spring restores the original terrain channel. The field replay and
+software renderer exercise this cycle offline. The appearance at Hernand
+Castle and its approaches still needs confirmation in the game.
 
 On Steam build 26776744 the default surface cover ranges from −5 to −20 °C.
 Deep snow starts below −20 °C and reaches full depth at −30 °C. The regional
@@ -63,7 +71,7 @@ The model estimates weather between consecutive updates in the same cell for
 up to one game minute. On travel, missing readings, or a grid replacement, it
 preserves the pack and starts a new observation. Fresh field selections start
 their own history. The offline Nas-to-Hernand replay covers those boundaries.
-The native candidate reads the field clock and publishes observed cells to
+The native candidate reads the field clock and publishes the resulting cover to
 the terrain texture when the game updates it. Restoring history across
 launches also needs a save identity. The retained writer at
 `bb04fad` used one `snow_depth.map` beside the mod's configuration.

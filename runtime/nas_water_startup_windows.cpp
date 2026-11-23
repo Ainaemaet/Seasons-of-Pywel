@@ -207,22 +207,16 @@ std::vector<std::uint8_t> load_wardrobe(const std::filesystem::path& root, const
     return bytes;
 }
 
-// This archive entry is a single LZ4 block following its 128-byte DDS header.
-// Only the pinned block reaches the decoder. Size and decoded identity are
-// checked independently before the renderer can receive either texture.
-std::vector<std::uint8_t> load_nas_climate_texture(const std::filesystem::path& root, const ArchiveHash& hash)
+// The two climate DDS entries each contain one LZ4 block after the DDS header.
+std::vector<std::uint8_t> load_climate_dds(const std::filesystem::path& root, const ArchiveHash& hash,
+    const ArchiveWindow& data, std::size_t header, std::string_view decoded_sha)
 {
-    const ArchiveWindow index{L"0002\\0.pamt", 0, 7459,
-        "f257bf586aaebaac1f0bf89818959c224218752779ae80d668e136a56c7c50a3"};
-    const ArchiveWindow data{L"0002\\0.paz", 1716240, 708682,
-        "5a2d6db70c72483ab0db2ffafdde437659238356aae3d814459c2fdb1af721d5"};
-    if (!read_window(root, index, hash)) return {};
     const auto block = read_window(root, data, hash);
-    if (!block) return {};
-    std::vector<std::uint8_t> dds(climate_dds_bytes);
-    std::copy_n(block->begin(), 128, dds.begin());
+    if (!block || block->size() <= header) return {};
+    std::vector<std::uint8_t> dds(header + 4 * climate_texels);
+    std::copy_n(block->begin(), header, dds.begin());
     std::fill(dds.begin() + 32, dds.begin() + 48, std::uint8_t{0});
-    std::size_t from = 128, written = 128;
+    std::size_t from = header, written = header;
     const auto length = [&](unsigned nibble) {
         std::size_t count = nibble;
         if (nibble == 15) {
@@ -246,14 +240,34 @@ std::vector<std::uint8_t> load_nas_climate_texture(const std::filesystem::path& 
         const std::size_t offset = (*block)[from] | ((*block)[from + 1] << 8);
         from += 2;
         const auto match = length(token & 15) + 4;
-        if (!offset || offset > written - 128 || match > dds.size() - written) return {};
+        if (!offset || offset > written - header || match > dds.size() - written) return {};
         for (std::size_t i = 0; i < match; ++i, ++written) dds[written] = dds[written - offset];
     }
-    if (written != dds.size()
-        || !hash.matches(dds, "a58a5ecf8e2633eac561b8449a2913847d7ecb55fec0c087fd1ff161294ac707")) {
+    if (written != dds.size() || !hash.matches(dds, decoded_sha)) {
         return {};
     }
     return dds;
+}
+
+void load_field_climate(const std::filesystem::path& root, const ArchiveHash& hash, NasWaterArchiveInputs& inputs)
+{
+    const ArchiveWindow index{L"0002/0.pamt", 0, 7459, "f257bf586aaebaac1f0bf89818959c224218752779ae80d668e136a56c7c50a3"};
+    if (!read_window(root, index, hash)) return;
+    inputs.climate = load_climate_dds(root, hash, {L"0002/0.paz", 1716240, 708682,
+        "5a2d6db70c72483ab0db2ffafdde437659238356aae3d814459c2fdb1af721d5"}, 128,
+        "a58a5ecf8e2633eac561b8449a2913847d7ecb55fec0c087fd1ff161294ac707");
+    const auto height = load_climate_dds(root, hash, {L"0002/0.paz", 2424928, 195194,
+        "0312abd1900855597c6e4d18d4ab7e67b1b1d02de8ffa41d5f8dd9405e1356a4"}, 148,
+        "0dc1a88c4625deb88dfa39f2db6b5c70615cb2b8f65485dea95b2925dc3400f1");
+    if (height.empty()) return;
+    inputs.elevations.resize(climate_texels);
+    for (std::size_t z = 0; z < climate_side; ++z) {
+        for (std::size_t x = 0; x < climate_side; ++x) {
+            const auto offset = 148 + 4 * ((climate_side - 1 - z) * climate_side + x);
+            const auto word = native_bytes::value_at<std::uint32_t>(height, offset);
+            inputs.elevations[z * climate_side + x] = static_cast<std::uint16_t>(((word >> 20) & 1023u) * 5 / 2);
+        }
+    }
 }
 
 using ChaChaState = std::array<std::uint32_t, 16>;
@@ -341,7 +355,7 @@ std::optional<NasWaterArchiveInputs> load_nas_water_inputs(const std::filesystem
     }
     NasWaterArchiveInputs inputs{std::move(*pami), std::move(*meshinfo), std::move(*prefab), {}, {}};
     if (profile == archive_profiles.end() - 1) {
-        inputs.climate = load_nas_climate_texture(game_root, hash);
+        load_field_climate(game_root, hash, inputs);
         inputs.waterfall = load_nas_waterfall(game_root, hash);
         inputs.shipyard = identify_nas_shipyard(game_root, hash);
         inputs.wardrobe = load_wardrobe(game_root, hash);
@@ -366,7 +380,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
                                         WardrobeSeason wardrobe_season, NasWaterfallSelection waterfall_selection) noexcept
 {
     try {
-        const auto inputs = load_nas_water_inputs(game_root);
+        auto inputs = load_nas_water_inputs(game_root);
         if (!inputs) {
             return "local archives refused";
         }
@@ -374,7 +388,7 @@ std::string_view start_nas_water_reader(const std::filesystem::path& game_root, 
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, winter_for_texture, ice,
             inputs->waterfall ? &*inputs->waterfall : nullptr, inputs->shipyard, inputs->wardrobe, wardrobe_season,
             waterfall_selection, wardrobe_season && !inputs->wardrobe.empty()
-                ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{});
+                ? load_wardrobe_exclusions(game_root / L"bin64") : WardrobeExclusions{}, std::move(inputs->elevations));
         if (!resources) {
             return "paired resource cache refused";
         }

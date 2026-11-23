@@ -57,7 +57,8 @@ public:
         bool (*winter_for_texture)() noexcept = nullptr, NasWaterStartupIce ice = IceCover::open,
         const NasWaterfallAssets* waterfall = nullptr, NasShipyardArchive shipyard = NasShipyardArchive::unavailable,
         std::span<const std::uint8_t> wardrobe = {}, WardrobeSeason wardrobe_season = nullptr,
-        NasWaterfallSelection waterfall_selection = nullptr, const WardrobeExclusions& exclusions = {});
+        NasWaterfallSelection waterfall_selection = nullptr, const WardrobeExclusions& exclusions = {},
+        std::vector<std::uint16_t> elevations = {});
 
     NasWaterResources(const NasWaterResources&) = delete;
     NasWaterResources& operator=(const NasWaterResources&) = delete;
@@ -77,6 +78,7 @@ public:
     int startup_ice_mode() const noexcept { return startup_ice_mode_; }
     // Decoded once from the verified archive, before preparing the Winter variant.
     std::span<const std::uint32_t> stock_climate_grid() const noexcept { return climate_grids_[0]; }
+    std::span<const std::uint16_t> terrain_elevations() const noexcept { return elevations_; }
     std::optional<IceCover> authored_fishing_cover() const noexcept {
         if (startup_ice_from_climate_ || startup_surface_) return static_cast<IceCover>(startup_ice_mode_);
         return {};
@@ -173,6 +175,7 @@ private:
     mutable std::atomic<int> last_waterfall_root_{-1}; // -1 before the first level request
     mutable std::atomic<unsigned> waterfall_dependencies_{0};
     std::array<std::vector<std::uint32_t>, 2> climate_grids_;
+    std::vector<std::uint16_t> elevations_;
     bool (*winter_for_texture_)() noexcept = nullptr;
     mutable std::atomic<int> last_climate_{-1};
     int startup_ice_mode_ = 0;

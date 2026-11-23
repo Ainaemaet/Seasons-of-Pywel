@@ -393,7 +393,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
     bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
     NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
-    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions)
+    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions, std::vector<std::uint16_t> elevations)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -408,6 +408,7 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     catalog->shipyard_ = shipyard;
+    if (elevations.size() == climate_texels) catalog->elevations_ = std::move(elevations);
     const auto* fixed_ice = std::get_if<IceCover>(&ice);
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
     // The field clock and snow renderer use the original grid even when the

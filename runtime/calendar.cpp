@@ -61,7 +61,7 @@ std::optional<SeasonReading> read_calendar(
             : static_cast<float>(std::min(day, transition_days)) / static_cast<float>(transition_days);
         const float shift = std::lerp(seasonal_shift_c[previous], seasonal_shift_c[current], weight);
         return SeasonReading{static_cast<Season>(current), static_cast<Season>(previous),
-                             SeasonDay{day, length}, weight, shift};
+                             SeasonDay{day, length, transition_days}, weight, shift};
     }
     return std::nullopt;
 }

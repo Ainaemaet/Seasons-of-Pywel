@@ -26,6 +26,7 @@ struct CalendarSettings {
 struct SeasonDay {
     unsigned number;
     unsigned length;
+    unsigned changeover_days = 0;
 };
 
 struct SeasonReading {

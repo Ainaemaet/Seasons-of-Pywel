@@ -41,7 +41,7 @@ public:
     bool update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t calendar_revision,
         const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
         AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context,
-        SnowPace pace = SnowPace::normal);
+        SnowPace pace = SnowPace::normal, std::span<const std::uint16_t> elevations = {});
     const RegionalSnow* history() const noexcept { return history_ ? &*history_ : nullptr; }
     std::optional<FieldClockInstant> sample_time() const noexcept { return sample_time_; }
     const std::optional<NasSnowPosition>& position_sample() const noexcept { return position_; }
@@ -59,6 +59,7 @@ private:
     std::optional<FieldClockInstant> sample_time_;
     std::uint64_t generation_{}, last_frame_ms_{}, last_sample_ms_{}, ordinal_{}, revision_{};
     std::bitset<NasSnowTextureRows::cells> observed_;
+    std::bitset<NasSnowTextureRows::cells> blanket_, blanket_footprint_;
     std::array<std::uint8_t, NasSnowTextureRows::cells> display_{};
     ActiveWeatherLayer display_world_{};
     std::uint64_t display_map_{}, display_words_{};

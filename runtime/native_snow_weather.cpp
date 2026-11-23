@@ -72,6 +72,19 @@ float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonRead
     return apply_season_to_day_high(high, season, center) ? high : std::numeric_limits<float>::quiet_NaN();
 }
 
+float winter_blanket(const SeasonReading& season, std::uint16_t elevation) noexcept {
+    if (season.season != Season::winter) return 0;
+    if (!season.day) return 1;
+    const auto& day = *season.day;
+    const auto window = std::min({7u, day.changeover_days, day.length / 2});
+    const float cover = std::max(0.3f, season.changeover);
+    if (!window) return cover;
+    const unsigned edge = std::min(day.number, day.length - day.number);
+    if (edge >= window) return cover;
+    const float line = 1300.0f * (1.0f - static_cast<float>(edge) / window);
+    return cover * std::clamp((elevation - line + 100.0f) / 200.0f, 0.0f, 1.0f);
+}
+
 std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate,
     std::array<float,2>* xz = nullptr) noexcept {
     const auto world = read_steam_26776744_weather_layer(image, reader.read, reader.context);
@@ -163,12 +176,16 @@ void FieldSnowSession::clear() noexcept {
     history_.reset();
     ordinal_ = 0;
     observed_.reset();
+    blanket_.reset();
+    // The game may reuse its terrain texture across field resets. Keep the
+    // footprint so the next valid field can restore those pixels from stock.
     display_map_ = display_words_ = 0;
 }
 
 bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
     const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
-    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, SnowPace pace) {
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, SnowPace pace,
+    std::span<const std::uint16_t> elevations) {
     if (field_ && (field_->route != field.route || field_->field_index != field.field_index
         || field_->registration != field.registration || wall_ms - last_frame_ms_ > 500
         || field.day < field_->day
@@ -199,18 +216,29 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     }
     if (revision_ != revision) ++ordinal_; // Never attribute old weather to a newly selected season.
     revision_ = revision;
-    if (!history_ && observation) history_ = RegionalSnow::start(*time, 0);
+    const bool terrain_known = elevations.size() == climate_texels;
+    if (!history_ && (observation || (f && terrain_known && (season->season == Season::winter || blanket_footprint_.any()))))
+        history_ = RegionalSnow::start(*time, 0);
     if (history_ && history_->observe_local(*time, ++ordinal_, observation, pace) && f && season
         && std::isfinite(season->temperature_shift_c)) {
         if (observation) observed_.set(*snow_patch_cell(observation->cell));
         if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {
+            blanket_.reset();
             for (std::size_t i = 0; i < display_.size(); ++i) {
-                if (!observed_[i]) continue;
+                if (depth_caps[i] > 100) continue;
                 const auto cell = (TerrainRows::south + i / TerrainRows::side) * climate_side
                     + TerrainRows::left + i % TerrainRows::side;
-                const auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
+                const float baseline = terrain_known ? winter_blanket(*season, elevations[cell]) : 0;
+                if (baseline > 0) {
+                    blanket_.set(i);
+                    blanket_footprint_.set(i);
+                }
+                if (!observed_[i] && !blanket_footprint_[i]) continue;
+                auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
                     season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), depth_caps[i]);
                 if (!layers) continue;
+                // Baseline winter cover follows the calendar. Only actual snowfall feeds the weather history.
+                layers->ground_cover = std::max(layers->ground_cover, baseline);
                 display_[i] = snow_display_channel(static_cast<std::uint8_t>(stock[cell] >> 24), *layers, *thresholds);
             }
             display_map_ = f->map;
@@ -239,7 +267,7 @@ std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint6
     for (std::size_t i = 0; i < correction.size(); ++i) {
         const auto cell = footprint->rows[i/2] + i%2;
         const auto local = snow_patch_cell(cell);
-        if (local && observed_[*local]) {
+        if (local && (observed_[*local] || blanket_[*local])) {
             correction[i] = (static_cast<float>(display_[*local]) - static_cast<float>(stock[cell] >> 24)) * (100.0f / 255.0f);
             observed = true;
         } else {
@@ -255,7 +283,7 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
     std::uint64_t image, NativeRangeReader read, void* context) const noexcept {
     if (!owned_resource || !display_map_ || !display_words_ || revision != revision_
         || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
-        || observed_.none()) return {};
+        || (observed_.none() && blanket_footprint_.none())) return {};
     const auto target = read_resident_climate_texture(build,image,read,context);
     if (!target || target->resource != owned_resource || target->world != display_world_) return {};
     const auto weather = stable_weather(build,image,read,context,true);
@@ -263,7 +291,7 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
         || weather->map != display_map_ || weather->words != display_words_) return {};
     NasSnowTextureRows rows{};
     for (std::size_t i = 0; i < rows.rgba.size(); ++i) {
-        if (!observed_[i]) continue;
+        if (!observed_[i] && !blanket_footprint_[i]) continue;
         const auto col = i % rows.side;
         const auto output = (rows.side - 1 - i / rows.side) * rows.side + col;
         const auto file_row = rows.top + output / rows.side;
