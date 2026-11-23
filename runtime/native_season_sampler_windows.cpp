@@ -258,6 +258,22 @@ bool fixed_winter_texture_requested() noexcept
     return calendar_profile_saves().fixed_winter_or(startup_settings && startup_settings->fixed_season == Season::winter);
 }
 
+std::optional<Season> current_npc_schedule_season() noexcept
+{
+    if (installation.load(std::memory_order_acquire) == NativeSeasonInstallation::unavailable) return {};
+    try {
+        const auto& selected = current_selection();
+        // A concurrent profile save can make try_read_after temporarily miss
+        // the new settings. Allow the normal schedule during that interval.
+        if (selected.reading && selected.revision == calendar_profile_saves().revision()) {
+            return selected.reading->season;
+        }
+    } catch (...) {
+        // Field clock and calendar state are optional to an NPC decision.
+    }
+    return {};
+}
+
 int last_nas_climate_texture_request() noexcept
 {
 #ifdef PYWEL_NAS_WATER_READER

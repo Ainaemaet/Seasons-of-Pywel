@@ -26,6 +26,16 @@ struct AnglerPlacementSelection {
     std::array<std::uint8_t, 2> placed;
 };
 
+struct NasFishingConditions {
+    std::optional<Season> season;
+    std::optional<IceCover> pool_ice;
+
+    bool winter_ice() const noexcept {
+        return season == Season::winter && pool_ice && valid_ice_cover(*pool_ice)
+            && *pool_ice != IceCover::open;
+    }
+};
+
 namespace detail {
 // The game supplies its own eligibility result, the selected point, and the
 // actor position (resident) or proposed spawn position (fresh placement).
@@ -34,8 +44,7 @@ inline bool allow_nas_angler_assignment(
     bool game_allows, AnglerScheduleCheck check, const AnglerSchedulePoint& point,
     std::array<float, 3> world, std::optional<Season> season, std::optional<IceCover> pool_ice) noexcept
 {
-    if (!game_allows || season != Season::winter || !pool_ice || !valid_ice_cover(*pool_ice)
-        || *pool_ice == IceCover::open || point.schedule_key != 0x97669a74u
+    if (!game_allows || !NasFishingConditions{season, pool_ice}.winter_ice() || point.schedule_key != 0x97669a74u
         || point.point_type != 0 || !point.action || point.category_keys.size() > 32
         || std::ranges::find(point.category_keys, 0x75cc7cceu) == point.category_keys.end()) {
         return game_allows;

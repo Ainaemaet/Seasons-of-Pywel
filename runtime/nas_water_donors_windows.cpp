@@ -903,6 +903,24 @@ Function target(const NativeNasWaterEntry& entry) noexcept
 
 }  // namespace
 
+std::optional<IceCover> current_nas_fishing_cover() noexcept
+{
+    const auto* resources = current_nas_water_resources();
+    if (!resources || foreign_shutdown.load(std::memory_order_acquire)) return {};
+    // Authored ice is selected for the whole launch, including NPC placement
+    // before the renderer opens the surface. Saving a draft cannot thaw it.
+    if (const auto cover = resources->authored_fishing_cover()) return cover;
+    const auto state = cycle.load(std::memory_order_acquire);
+    if (state == Cycle::idle || state == Cycle::thawed) return IceCover::open;
+    if (state == Cycle::frozen) {
+        const int mode = static_cast<int>(applied_choice.load(std::memory_order_relaxed));
+        if (nas_water_ice_mode(mode) && cycle.load(std::memory_order_acquire) == state) {
+            return static_cast<IceCover>(mode);
+        }
+    }
+    return {};
+}
+
 const char* nas_water_profile_status() noexcept
 {
     if (const auto* resources = published_climate_catalog();

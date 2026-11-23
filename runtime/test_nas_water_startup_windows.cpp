@@ -22,6 +22,43 @@ std::vector<std::uint8_t> read(const std::filesystem::path& path)
 bool winter = false;
 bool requested_winter() noexcept { return winter; }
 
+bool check_fishing_verdicts(const pywel::NasWaterResources& catalog, pywel::NasShipyardRow row,
+                            const pywel::AnglerSchedulePoint& loaded, bool fishing)
+{
+    using namespace pywel;
+    const auto assignment = catalog.capture_angler_assignment(row, loaded);
+    constexpr NasFishingConditions cold{Season::winter, IceCover::thick};
+    constexpr NasFishingConditions thaw{Season::winter, IceCover::open};
+    constexpr NasFishingConditions spring{Season::spring, IceCover::thick};
+    constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
+    constexpr AnglerPlacementSelection ordinary{1,{0,0},{0,0}};
+    constexpr std::uint64_t allowed_resident = 0x867543bcab329e00ull;
+    constexpr std::uint64_t allowed_placement = allowed_resident + 1;
+    for (unsigned i = 0; i < row.point_count; ++i) {
+        const auto slot = static_cast<std::uint8_t>(i);
+        const AnglerPlacementSelection selection{1,{slot,0},{slot,0}};
+        const bool block = fishing && slot == 0;
+        if (assignment.resident_result(allowed_resident,slot,bank,cold,cold) != (block ? allowed_placement : allowed_resident)
+            || assignment.placement_result(allowed_placement,selection,bank,cold) != (block ? allowed_resident : allowed_placement)) {
+            return false;
+        }
+    }
+    for (const auto changed : {thaw, spring, NasFishingConditions{}}) {
+        if (assignment.resident_result(allowed_resident,0,bank,cold,changed) != allowed_resident
+            || assignment.resident_result(allowed_resident,0,bank,changed,cold) != allowed_resident
+            || assignment.placement_result(allowed_placement,ordinary,bank,changed) != allowed_placement) return false;
+    }
+    // The caller branches on AL. The mod only overrides the two verified
+    // ordinary verdicts, and preserves every bit in all other results.
+    for (const auto original : {allowed_resident + 2, allowed_resident + 255}) {
+        if (assignment.resident_result(original,0,bank,cold,cold) != original
+            || assignment.placement_result(original,ordinary,bank,cold) != original) return false;
+    }
+    return assignment.placement_result(allowed_resident,ordinary,bank,cold) == allowed_resident
+        && assignment.resident_result(allowed_placement,0,bank,cold,cold) == allowed_placement
+        && assignment.placement_result(allowed_placement,{1,{0,0},{1,0}},bank,cold) == allowed_placement;
+}
+
 bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasWaterResources& fallback,
                     const std::filesystem::path& expected_rows)
 {
@@ -32,14 +69,26 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
     constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
     NasShipyardRow row{0x97669a74u,0,0,0};
     std::uint32_t action;
+    constexpr std::array<std::uint32_t,1> rod{0x75cc7cceu};
     while (file >> row.handle >> row.index >> row.point_count >> action) {
         if (row.index >= seen.size() || seen[row.index] || !row.point_count || row.point_count > 255) return false;
         seen[row.index] = true;
         const auto points = available.angler_points(row);
         if (!fallback.angler_points(row).empty() || points.size() != (action ? 1u : 0u)) return false;
+        AnglerSchedulePoint loaded{row.schedule_key,0,action,rod};
+        if (!check_fishing_verdicts(available,row,loaded,action != 0)
+            || !check_fishing_verdicts(fallback,row,loaded,false)) return false;
         if (action) {
             ++tagged;
             if (points.front().action != action) return false;
+            auto changed = loaded;
+            changed.action ^= 1;
+            if (!check_fishing_verdicts(available,row,changed,false)) return false;
+            changed = loaded;
+            changed.point_type = 6;
+            if (!check_fishing_verdicts(available,row,changed,false)) return false;
+            loaded.category_keys = {};
+            if (!check_fishing_verdicts(available,row,loaded,false)) return false;
         }
         for (unsigned i = 0; i < row.point_count; ++i) {
             const auto slot = static_cast<std::uint8_t>(i);
@@ -65,6 +114,10 @@ bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem
     };
     const auto matches = [](const NasWaterResources& catalog, IceCover expected) {
         if (catalog.startup_ice_mode() != static_cast<int>(expected)) return false;
+        const auto authored = catalog.authored_fishing_cover();
+        if (expected != IceCover::open || catalog.startup_ice_from_climate()) {
+            if (authored != expected) return false;
+        } else if (authored) return false;
         const auto* surface = catalog.resolve(nas_water_original_path);
         if (expected == IceCover::open) return !surface;
         const auto* family = catalog.pami_family(static_cast<int>(expected));
@@ -249,6 +302,7 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
         std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
+        std::puts("Verified resident and placement return polarity, concurrent thaw, opaque return bits and loaded schedule overrides.");
     }
 
     const auto wrong = scratch / L"changed-index";

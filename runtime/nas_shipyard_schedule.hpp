@@ -50,4 +50,52 @@ inline std::span<const AnglerSchedulePoint> nas_shipyard_fishing_points(
     return {};
 }
 
+// Capture before the game's assignment call. The stored span refers only to
+// our immutable archive table. A loaded point changed by another mod passes
+// through even if its shipyard row and slot are still the same.
+class NasShipyardAssignment {
+public:
+    NasShipyardAssignment(NasShipyardArchive archive, NasShipyardRow row,
+                          const AnglerSchedulePoint& loaded_first) noexcept
+    {
+        const auto known = nas_shipyard_fishing_points(archive, row);
+        if (known.empty()) return;
+        const auto& first = known.front();
+        if (loaded_first.schedule_key == first.schedule_key && loaded_first.action == first.action
+            && loaded_first.point_type == first.point_type
+            && std::ranges::equal(loaded_first.category_keys, first.category_keys)) {
+            points_ = known;
+        }
+    }
+
+    // The resident scheduler returns zero for an available candidate. The
+    // actor and point may be released by the native call. Position and slot
+    // are copied on entry and only the local conditions are sampled again.
+    std::uint64_t resident_result(std::uint64_t original, std::uint8_t selected,
+                                 std::array<float, 3> position, NasFishingConditions before,
+                                 NasFishingConditions after) const noexcept
+    {
+        if ((original & 0xffu) != 0 || !before.winter_ice()
+            || allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice)) {
+            return original;
+        }
+        return original | 1u;
+    }
+
+    // Fresh placement returns one on ordinary success. Keep all opaque
+    // return bits and the stock failure verdict for an unqualified output.
+    std::uint64_t placement_result(std::uint64_t original, AnglerPlacementSelection selection,
+                                  std::array<float, 3> position, NasFishingConditions current) const noexcept
+    {
+        if ((original & 0xffu) != 1 || allow_nas_angler_placement(true, selection, points_, position,
+                                                                 current.season, current.pool_ice)) {
+            return original;
+        }
+        return original & ~std::uint64_t{0xff};
+    }
+
+private:
+    std::span<const AnglerSchedulePoint> points_{};
+};
+
 }  // namespace pywel
