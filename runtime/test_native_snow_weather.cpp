@@ -174,6 +174,28 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
     put(0x38,512u); put(0x3c,512u);
     f.put(root,image+0x61a2a28); f.put(manager+0xd8,map);
     f.put(map,object); f.put(name,text); f.put(text,climate_name);
+    constexpr std::uint64_t named_reference=image+0x757bcc0, outer=0x80000000, inner=0x81000000, resource=0x82000000;
+    std::array<std::uint8_t,0x38> ref{}, owner{};
+    std::array<std::uint8_t,0x108> graphics{};
+    const auto pointer = [](auto& bytes, std::size_t offset, std::uint64_t value) {
+        std::memcpy(bytes.data()+offset,&value,sizeof(value));
+    };
+    pointer(ref,0,image+0x60763e8);
+    pointer(ref,0x28,name); pointer(ref,0x30,outer); pointer(owner,0x30,inner);
+    pointer(graphics,0,image+0x61b4bc8); pointer(graphics,0x10,outer);
+    pointer(graphics,0x100,resource); graphics[0xae]=1;
+    f.put(named_reference,ref); f.put(outer,owner); f.put(inner,graphics);
+    auto named = [&]{ return read_resident_climate_texture(build,image,Frame::read,&f); };
+    check(named()==ResidentClimateTexture{name,text,outer,inner,resource},"named terrain resource route");
+    for (const auto [address,offset] : std::array<std::pair<std::uint64_t,std::size_t>,7>{{
+        {named_reference,0},{named_reference,0x28},{named_reference,0x30},{outer,0x30},{inner,0},{inner,0x10},{inner,0xae}}}) {
+        f.blocks[address][offset]^=1;
+        check(!named(),"invalid or incomplete terrain texture accepted");
+        f.blocks[address][offset]^=1;
+    }
+    f.change_on_second=inner; f.reads=0; f.change_byte=0x100;
+    check(!named(),"terrain resource replaced during capture");
+    f.change_on_second=0;
     f.put(weather+0x128,std::uint8_t{1}); f.put(manager+0x31,std::uint8_t{0});
     f.put(weather+0x16c,std::array{1.0f,0.5f});
     auto locate = [&](float x, float z) { f.put(clock+0xc8,std::array{x,125.0f,z}); };
@@ -241,6 +263,22 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
             return session.snow_sample(map,backing,rev,wall,stock_words,x,z,base+0.75f,base+0.75f+seasonal_offset);
         };
         const auto cooked = sample_climate_day_high(covered->cpu_words,cx,cz).value();
+        const auto texture = [&](std::uint64_t wall) {
+            return session.texture_rows(resource,revision,wall,stock_words,build,image,Frame::read,&f);
+        };
+        const auto verify_pixel = [&](const NasSnowTextureRows& patch, unsigned col, unsigned cpu_row,
+                                      std::span<const std::uint8_t> rgba) {
+            const auto file_row = climate_side-1-cpu_row;
+            const auto idx = (file_row-patch.top)*patch.side+col-patch.left;
+            check(patch.covered.count()==1 && patch.covered[idx]
+                  && std::ranges::equal(patch.rgba[idx],rgba.subspan((file_row*512+col)*4,4)),
+                  "render patch touched a neighbor, wrong row or climate channel");
+        };
+        verify_pixel(texture(30250).value(),128,200,covered->rgba_rows);
+        check(!texture(30751) && !session.texture_rows(resource+8,revision,30250,stock_words,build,image,Frame::read,&f),
+              "stale or foreign destination received snow rows");
+        put(0x18,storage+8); f.put(map,object);
+        check(!texture(30250),"reallocated CPU map received old terrain rows"); put(0x18,storage); f.put(map,object);
         check(std::abs(query(cx,cz,30250,revision,storage,-10).value()-cooked-0.75f)<1e-4f,
               "cover or depth sample disagreed with the DDS texel at a zero-depth settlement");
         const auto halfway = sample_climate_day_high(covered->cpu_words,cx+40,cz).value();
@@ -273,6 +311,7 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
         check(session.sample_time()->field() != rewound,"unobserved frame gap retained potential old save");
         frame(53754,86400000,stock_words);
         check(!session.history() && !session.sample_time(),"invalid clock retained field history");
+        check(!texture(53754),"retired field produced a terrain patch");
         check(!query(cx,cz,53754,revision,storage,-10),"retired field kept its snow presentation");
         // Exercise settlement fringes against the full-map transfer using the authentic caps.
         for (const unsigned col : {129u,130u}) {
@@ -289,6 +328,7 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
             const auto output = session.history()->prepare_transfer(*session.sample_time(),stock,original,regions,
                 caps,reference,true,thresholds);
             const auto red = output->rgba_rows[(311*512+col)*4];
+            verify_pixel(texture(90000).value(),col,200,output->rgba_rows);
             check(caps[cell]==(col==129?25:50) && red==(output->cpu_words[cell]>>24)
                   && std::abs(query(east,cz,90000,revision,storage,-10).value()-0.75f-
                       sample_climate_day_high(output->cpu_words,east,cz).value())<1e-4f,"settlement fringe sample");
@@ -297,11 +337,31 @@ void local_weather_route(Frame& f, const char* stock_path, const char* caps_path
             ++revision;
             for (unsigned m=121; m<=700; ++m) frame(60000+m*250,m*60000,stock_words);
             const float stock_high = sample_climate_day_high(stock_words,east,cz).value();
+            verify_pixel(texture(235000).value(),col,200,std::span(stock).subspan(128));
             check(session.history()->layers()[cell].ground_cover==0
                   && std::abs(query(east,cz,235000,revision,storage,4).value()-stock_high-0.75f)<1e-4f,
                   "complete Summer thaw retained a display adjustment");
             session.clear();
         }
+        // Asymmetric rows detect a transpose or vertical mirror at the Nas boundary.
+        locate(cx,(196.0f-255.5f)*80);
+        frame(260000,0,stock_words);
+        verify_pixel(texture(260000).value(),128,196,std::span(stock).subspan(128));
+        locate(cx,(204.0f-255.5f)*80);
+        frame(260250,60000,stock_words);
+        const auto sparse=texture(260250).value();
+        check(sparse.covered.count()==2,"travel filled unobserved cells between banks");
+        for (const unsigned row : {196u,204u}) {
+            const auto y=511u-row;
+            const auto index=(y-sparse.top)*sparse.side+128-sparse.left;
+            check(sparse.covered[index] && std::ranges::equal(sparse.rgba[index],
+                std::span(stock).subspan(128+(y*512+128)*4,4)), "disconnected snow rows lost their terrain coordinates");
+        }
+        f.blocks[text][0]='x';
+        check(!texture(260250),"another named texture received the terrain patch");
+        f.put(text,climate_name);
+        session.clear();
+        std::cout<<"Named Nas terrain resource and sparse RGBA rows passed: owner replacement, boundaries and thaw.\n";
         std::cout<<"Native snow sample replay passed: settlement 0/25/50, blended bank, stock thaw, stale rejection.\n";
         std::cout<<"Registered field snow replay passed: stock to Winter accumulation, Summer melt, restart and reload.\n";
     }

@@ -14,6 +14,14 @@ struct WorldClimateGridLayout {
     std::uint64_t words;
     float spacing_x, spacing_z;
 };
+// Borrowed identities from the game's named reference. The graphics consumer
+// must already own any D3D12 resource it compares with this observation.
+struct ResidentClimateTexture {
+    std::uint64_t name, text, owner, graphics, resource;
+    bool operator==(const ResidentClimateTexture&) const = default;
+};
+std::optional<ResidentClimateTexture> read_resident_climate_texture(
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept;
 bool is_steam_26776744_world_climate_grid(
     std::uint64_t image, std::uint64_t grid, NativeRangeReader read, void* context,
     WorldClimateGridLayout* layout = nullptr) noexcept;

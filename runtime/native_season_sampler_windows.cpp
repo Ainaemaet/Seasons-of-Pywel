@@ -282,6 +282,24 @@ bool install_hook(void* entry, void* detour, std::atomic<Callback>& original) no
 
 }  // namespace
 
+#ifdef PYWEL_REGIONAL_SNOW
+std::optional<NasSnowTextureRows> copy_nas_snow_texture_rows(std::uint64_t owned_resource) noexcept
+{
+    if (!owned_resource || installation.load(std::memory_order_acquire) != NativeSeasonInstallation::fixed_and_automatic)
+        return {};
+    const auto* catalog = published_climate_catalog();
+    if (!catalog) return {};
+    const auto revision = calendar_profile_saves().revision();
+    const std::unique_lock lock(field_day_mutex, std::try_to_lock);
+    if (!lock || !field_day) return {};
+    const auto result = field_snow.texture_rows(owned_resource, revision, GetTickCount64(), catalog->stock_climate_grid(),
+        AlmanacGameBuild::steam_26776744, image_base, read_process_bytes, nullptr);
+    return result && revision == calendar_profile_saves().revision()
+        && is_current_steam_26776744_field(image_base, field_day->day, read_process_bytes, nullptr)
+        ? result : std::nullopt;
+}
+#endif
+
 NativeSeasonInstallation install_native_season_sampler(
     AlmanacGameBuild build, const std::optional<CalendarSettings>& startup) noexcept
 {

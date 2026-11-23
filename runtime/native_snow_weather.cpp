@@ -229,4 +229,28 @@ std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint6
     return std::clamp(uncooled + footprint->interpolate(correction), -50.0f, 50.0f);
 }
 
+std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t owned_resource, std::uint64_t revision,
+    std::uint64_t wall_ms, std::span<const std::uint32_t> stock, AlmanacGameBuild build,
+    std::uint64_t image, NativeRangeReader read, void* context) const noexcept {
+    if (!owned_resource || !display_map_ || !display_words_ || revision != revision_
+        || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
+        || observed_.none()) return {};
+    const auto target = read_resident_climate_texture(build,image,read,context);
+    if (!target || target->resource != owned_resource) return {};
+    const auto weather = stable_weather(build,image,read,context,true);
+    if (!weather || weather->map != display_map_ || weather->words != display_words_) return {};
+    NasSnowTextureRows rows{};
+    for (std::size_t i = 0; i < rows.rgba.size(); ++i) {
+        if (!observed_[i]) continue;
+        const auto col = i % rows.side;
+        const auto output = (rows.side - 1 - i / rows.side) * rows.side + col;
+        const auto file_row = rows.top + output / rows.side;
+        const auto word = stock[(climate_side-1-file_row)*climate_side + rows.left + col];
+        rows.covered.set(output);
+        rows.rgba[output] = {display_[i], static_cast<std::uint8_t>(word>>16),
+                             static_cast<std::uint8_t>(word>>8), static_cast<std::uint8_t>(word)};
+    }
+    return read_resident_climate_texture(build,image,read,context) == target ? std::optional{rows} : std::nullopt;
+}
+
 } // namespace pywel

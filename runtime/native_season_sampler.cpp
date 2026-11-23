@@ -18,6 +18,17 @@ bool copy(NativeRangeReader read, void* context, std::uint64_t address, std::spa
         && read(context, address, bytes) == bytes.size();
 }
 
+std::optional<std::uint64_t> named_path(std::uint64_t name, NativeRangeReader read, void* context) noexcept
+{
+    std::array<std::uint8_t, 8> string{};
+    std::array<std::uint8_t, climate_path.size() + 1> path{};
+    if (!copy(read, context, name, string)) return {};
+    const auto text = native_bytes::value_at<std::uint64_t>(string, 0);
+    if (!copy(read, context, text, path) || path.back() != 0
+        || !std::ranges::equal(climate_path, std::span(path).first(climate_path.size()))) return {};
+    return text;
+}
+
 }  // namespace
 
 bool matches_steam_26776744_climate_sampler(std::uint64_t image, NativeRangeReader read, void* context) noexcept
@@ -69,15 +80,37 @@ bool is_steam_26776744_world_climate_grid(
         return false;
     }
 
-    std::array<std::uint8_t, 8> string{};
-    std::array<std::uint8_t, climate_path.size() + 1> path{};
-    const bool named = copy(read, context, value_at<std::uint64_t>(object, 0x28), string)
-        && copy(read, context, value_at<std::uint64_t>(string, 0), path)
-        && path.back() == 0 && std::ranges::equal(climate_path, std::span(path).first(climate_path.size()));
+    const bool named = named_path(value_at<std::uint64_t>(object, 0x28), read, context).has_value();
     if (named && layout) {
         *layout = {value_at<std::uint64_t>(object, 0x18), value_at<float>(object, 0x30), value_at<float>(object, 0x34)};
     }
     return named;
+}
+
+std::optional<ResidentClimateTexture> read_resident_climate_texture(
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    using native_bytes::value_at;
+    constexpr std::uint64_t reference = 0x757bcc0;
+    if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX-reference) return {};
+    const auto capture = [&]() -> std::optional<ResidentClimateTexture> {
+        std::array<std::uint8_t, 0x38> ref{}, owner{};
+        std::array<std::uint8_t, 0x108> graphics{};
+        if (!copy(read, context, image+reference, ref)
+            || value_at<std::uint64_t>(ref,0) != image+0x60763e8) return {};
+        const auto name = value_at<std::uint64_t>(ref,0x28);
+        const auto text = named_path(name,read,context);
+        const auto outer = value_at<std::uint64_t>(ref,0x30);
+        if (!text || !copy(read,context,outer,owner)) return {};
+        const auto inner = value_at<std::uint64_t>(owner,0x30);
+        if (!copy(read,context,inner,graphics) || value_at<std::uint64_t>(graphics,0) != image+0x61b4bc8
+            || value_at<std::uint64_t>(graphics,0x10) != outer || !graphics[0xae]) return {};
+        const auto resource = value_at<std::uint64_t>(graphics,0x100);
+        if (!resource) return {};
+        return ResidentClimateTexture{name,*text,outer,inner,resource};
+    };
+    const auto first = capture();
+    return first && first == capture() ? first : std::nullopt;
 }
 
 bool apply_season_to_day_high(float& native_high, const SeasonReading& calendar,
