@@ -146,7 +146,12 @@ NasShipyardArchive identify_nas_shipyard(const std::filesystem::path& root, cons
     for (const auto& window : windows) {
         if (!read_window(root, window, hash)) return NasShipyardArchive::unavailable;
     }
-    return NasShipyardArchive::build_26776744;
+    // The schedule and both package indexes already match. The optional
+    // companion path additionally identifies which residents return to Nas.
+    constexpr ArchiveWindow paths{L"0014/0.paz", 50346608, 7402,
+        "65d46386f981643f63b67a0e202a0e0b69dc326c592653a195564a7e354824ce"};
+    return read_window(root, paths, hash) ? NasShipyardArchive::build_26776744_with_paths
+                                         : NasShipyardArchive::build_26776744;
 }
 
 // Optional private resources for the one placed Nas curtain. The ordinary

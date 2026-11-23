@@ -218,6 +218,14 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
     f.put(transform+0xc0,std::array<std::int16_t,2>{-4,-10});
     if (!cold(accept)) return false;
     f.put(transform+0xc0,tiles);
+    f.put(transform+0xb4,std::array<float,3>{-102.173828125f,521.5f,-349.38427734375f});
+    if (!cold(decline) || !check(frozen,open,accept,accept) || !check(open,open,accept,accept)) return false;
+    f.put(pair,std::array<std::uint8_t,2>{1,0});
+    if (!cold(accept)) return false;
+    f.put(pair,std::uint16_t{0});
+    f.put(transform+0xb4,std::array<float,3>{-102.173828125f,524.5f,-349.38427734375f});
+    if (!cold(accept)) return false;
+    f.put(transform+0xb4,local);
     f.put(actor,f.image+0x5915278); // The pre-update actor table.
     if (!cold(accept)) return false;
     f.put(actor,f.image+0x5996708);
@@ -335,6 +343,17 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
         const auto points = available.angler_points(row);
         if (!fallback.angler_points(row).empty() || points.size() != (action ? 1u : 0u)) return false;
         AnglerSchedulePoint loaded{row.schedule_key,0,action,rod};
+        constexpr std::array<float,3> inland{-10102.173828125f,521.5f,-4349.38427734375f};
+        constexpr NasFishingConditions ice{Season::winter,IceCover::thick}, thaw{Season::winter,IceCover::open};
+        const auto route = available.capture_angler_assignment(row,loaded);
+        const NasShipyardAssignment original_schedule{NasShipyardArchive::build_26776744,row,loaded};
+        constexpr std::array<unsigned,7> returning{8,11,12,13,15,16,55};
+        const bool local = std::ranges::find(returning,row.index) != returning.end();
+        if (route.resident_result(0,0,inland,ice,ice) != (local ? 1u : 0u)
+            || route.resident_result(0,1,inland,ice,ice) != 0
+            || route.resident_result(0,0,inland,ice,thaw) != 0
+            || route.placement_result(1,{1,{0,0},{0,0}},inland,ice) != 1
+            || original_schedule.resident_result(0,0,inland,ice,ice) != 0) return false;
         if (!check_fishing_verdicts(available,row,loaded,action != 0)
             || !check_fishing_verdicts(fallback,row,loaded,false)) return false;
         if (action) {
@@ -746,6 +765,7 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             }
             std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor, and return on thaw.");
+            std::puts("Seven lower Nas rod schedules decline the return from their shared inland stop during ice and allow it on thaw; alternate activity and fresh placement forward.");
             if (!check_placement_routes(*shipyard,argv[9])) {
                 std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);
                 return 1;

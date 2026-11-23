@@ -4,7 +4,7 @@
 
 namespace pywel {
 
-enum class NasShipyardArchive { unavailable, build_26776744 };
+enum class NasShipyardArchive { unavailable, build_26776744, build_26776744_with_paths };
 
 // Copied identifiers from the selected schedule row. The handle and the row
 // index are distinct fields in the shipyard directory.
@@ -22,7 +22,7 @@ inline std::span<const AnglerSchedulePoint> nas_shipyard_fishing_points(
     NasShipyardArchive archive, NasShipyardRow row) noexcept
 {
     constexpr std::uint32_t shipyard = 0x97669a74u;
-    if (archive != NasShipyardArchive::build_26776744 || row.schedule_key != shipyard) return {};
+    if (archive == NasShipyardArchive::unavailable || row.schedule_key != shipyard) return {};
 
     static constexpr std::array<std::uint32_t, 1> fishing{0x75cc7cceu};
     struct FishingRow {
@@ -68,6 +68,13 @@ public:
             && loaded_first.point_type == first.point_type
             && std::ranges::equal(loaded_first.category_keys, first.category_keys)) {
             points_ = known;
+            // These rows have an authored round trip between the lower Nas
+            // fishing bank and the same inland point. Other rod rows use
+            // different destinations or have no second point.
+            if (archive == NasShipyardArchive::build_26776744_with_paths) {
+                constexpr std::array<unsigned,7> local{8,11,12,13,15,16,55};
+                returns_to_nas_ = std::ranges::find(local, row.index) != local.end();
+            }
         }
     }
 
@@ -78,11 +85,19 @@ public:
                                  std::array<float, 3> position, NasFishingConditions before,
                                  NasFishingConditions after) const noexcept
     {
-        if ((original & 0xffu) != 0 || !before.winter_ice()
-            || allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice)) {
+        if ((original & 0xffu) != 0 || !before.winter_ice() || !after.winter_ice() || selected >= points_.size())
             return original;
+        if (returns_to_nas_) {
+            // At its inland stop a resident can consider the fishing point
+            // before stepping onto the return path. Limit this additional
+            // check to two metres around the shared XYZ in the path archive.
+            const double dx = double(position[0]) + 10102.173828125;
+            const double dy = double(position[1]) - 521.5;
+            const double dz = double(position[2]) + 4349.38427734375;
+            if (dx*dx + dy*dy + dz*dz <= 4.0) return original | 1u;
         }
-        return original | 1u;
+        return allow_nas_resident_assignment(true, selected, points_, position, after.season, after.pool_ice)
+            ? original : original | 1u;
     }
 
     // Fresh placement returns one on ordinary success. Keep all opaque
@@ -99,6 +114,7 @@ public:
 
 private:
     std::span<const AnglerSchedulePoint> points_{};
+    bool returns_to_nas_ = false;
 };
 
 }  // namespace pywel

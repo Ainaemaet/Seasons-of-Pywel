@@ -353,14 +353,14 @@ std::uint64_t NasAnglerPlacementFrame::result(std::uint64_t original, const NasS
 NasShipyardAssignment NasWaterResources::capture_loaded_angler_assignment(std::uint64_t image,
     std::uint64_t row, NativeRangeReader reader, void* context) const noexcept
 {
-    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    if (shipyard_ == NasShipyardArchive::unavailable || !reader) return {};
     return read_assignment(shipyard_, image, row, {reader, context});
 }
 
 NasShipyardAssignment NasWaterResources::capture_angler_placement(std::uint64_t image,
     std::uint64_t record, NativeRangeReader reader, void* context) const noexcept
 {
-    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    if (shipyard_ == NasShipyardArchive::unavailable || !reader) return {};
     const ScheduleReader copy{reader, context};
     const auto route = read_placement_route(record, copy);
     if (!route) return {};
@@ -373,7 +373,7 @@ std::optional<NasResidentAngler> NasWaterResources::capture_resident_angler(std:
     std::uint64_t row, std::uint64_t actor, std::uint64_t selected,
     NativeRangeReader reader, void* context) const noexcept
 {
-    if (shipyard_ != NasShipyardArchive::build_26776744 || !reader) return {};
+    if (shipyard_ == NasShipyardArchive::unavailable || !reader) return {};
     const ScheduleReader copy{reader, context};
     ScheduleIdentity id{};
     if (!copy(row,0,id) || id[0] != 0x97669a74u) return {};
