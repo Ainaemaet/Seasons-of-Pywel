@@ -64,28 +64,6 @@ bool controls()
     return true;
 }
 
-bool between_fishing_stands()
-{
-    // Sample both sides of the two longest intervals between rod stands.
-    // Each position is over the lower pool and outside every placement disk.
-    constexpr std::array<std::array<float, 3>, 4> positions{{
-        {-10064.05f, 515.f, -4416.42f}, {-10068.28f, 515.f, -4393.81f},
-        {-10086.52f, 515.f, -4424.65f}, {-10092.64f, 515.f, -4402.48f},
-    }};
-    for (const auto& pos : positions) {
-        if (allow_nas_resident_assignment(true, 0, row, pos, Season::winter, IceCover::thick)
-            || !allow_nas_resident_assignment(true, 1, row, pos, Season::winter, IceCover::thick)
-            || !allow_nas_angler_placement(true, ordinary, row, pos, Season::winter, IceCover::thick)
-            || !allow_nas_resident_assignment(true, 0, row, pos, Season::winter, IceCover::open)
-            || !allow_nas_resident_assignment(true, 0, row, pos, Season::spring, IceCover::open)) return false;
-    }
-    for (auto pos : {std::array{-10068.f, 515.f, -4390.f}, std::array{-10114.f, 515.f, -4416.f},
-                     std::array{-10030.f, 515.f, -4401.f}, std::array{-10064.05f, 540.f, -4416.42f}}) {
-        if (!allow_nas_resident_assignment(true, 0, row, pos, Season::winter, IceCover::thick)) return false;
-    }
-    return true;
-}
-
 // Optional rows from the current shipyard archive and independently qualified
 // positions. Keys and tags are decoded values, never process addresses.
 bool replay(const char* path)
@@ -120,10 +98,5 @@ bool replay(const char* path)
 int main(int argc, char** argv)
 {
     if (!controls() || argc > 2 || (argc == 2 && !replay(argv[1]))) return 1;
-    if (!between_fishing_stands()) {
-        std::cerr << "Unexpected resident or placement decision between lower-pool fishing stands.\n";
-        return 1;
-    }
-    std::cout << "Resident bank intervals, fresh placement, native alternate points and thaw passed.\n";
     std::cout << "Fishing eligibility, fresh placement, thaw and native fallback controls passed.\n";
 }

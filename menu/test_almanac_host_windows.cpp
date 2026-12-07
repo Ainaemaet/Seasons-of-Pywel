@@ -62,6 +62,9 @@ AlmanacNativeHookState install_almanac_native_hooks(
 }
 
 AlmanacNativeHookState almanac_native_hook_state() noexcept { return fixture_state; }
+bool install_almanac_chain_publication_hook(AlmanacChainPublication, AlmanacGameBuild) noexcept { return false; }
+AlmanacChainPublication almanac_chain_publication_original() noexcept { return {}; }
+
 AlmanacNativeEntries almanac_native_originals() noexcept
 {
     return {create_original, present_original, resize_original, teardown_original};

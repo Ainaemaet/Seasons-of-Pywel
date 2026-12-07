@@ -290,9 +290,9 @@ void check_copied_keyboard_messages()
     require(left_ctrl && right_ctrl && left_ctrl->key == Key::control && right_ctrl->key == Key::control
             && left_ctrl->scan == 0x1d && right_ctrl->scan == 0x11d,
             "extended flag no longer distinguishes the Ctrl keys");
-    const auto press = key(WM_KEYDOWN, '1', 0x02);
-    const auto repeat = key(WM_KEYDOWN, '1', 0x02, previous);
-    const auto up = key(WM_KEYUP, '1', 0x02, previous | release);
+    const auto press = key(WM_KEYDOWN, '1', 0x2);
+    const auto repeat = key(WM_KEYDOWN, '1', 0x2, previous);
+    const auto up = key(WM_KEYUP, '1', 0x2, previous | release);
     const auto numpad = key(WM_KEYDOWN, VK_NUMPAD1, 0x4f);
     require(press && repeat && up && numpad && press->key == Key::one && numpad->key == Key::one
             && press->scan != numpad->scan && repeat->scan == press->scan && up->scan == press->scan
@@ -303,10 +303,10 @@ void check_copied_keyboard_messages()
             "unmapped release no longer preserves the pressed key's scan");
     const auto unmapped = key(WM_KEYDOWN, VK_F4, 0x3e);
     require(unmapped && !unmapped->key, "an unsupported control was given an Almanac key");
-    require(!key(WM_SYSKEYDOWN, VK_ESCAPE, 0x01) && !key(WM_SYSKEYUP, VK_ESCAPE, 0x01, previous | release)
-            && !key(WM_CHAR, '1', 0x02)
-            && !key(WM_KEYDOWN, VK_TAB, 0) && !key(WM_KEYDOWN, VK_TAB, 0x0f, previous | release)
-            && !key(WM_KEYUP, VK_TAB, 0x0f, release) && !key(WM_KEYUP, VK_TAB, 0x0f, previous),
+    require(!key(WM_SYSKEYDOWN, VK_ESCAPE, 0x1) && !key(WM_SYSKEYUP, VK_ESCAPE, 0x1, previous | release)
+            && !key(WM_CHAR, '1', 0x2)
+            && !key(WM_KEYDOWN, VK_TAB, 0) && !key(WM_KEYDOWN, VK_TAB, 0xf, previous | release)
+            && !key(WM_KEYUP, VK_TAB, 0xf, release) && !key(WM_KEYUP, VK_TAB, 0xf, previous),
             "unsupported or inconsistent copied input was normalized");
 }
 
@@ -341,7 +341,7 @@ void check_physical_keyboard_ownership()
 
     require(keyboard.route(window, keypad) && keyboard.route(window, changed_up),
             "a keypad virtual-key change lost the original physical release");
-    require(!keyboard.route(window, {Key::tab, 0x0f, true, true}),
+    require(!keyboard.route(window, {Key::tab, 0xf, true, true}),
             "an unseen autorepeat was captured without its press");
     require(keyboard.route(window, left_ctrl) && input.set_open(window, false)
             && keyboard.route(window, left_up) && !keyboard.route(window, right_ctrl),
@@ -374,8 +374,8 @@ void check_window_input_handoff()
     constexpr std::uint64_t window = 0xa345;
     const AlmanacKeyboardEvent shift{AlmanacKey::shift, 0x2a, true, false};
     const AlmanacKeyboardEvent shift_up{std::nullopt, 0x2a, false, false};
-    const AlmanacKeyboardEvent one{AlmanacKey::one, 0x02, true, false};
-    const AlmanacKeyboardEvent one_up{std::nullopt, 0x02, false, false};
+    const AlmanacKeyboardEvent one{AlmanacKey::one, 0x2, true, false};
+    const AlmanacKeyboardEvent one_up{std::nullopt, 0x2, false, false};
     InputReplay replay;
     AlmanacWindowInput input{window};
     input.set_renderer_ready(true);
@@ -423,7 +423,7 @@ void check_native_controller_poll()
     const AlmanacControllerIdentity selected{0x10000, 7, 2};
     std::array<std::uint8_t, 0x24> producer{};
     std::memcpy(producer.data() + 0x20, &selected.user_index, sizeof(selected.user_index));
-    std::array<std::uint8_t, 16> state{0x44, 0x33, 0x22, 0x11, 0x01, 0x10,
+    std::array<std::uint8_t, 16> state{0x44, 0x33, 0x22, 0x11, 0x1, 0x10,
                                       0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x25, 0x46};
     NativeAlmanacControllerPoll poll{
         {selected.generation, {selected.producer, producer}},

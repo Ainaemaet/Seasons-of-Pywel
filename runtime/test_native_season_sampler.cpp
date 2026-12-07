@@ -48,7 +48,7 @@ void put(Range& range, std::size_t offset, T value)
     std::memcpy(range.bytes.data() + offset, &value, sizeof(value));
 }
 
-void verify_grid()
+void verify_grid(AlmanacGameBuild build, std::uint32_t table)
 {
     constexpr char path[] = "texture/climate_texture_1.dds";
     std::vector<Range> ranges{
@@ -56,14 +56,14 @@ void verify_grid()
         {text, {std::begin(path), std::end(path)}}
     };
     auto& grid = ranges.front();
-    put(grid, 0, image + steam_26776744_climate_grid_table);
+    put(grid, 0, image + table);
     put(grid, 0x18, storage);
     put(grid, 0x20, std::uint32_t{512 * 512});
     put(grid, 0x28, name);
     put(grid, 0x38, std::uint32_t{512});
     put(grid, 0x3c, std::uint32_t{512});
     put(ranges[1], 0, text);
-    const auto matches = [&] { return is_steam_26776744_world_climate_grid(image, object, read_bytes, &ranges); };
+    const auto matches = [&] { return is_world_climate_grid(build, image, object, read_bytes, &ranges); };
     require(matches(), "qualified climate grid refused");
     for (const auto offset : {0, 0x20, 0x28, 0x38, 0x3c}) {
         grid.bytes[static_cast<std::size_t>(offset)] ^= 1;
@@ -205,7 +205,7 @@ void verify_registered_clock()
 
 int main(int argc, char** argv)
 try {
-    require(argc == 2, "pass the temperature sampler and clock windows copied from the pinned executable");
+    require(argc == 2 || argc == 3, "pass the retained and optional 2.06 sampler windows");
     std::ifstream fixture(argv[1], std::ios::binary);
     const auto verify_windows = [&](auto sites, auto matches_profile) {
         std::vector<Range> windows;
@@ -232,7 +232,17 @@ try {
         {0xc17ee0, 26}, {0xa602c0, 28}, {0xa602e9, 3}, {0xa60301, 12}, {0xb783a0, 15},
         {0xb783c9, 36}, {0x231be20, 43}, {0x57b5d4, 48}
     }}, matches_steam_26776744_registered_clock);
-    verify_grid();
+    if (argc == 3) {
+        fixture.close();
+        fixture.open(argv[2], std::ios::binary);
+        verify_windows(std::array<Window, 7>{{
+            {0x2a53ab0, 31}, {0x2a540ba, 55}, {0x2a541f7, 33}, {0x880810, 8},
+            {0x42b29fa, 8}, {0x42b2a9b, 8}, {0x42b2b3d, 8}
+        }}, matches_steam_27031466_climate_sampler);
+        std::cout << "2.06 temperature sampler and snow consumers matched the pinned image and refused changed bytes\n";
+    }
+    verify_grid(AlmanacGameBuild::steam_26776744, steam_26776744_climate_grid_table);
+    verify_grid(AlmanacGameBuild::steam_27031466, steam_27031466_climate_grid_table);
     verify_season();
     verify_registered_clock();
     std::cout << "Verified current climate sampler, registered clock and fixed and automatic temperature changes\n";

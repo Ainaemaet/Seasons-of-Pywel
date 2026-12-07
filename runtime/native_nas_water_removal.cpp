@@ -7,8 +7,6 @@ namespace {
 
 constexpr std::uintptr_t limit = 0x00007fffffff0000;
 constexpr std::uintptr_t owner_slot = 0x410;
-constexpr std::uintptr_t manager_offset = 0xf40;
-constexpr std::uintptr_t context_offset = 0xf50;
 
 bool range(std::uintptr_t address, std::size_t size) noexcept
 {
@@ -42,8 +40,8 @@ std::uintptr_t collection_core(Read read, std::uintptr_t image, std::uintptr_t c
 {
     std::uintptr_t core = 0;
     return range(collection, 0x60) && read.is(collection, image + sites.collection_table)
-        && read.at(collection + 0x58, core) && range(core, context_offset + 8)
-        && read.is(core, image + sites.core_table) && read.is(core + manager_offset, manager) ? core : 0;
+        && read.at(collection + 0x58, core) && range(core, sites.context_offset + 8)
+        && read.is(core, image + sites.core_table) && read.is(core + sites.manager_offset, manager) ? core : 0;
 }
 
 template<std::size_t N>
@@ -65,7 +63,7 @@ bool matches_nas_water_removal_image(
         0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,
     };
     constexpr std::array<std::uint8_t, 1> call{0xe8};
-    constexpr std::array<std::uint8_t, 8> queue_receiver{0x49,0x8b,0x8e,0x40,0x0f,0,0,0xe8};
+    constexpr std::array<std::uint8_t, 3> queue_receiver{0x49,0x8b,0x8e};
     constexpr std::array<std::uint8_t, 7> lock{0x48,0x83,0xc1,8,0x48,0xff,0x25};
     constexpr std::array<std::uint8_t, 16> remove{
         0x48,0x89,0x5c,0x24,8,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x55,
@@ -76,9 +74,27 @@ bool matches_nas_water_removal_image(
     constexpr std::array<std::uint8_t, 16> owner{
         0x48,0x8b,0x41,0x78,0x48,0x85,0xc0,0x74,0x14,0x48,0x8b,0x40,8,0x48,0x85,0xc0,
     };
+    if (sites.consumer == nas_water_27031466_removal.consumer) {
+        constexpr std::array<std::uint8_t, 3> context_load{0x48,0x8b,0x8d};
+        constexpr std::array<std::uint8_t, 3> guard_address{0x48,0x8d,0x0d};
+        constexpr std::array<std::uint8_t, 3> guard_enter{0xff,0x50,8};
+        constexpr std::array<std::uint8_t, 4> guard_leave{0x48,0xff,0x60,0x10};
+        if (!read.is(image + sites.core_table + 0xa0, image + 0x40198f0)
+            || !read.is(image + 0x4019a34, context_load)
+            || !read.is(image + 0x4019a37, sites.context_offset)
+            || !relative(read, image, 0x4019a3b, 0x3fd40f0, call)
+            || !relative(read, image, 0x40199ec, sites.guard, guard_address)
+            || !read.is(image + 0x40199f3, guard_enter)
+            || !relative(read, image, 0x4019a64, sites.guard, guard_address)
+            || !read.is(image + 0x4019a8b, guard_leave)) {
+            return false;
+        }
+    }
     return range(image, 0x13cc4000) && read.is(image + sites.consumer, consumer)
         && relative(read, image, sites.consumer_return - 5, sites.consumer, call)
-        && relative(read, image, sites.queue.queue_return - 12, sites.queue.queue, queue_receiver)
+        && read.is(image + sites.queue.queue_return - 12, queue_receiver)
+        && read.is(image + sites.queue.queue_return - 9, sites.manager_offset)
+        && relative(read, image, sites.queue.queue_return - 5, sites.queue.queue, call)
         && relative(read, image, sites.enter, sites.enter_import, lock)
         && relative(read, image, sites.leave, sites.leave_import, lock)
         && read.is(image + sites.remove, remove) && read.is(image + sites.weak, weak)
@@ -106,7 +122,7 @@ bool in_nas_water_removal_window(
         return false;
     }
     const auto core = collection_core(read, image, collection, phase.manager, sites);
-    return core && read.is(core + context_offset, consumer) && read.is(consumer + 0x38, core);
+    return core && read.is(core + sites.context_offset, consumer) && read.is(consumer + 0x38, core);
 }
 
 bool NativeNasWaterRemoval::matches(
@@ -195,6 +211,21 @@ bool NativeNasWaterRemoval::submit(
     attempted_.store(true, std::memory_order_release);
     // The native return does not attest owner removal or token retirement.
     api_.remove(reinterpret_cast<void*>(phase.manager), options.data(), 0, 0);
+    return true;
+}
+
+bool NativeNasWaterRemoval::reset_completed(const Phase& phase) noexcept
+{
+    return attempted() && phase_.Same(phase) && api_.current(phase) && reset_released(phase);
+}
+
+bool NativeNasWaterRemoval::reset_released(const Phase& phase) noexcept
+{
+    if (owned_ || quarantined_ || (phase_.manager && !phase_.Same(phase))) return false;
+    api_ = {};
+    phase_ = {};
+    scene_ = collection_ = cell_ = 0;
+    attempted_.store(false, std::memory_order_release);
     return true;
 }
 

@@ -1,0 +1,49 @@
+@echo off
+setlocal
+cd /d H:\SeasonsDevelopment\regional-ice-live-followup-27031466\build
+if errorlevel 1 exit /b %errorlevel%
+set "TEMP=%CD%"
+set "TMP=%CD%"
+call "Q:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" 10.0.22000.0 -vcvars_ver=14.37
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+set "SRC=X:\Codex\PywelTransition\scratch\regional-ice-live-followup-27031466\source"
+set "MH=%SRC%\third_party\minhook"
+set "DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.22000.0\x64\dxc.exe"
+"%DXC%" /nologo /WX /T vs_6_0 /E vertex_main /Fo almanac-book-vs.cso /Frs almanac-book-root.cso "%SRC%\menu\almanac_packed_output.hlsl"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+"%DXC%" /nologo /WX /T ps_6_0 /E pixel_main /Fo almanac-book-ps.cso "%SRC%\menu\almanac_packed_output.hlsl"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+rc /nologo /fo almanac-book.res /i "%CD%" "%SRC%\menu\almanac_direct2d_resources.rc"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+cl /nologo /c /TC /W3 /WX /MT /O2 /guard:cf "%MH%\src\buffer.c" "%MH%\src\hook.c" "%MH%\src\trampoline.c" "%MH%\src\hde\hde64.c"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+lib /nologo /out:minhook.lib buffer.obj hook.obj trampoline.obj hde64.obj
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+rc /nologo /d PYWEL_PRIVATE_WARDROBE=1 /fo waterfall.res /i "X:\Codex\PywelTransition\scratch\regional-ice-live-followup-27031466" "X:\Codex\PywelTransition\scratch\regional-ice-live-followup-27031466\source\runtime\nas_waterfall_resources.rc"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+ml64 /nologo /c /Foterrain-route-bridge.obj "%SRC%\runtime\nas_terrain_route.asm"
+if errorlevel 1 exit /b %errorlevel%
+ml64 /nologo /c /Foseason-clock-bridge.obj "%SRC%\runtime\native_season_sampler_windows.asm"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+ml64 /nologo /c /Foreader.obj "%SRC%\runtime\nas_water_reader_windows.asm"
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+cl /nologo /std:c++20 /permissive- /W4 /WX /EHsc /MT /O2 /I "%SRC%\runtime" /I "%SRC%\menu" /I "%MH%\include" /Fe:PywelClimate.asi /LD /guard:cf /DPYWEL_NATIVE_ALMANAC /DPYWEL_LIVE_SEASONS /DPYWEL_REGIONAL_SNOW /DPYWEL_SEASONAL_PRECIPITATION "%SRC%\runtime\nas_snow_upload_windows.cpp" "%SRC%\runtime\native_snow_weather.cpp" "%SRC%\runtime\regional_snow.cpp" "%SRC%\runtime\native_season_sampler.cpp" "%SRC%\runtime\native_season_sampler_windows.cpp" "%SRC%\runtime\native_clock.cpp" season-clock-bridge.obj terrain-route-bridge.obj "%SRC%\runtime\nas_terrain_route.cpp" /DPYWEL_TERRAIN_ROUTE /DPYWEL_ALMANAC_DIRECT2D /DPYWEL_ALMANAC_ASSOCIATION_ONLY /DPYWEL_NAS_WATER_READER /DPYWEL_NAS_WATER_DONORS /DPYWEL_NAS_WATER_LIVE /DPYWEL_NAS_FISHING "%SRC%\runtime\nas_fishing_windows.cpp" "%SRC%\menu\d3d12_almanac_backend.cpp" "%SRC%\menu\native_almanac.cpp" "%SRC%\menu\almanac_book_windows.cpp" "%SRC%\menu\almanac_resize_source.cpp" "%SRC%\menu\almanac_native_bridge_windows.cpp" "%SRC%\menu\almanac_frame_source_windows.cpp" "%SRC%\menu\native_frame.cpp" "%SRC%\menu\native_frame_resources.cpp" "%SRC%\runtime\calendar_profile.cpp" "%SRC%\runtime\calendar.cpp" "%SRC%\runtime\seasonal_policy.cpp" "%SRC%\runtime\water_profile.cpp" "%SRC%\menu\almanac_input.cpp" "%SRC%\menu\almanac_keyboard_windows.cpp" "%SRC%\menu\almanac_window_input.cpp" "%SRC%\menu\native_controller.cpp" "%SRC%\menu\almanac_gamepad_windows.cpp" dxguid.lib uuid.lib "%SRC%\menu\almanac_host_windows.cpp" "%SRC%\menu\almanac_native_hooks_windows.cpp" "%SRC%\menu\almanac_window_source.cpp" "%SRC%\menu\almanac_window_sink.cpp" "%SRC%\runtime\asi_entry.cpp" "%SRC%\runtime\bootstrap_windows.cpp" "%SRC%\runtime\nas_water_startup_windows.cpp" "%SRC%\runtime\nas_water_assets.cpp" "%SRC%\runtime\climate_grid.cpp" "%SRC%\runtime\nas_water_resources_windows.cpp" "%SRC%\runtime\nas_water_reader_windows.cpp" "%SRC%\runtime\image_dispatch_slots_windows.cpp" "%SRC%\runtime\native_nas_water_queue.cpp" "%SRC%\runtime\nas_water_donors_windows.cpp" "%SRC%\runtime\native_nas_water_scene.cpp" "%SRC%\runtime\native_nas_curtain_creation.cpp" "%SRC%\runtime\native_nas_water_stage.cpp" "%SRC%\runtime\native_nas_water_registration.cpp" "%SRC%\runtime\native_nas_water_collision.cpp" "%SRC%\runtime\native_nas_water_removal.cpp" "%SRC%\runtime\native_nas_water_retirement.cpp" reader.obj waterfall.res almanac-book.res minhook.lib bcrypt.lib user32.lib comctl32.lib /link /guard:cf /DYNAMICBASE /NXCOMPAT
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+dumpbin /nologo /imports PywelClimate.asi > imports.txt
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+dumpbin /nologo /exports PywelClimate.asi > exports.txt
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+dumpbin /nologo /loadconfig PywelClimate.asi > mitigation.txt
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+exit /b %errorlevel%
+
+
+
+
+
+
+
+
+
+
+

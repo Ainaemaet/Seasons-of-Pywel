@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <type_traits>
 
 namespace pywel::menu {
 namespace {
@@ -18,6 +19,7 @@ constexpr std::array<std::uintptr_t, 4> wrapper_rvas{0x40f5fb0, 0x40f69d0, 0x40f
 constinit std::atomic hook_state{AlmanacNativeHookState::idle};
 AlmanacNativeEntries originals;
 HMODULE callback_module = nullptr;
+constinit std::atomic<AlmanacChainPublication> chain_publication_original{nullptr};
 
 struct DxgiHook {
     void* target = nullptr;
@@ -214,6 +216,41 @@ AlmanacNativeHookState install_almanac_native_hooks(
     }
     hook_state.store(AlmanacNativeHookState::installed, std::memory_order_release);
     return AlmanacNativeHookState::installed;
+}
+
+bool install_almanac_chain_publication_hook(AlmanacChainPublication callback, AlmanacGameBuild build) noexcept
+{
+    const auto return_rva = almanac_chain_publication_return(build);
+    if (!return_rva || almanac_native_hook_state() != AlmanacNativeHookState::installed
+        || !belongs_to_plugin(callback_module, reinterpret_cast<void*>(callback))) return false;
+    const auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto entry = build == AlmanacGameBuild::steam_27031466 ? 0x3d8ad60u : 0x3c2ab80u;
+    const auto call = return_rva - 5;
+    constexpr std::array<std::uint8_t, 15> prologue{0x48,0x89,0x5c,0x24,0x20,0x48,0x89,0x4c,
+                                                    0x24,0x8,0x55,0x56,0x57,0x41,0x54};
+    const auto dispatch = build == AlmanacGameBuild::steam_27031466
+        ? std::array<std::uint8_t, 9>{0xe8, 0x78, 0x4c, 0xaa, 0xff, 0x84, 0xc0, 0x75, 0xc}
+        : std::array<std::uint8_t, 9>{0xe8, 0x28, 0x2e, 0xab, 0xff, 0x84, 0xc0, 0x75, 0xc};
+    const auto matches = [&](std::uint32_t rva, const auto& expected) {
+        std::remove_cvref_t<decltype(expected)> observed{};
+        return copy_pointer(reinterpret_cast<const void*>(image + rva), observed) && observed == expected;
+    };
+    if (!image || !matches(entry, prologue) || !matches(call, dispatch)) return false;
+
+    auto* const target = reinterpret_cast<void*>(image + entry);
+    void* original = nullptr;
+    if (MH_CreateHook(target, reinterpret_cast<void*>(callback), &original) != MH_OK) return false;
+    if (!original) {
+        MH_RemoveHook(target);
+        return false;
+    }
+    chain_publication_original.store(reinterpret_cast<AlmanacChainPublication>(original), std::memory_order_release);
+    return MH_EnableHook(target) == MH_OK;
+}
+
+AlmanacChainPublication almanac_chain_publication_original() noexcept
+{
+    return chain_publication_original.load(std::memory_order_acquire);
 }
 
 bool install_almanac_dxgi_hook(AlmanacDxgiMethod method, const void* receiver,

@@ -147,6 +147,9 @@ bool AlmanacD3D12Backend::prepare(std::uint64_t queue_address, std::uint64_t cha
     }
 #ifdef PYWEL_REGIONAL_SNOW
     observe_nas_snow_copies(commands);
+#ifdef PYWEL_TERRAIN_ROUTE
+    observe_nas_terrain_queue(queue);
+#endif
 #endif
     resources_ = std::move(next);
     return true;

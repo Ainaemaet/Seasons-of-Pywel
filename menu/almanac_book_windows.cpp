@@ -58,12 +58,12 @@ constexpr std::array ice_notes{
 };
 constexpr std::array height_modes{L"Authored height", L"Fixed offset"};
 
-enum class Page { calendar, water, wind };
+enum class Page { calendar, water };
 enum class Text { title, heading, body, caption };
 enum class Action {
     calendar, water, close_book, season, first_season, preview, changeover,
     spring_days, summer_days, autumn_days, winter_days, ice, height, offset,
-    save, load, reset, export_profile, book_size, snow_pace, wind, wind_region, wind_value, wind_inherit,
+    save, load, reset, export_profile, book_size, snow_pace,
 };
 
 struct Control {
@@ -89,6 +89,7 @@ std::wstring_view save_notice(AlmanacProfileSaveStatus status) noexcept
     switch (status) {
     case AlmanacProfileSaveStatus::pending: return L"Saving profile...";
     case AlmanacProfileSaveStatus::saved: return L"Profile saved.";
+    case AlmanacProfileSaveStatus::superseded: return L"A newer save is already active.";
     case AlmanacProfileSaveStatus::invalid: return L"Check the profile values before saving.";
     case AlmanacProfileSaveStatus::failed: return L"Could not save the profile.";
     case AlmanacProfileSaveStatus::idle: return {};
@@ -210,6 +211,18 @@ private:
 }  // namespace
 
 struct AlmanacBook::View {
+    std::array<std::array<wchar_t, 256>, 3> logged_status{};
+    std::array<std::size_t, 3> logged_status_size{};
+    void status_note(AlmanacStatusArea area, std::wstring_view text) noexcept
+    {
+        const auto index = static_cast<std::size_t>(area);
+        if (index >= logged_status.size() || text.empty() || text.size() > logged_status[index].size()) return;
+        auto& saved = logged_status[index];
+        if (logged_status_size[index] == text.size() && std::equal(text.begin(), text.end(), saved.begin())) return;
+        std::copy(text.begin(), text.end(), saved.begin());
+        logged_status_size[index] = text.size();
+        report_almanac_status(area, text);
+    }
     Page page = Page::calendar;
     CalendarSettings calendar{};
     WaterPreferences water{};
@@ -228,14 +241,13 @@ struct AlmanacBook::View {
     bool shift = false, control_held = false, dragging_offset = false, number_invalid = false;
     float scale = 1, origin_x = 0, origin_y = 0;
     std::size_t book_size = 1;
-    std::size_t wind_region = 0;
     HWND window = nullptr;
 #ifdef PYWEL_REGIONAL_SNOW
-    std::optional<SeasonalFieldWeather> field_weather;
-    ULONGLONG next_weather_read = 0;
+    std::optional<SeasonalGroundSnow> ground_snow;
+    ULONGLONG next_ground_read = 0;
 #endif
 
-    AlmanacProfileSave& save() noexcept { return page == Page::water ? water_save : calendar_save; }
+    AlmanacProfileSave& save() noexcept { return page == Page::calendar ? calendar_save : water_save; }
 
     void load(HMODULE module, bool report)
     {
@@ -244,7 +256,7 @@ struct AlmanacBook::View {
             if (report) notice = L"Could not locate the profile folder.";
             return;
         }
-        if (page != Page::water) {
+        if (page == Page::calendar) {
             const auto file = read_calendar_profile_file(directory);
             if (file.status == CalendarProfileFileStatus::loaded) {
                 calendar = *file.profile.settings;
@@ -271,7 +283,7 @@ struct AlmanacBook::View {
         if (page != next) {
             page = next;
             notice = {};
-            selected = static_cast<std::size_t>(next);
+            selected = next == Page::calendar ? 0 : 1;
             pressed.reset();
             edit_action.reset();
         }
@@ -313,9 +325,6 @@ struct AlmanacBook::View {
         } else if (action == Action::preview) {
             preview_day = static_cast<int>(std::clamp(value, 1.0, 3650.0));
             return true;
-        } else if (action == Action::wind_value) {
-            calendar.wind_percent[wind_region] = static_cast<unsigned>(
-                std::clamp(value,0.0,static_cast<double>(max_wind_percent)));
         } else {
             const auto days = static_cast<unsigned>(std::clamp(value, 0.0, static_cast<double>(max_calendar_season_days)));
             if (action == Action::changeover) {
@@ -361,12 +370,6 @@ struct AlmanacBook::View {
             offset = std::clamp(std::round((offset + .05 * step) * 20) / 20, -max_water_level_offset, max_water_level_offset);
             water.fixed_level_offset = offset;
             break;
-        case Action::wind_value: {
-            const auto speed = static_cast<int>(calendar.wind_percent[wind_region].value_or(100));
-            calendar.wind_percent[wind_region] = static_cast<unsigned>(
-                std::clamp(speed+5*step,0,static_cast<int>(max_wind_percent)));
-            break;
-        }
         default: return;
         }
         notice = L"Unsaved changes";
@@ -377,33 +380,20 @@ struct AlmanacBook::View {
         switch (control.action) {
         case Action::calendar: select_page(Page::calendar); return;
         case Action::water: select_page(Page::water); return;
-        case Action::wind: select_page(Page::wind); return;
-        case Action::wind_region:
-            wind_region = static_cast<std::size_t>(control.value);
-            return;
-        case Action::wind_inherit:
-            calendar.wind_percent[wind_region].reset();
-            break;
         case Action::close_book: close = true; return;
         case Action::book_size: book_size = (book_size + 1) % 3; return;
         case Action::save:
             notice = {};
-            if (page == Page::water) water_save.save(module, water);
-            else calendar_save.save(module, calendar);
+            if (page == Page::calendar) calendar_save.save(module, calendar);
+            else water_save.save(module, water);
             return;
         case Action::load: load(module, true); return;
         case Action::reset:
-            if (page == Page::water) { water = {}; offset = 0; }
-            else if (page == Page::wind) calendar.wind_percent = {};
-            else {
-                const auto wind = calendar.wind_percent;
-                calendar = {};
-                calendar.wind_percent = wind;
-                preview_day = 1;
-            }
+            if (page == Page::calendar) { calendar = {}; preview_day = 1; }
+            else { water = {}; offset = 0; }
             break;
         case Action::export_profile: {
-            const auto text = page == Page::water ? serialize_water_profile(water) : serialize_calendar_profile(calendar);
+            const auto text = page == Page::calendar ? serialize_calendar_profile(calendar) : serialize_water_profile(water);
             notice = text && copy_profile(window, *text) ? L"Profile copied to the clipboard." : L"Could not copy the profile.";
             return;
         }
@@ -509,8 +499,7 @@ struct AlmanacBook::View {
         switch (key.key) {
         case Key::escape: case Key::pad_cancel: close = true; break;
         case Key::pad_left_shoulder: case Key::pad_right_shoulder:
-            select_page(static_cast<Page>((static_cast<unsigned>(page)
-                + (key.key == Key::pad_left_shoulder ? 2u : 1u)) % 3u));
+            select_page(page == Page::calendar ? Page::water : Page::calendar);
             layout(nullptr);
             break;
         case Key::tab: move_tab(shift ? -1 : 1); break;
@@ -570,6 +559,8 @@ struct AlmanacBook::View {
             const auto click = std::exchange(pressed, std::nullopt);
             if (click && click == hovered && !dragged) {
                 const auto control = controls[*click];
+                if ((!control.adjust || edit_action != control.action) && !commit_number()) return;
+                selected = *click;
                 if (control.adjust) {
                     begin_number(control.action);
                 } else {
@@ -651,26 +642,14 @@ struct AlmanacBook::View {
             canvas->text(L"Calendar", box(424, 110, 260, 44), Text::heading, brass);
 #ifdef PYWEL_REGIONAL_SNOW
             const auto now = GetTickCount64();
-            if (now >= next_weather_read) {
-                field_weather = nearby_seasonal_weather();
-                next_weather_read = now + 250;
+            if (now >= next_ground_read) {
+                ground_snow = nearby_seasonal_ground();
+                next_ground_read = now + 250;
             }
-            if (field_weather) {
-                const auto [rain, snow] = field_weather->precipitation;
-                const wchar_t* conditions = snow > 0 ? (rain > 0 ? L"Rain & snow" : L"Snow")
-                                                     : (rain > 0 ? L"Rain" : L"Dry");
-                wchar_t ground[40]{};
-                if (const auto cover = field_weather->ground) {
-                    std::swprintf(ground, std::size(ground), L"  \u00b7  Cover %u%%  \u00b7  Depth %u%%",
-                                  (100u * cover->cover + 127u) / 255u, (100u * cover->depth + 127u) / 255u);
-                }
-                wchar_t local[96]{};
-                std::swprintf(local, std::size(local), L"%ls  \u00b7  %.1f \u00b0C daily high%ls",
-                              conditions, field_weather->day_high, ground);
-#ifdef PYWEL_SEASONAL_PRECIPITATION
-                const auto label = field_weather->projected_precipitation ? L"Seasonal weather estimate" : L"Weather source";
-                canvas->text(label, box(424, 18, 280, 23), Text::caption, muted);
-#endif
+            if (ground_snow) {
+                wchar_t local[80]{};
+                std::swprintf(local, std::size(local), L"Local seasonal snow  \u00b7  Cover %u%%  \u00b7  Depth %u%%",
+                              (100u * ground_snow->cover + 127u) / 255u, (100u * ground_snow->depth + 127u) / 255u);
                 canvas->text(local, box(424, 45, 552, 34), Text::caption, muted);
             }
 #endif
@@ -699,6 +678,17 @@ struct AlmanacBook::View {
             case NativeSeasonSamplerStatus::waiting_for_day: note = L"Waiting for the loaded field's game day."; break;
             case NativeSeasonSamplerStatus::waiting_for_sample: note = L"Waiting for the game to sample the saved season."; break;
             case NativeSeasonSamplerStatus::snow_sample_refused: note = L"Snow update reached. Its climate sample could not be verified."; break;
+            case NativeSeasonSamplerStatus::waiting_for_terrain:
+                note = L"Waiting for the game to refresh the loaded terrain.";
+                break;
+            case NativeSeasonSamplerStatus::terrain_copy_recorded:
+                note = L"The renderer recorded a terrain update for the saved season.";
+                break;
+#ifdef PYWEL_REGIONAL_SNOW
+            case NativeSeasonSamplerStatus::snow_sampled:
+                note = L"Temperature sampled. Waiting for the loaded terrain to update.";
+                break;
+#else
             case NativeSeasonSamplerStatus::snow_sampled: {
                 const auto texture = last_nas_climate_texture_request();
                 note = texture == 1 ? L"Temperature sampled. Last map request used Nas Winter."
@@ -706,6 +696,7 @@ struct AlmanacBook::View {
                     : L"Temperature sampled. Waiting for the climate texture request.";
                 break;
             }
+#endif
             case NativeSeasonSamplerStatus::sampled:
                 if (observation.game_day && observation.season) {
                     std::swprintf(sampled, std::size(sampled), L"Game day %u  \u00b7  %ls temperature sampled",
@@ -717,6 +708,7 @@ struct AlmanacBook::View {
                 break;
             }
 #endif
+            status_note(AlmanacStatusArea::calendar, note);
             canvas->text(note, box(424, 525, 672, 30), Text::caption, muted);
         }
     }
@@ -756,6 +748,7 @@ struct AlmanacBook::View {
 #endif
             if (water.fixed_level_offset && offset != 0)
                 note = L"Offsets are saved for later. Choose Authored height for the Nas Riverside test.";
+            status_note(AlmanacStatusArea::waterfall, note);
             canvas->text(note, box(424, 443, 674, 42), Text::caption, muted);
             canvas->line(424, 486, 1098, 486, rule);
 #if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
@@ -763,40 +756,11 @@ struct AlmanacBook::View {
             std::array<wchar_t, 256> wide{};
             const auto length = std::min(status.size(), wide.size());
             std::copy_n(status.begin(), length, wide.begin());
+            status_note(AlmanacStatusArea::river, {wide.data(), length});
             canvas->text({wide.data(), length}, box(424, 491, 674, 57), Text::body, paper);
 #else
             canvas->text(L"Water choices are saved to the profile.", box(424, 491, 674, 57), Text::body, paper);
 #endif
-        }
-    }
-
-    void wind_page(const Canvas* canvas)
-    {
-        constexpr std::array labels{L"Everywhere", L"Hernand", L"Pailune", L"Demeniss", L"Delesyia",
-            L"Crimson Desert", L"Mountains", L"Desert terrain", L"Settlements"};
-        static_assert(labels.size()==static_cast<std::size_t>(WindRegion::count));
-        if (canvas) {
-            canvas->text(L"Wind", box(424, 110, 260, 44), Text::heading, brass);
-            canvas->text(L"Choose where the rule applies", box(424, 160, 650, 27), Text::caption, muted);
-        }
-        for (std::size_t index=0; index<labels.size(); ++index) {
-            const float x=424+227*static_cast<float>(index%3);
-            const float y=190+55*static_cast<float>(index/3);
-            button(canvas, {box(x,y,220,44),Action::wind_region,static_cast<int>(index)}, labels[index],
-                   index==wind_region);
-        }
-        const auto percent=calendar.wind_percent[wind_region];
-        wchar_t value[20]{};
-        if (percent) std::swprintf(value,std::size(value),L"%u%%",*percent);
-        if (canvas) canvas->text(L"Wind strength",box(424,382,260,42));
-        button(canvas, {box(620,382,44,42),Action::wind_value,-1}, L"\u2212");
-        button(canvas, {box(672,382,114,42),Action::wind_value,0,true},
-               edit_action==Action::wind_value ? (digit_count ? digits.data() : L"Type") : (percent ? value : L"Inherited"));
-        button(canvas, {box(794,382,44,42),Action::wind_value,1}, L"+");
-        button(canvas, {box(866,382,232,42),Action::wind_inherit,0,false,percent.has_value()}, L"Use inherited");
-        if (canvas) {
-            canvas->text(L"100% uses the game's authored wind. Terrain rules take priority over province rules.",
-                         box(424,448,674,58), Text::caption, muted);
         }
     }
 
@@ -823,7 +787,7 @@ struct AlmanacBook::View {
             canvas->line(42, 103, 356, 103, rule);
             const auto reading = read_calendar(calendar, preview_day);
             const auto season = reading ? static_cast<std::size_t>(reading->season) : 0;
-            canvas->plate(box(42, 286, 314, 190), season);
+            canvas->plate(box(42, 243, 314, 233), season);
             if (reading) {
                 wchar_t name[96]{};
                 if (const auto day = reading->day) {
@@ -849,11 +813,9 @@ struct AlmanacBook::View {
         }
         button(canvas, {box(42, 125, 314, 43), Action::calendar}, L"Calendar", page == Page::calendar);
         button(canvas, {box(42, 180, 314, 43), Action::water}, L"Rivers & Ice", page == Page::water);
-        button(canvas, {box(42, 235, 314, 43), Action::wind}, L"Wind", page == Page::wind);
         button(canvas, {box(1000, 40, 98, 42), Action::close_book}, L"Close");
         if (page == Page::calendar) calendar_page(canvas);
-        else if (page == Page::water) water_page(canvas);
-        else wind_page(canvas);
+        else water_page(canvas);
         const bool ready = save().status() != AlmanacProfileSaveStatus::pending;
         if (canvas) {
             canvas->line(424, 562, 1098, 562, rule);
@@ -863,14 +825,14 @@ struct AlmanacBook::View {
                          box(424, 618, 670, 32), Text::caption, muted);
         }
         button(canvas, {box(424, 574, 244, 42), Action::save, 0, false, ready},
-               page == Page::water ? L"Save water profile" : L"Save calendar profile", false, true);
+               page == Page::calendar ? L"Save calendar profile" : L"Save water profile", false, true);
         button(canvas, {box(680, 574, 130, 42), Action::load, 0, false, ready}, L"Load saved");
         button(canvas, {box(822, 574, 125, 42), Action::reset}, L"Reset draft");
         button(canvas, {box(959, 574, 139, 42), Action::export_profile}, L"Copy profile");
         constexpr std::array sizes{L"Size  Small", L"Size  Medium", L"Size  Large"};
         button(canvas, {box(42, 609, 145, 37), Action::book_size}, sizes[book_size]);
         if (selected >= count || !controls[selected].enabled) {
-            selected = static_cast<std::size_t>(page);
+            selected = page == Page::calendar ? 0 : 1;
         }
     }
 };
@@ -1232,7 +1194,7 @@ void AlmanacBook::release() noexcept
 #ifdef PYWEL_ALMANAC_BOOK_REPLAY
 namespace pywel::menu {
 
-int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_preview)
+int replay_almanac_book(const wchar_t* path, bool calendar_preview)
 {
     using Key = AlmanacKey;
     AlmanacBook::View view;
@@ -1253,7 +1215,7 @@ int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_pr
         view.input(nullptr, frame);
     };
     view.layout(nullptr);
-    if (view.count != 39 || view.page != Page::calendar || view.calendar.snow_pace != SnowPace::normal) return 1;
+    if (view.count != 38 || view.page != Page::calendar || view.calendar.snow_pace != SnowPace::normal) return 1;
     click(1040, 132, 1040);
     if (view.calendar.snow_pace != SnowPace::fast) return 30;
     command(Key::pad_left);
@@ -1284,12 +1246,12 @@ int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_pr
     };
     if (!routed.pointer(test_window, 701, 404, 0, true, 0)
         || !routed.pointer(test_window, 701, 404, 0, false, 0)
-        || !tap(VK_OEM_MINUS, 0x0c) || !tap('0', 0x0b, U'0')
+        || !tap(VK_OEM_MINUS, 0xc) || !tap('0', 0xb, U'0')
         || !tap(VK_DECIMAL, 0x53) || !tap(VK_NUMPAD5, 0x4c) || !tap(VK_RETURN, 0x1c)) return 21;
     view.input(nullptr, routed.take_frame());
     if (view.water.fixed_level_offset != -.5) return 15;
     click(701, 404, 701);
-    if (!tap(VK_OEM_MINUS, 0x0c) || !tap(VK_RETURN, 0x1c)) return 22;
+    if (!tap(VK_OEM_MINUS, 0xc) || !tap(VK_RETURN, 0x1c)) return 22;
     view.input(nullptr, routed.take_frame());
     if (!view.number_invalid || view.water.fixed_level_offset != -.5) return 23;
     command(Key::escape);
@@ -1300,46 +1262,35 @@ int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_pr
     // The click and first digit arrive before the same Present.
     if (!routed.pointer(test_window, 1026, 429, 0, true, 0)
         || !routed.pointer(test_window, 1026, 429, 0, false, 0)
-        || !tap('1', 0x02) || !tap(VK_NUMPAD2, 0x50, U'2') || !tap('7', 0x08)
-        || !tap(VK_BACK, 0x0e) || !tap('0', 0x0b) || !tap(VK_TAB, 0x0f)) return 25;
+        || !tap('1', 0x2) || !tap(VK_NUMPAD2, 0x50, U'2') || !tap('7', 0x8)
+        || !tap(VK_BACK, 0xe) || !tap('0', 0xb) || !tap(VK_TAB, 0xf)) return 25;
     view.input(nullptr, routed.take_frame());
     if (view.edit_action || view.calendar.season_days[3] != 120) return 26;
     click(1026, 429, 1026);
-    if (!tap('0', 0x0b) || !routed.pointer(test_window, 728, 443, 0, true, 0)
+    if (!tap('0', 0xb) || !routed.pointer(test_window, 728, 443, 0, true, 0)
         || !routed.pointer(test_window, 728, 443, 0, false, 0)) return 27;
     view.input(nullptr, routed.take_frame());
     if (view.edit_action || view.calendar.season_days[3] != 0 || view.calendar.season_days[2] != 31) return 28;
-    click(75,252,75);
-    if (view.page != Page::wind || &view.save() != &view.calendar_save) return 32;
-    click(710,212,710);
-    click(726,400,726);
-    if (!tap('0',0x0b) || !tap(VK_RETURN,0x1c)) return 33;
-    view.input(nullptr,routed.take_frame());
-    if (view.calendar.wind_percent[1]!=0u) return 34;
-    command(Key::pad_right);
-    if (view.calendar.wind_percent[1]!=5u) return 35;
-    click(1000,400,1000);
-    if (view.calendar.wind_percent[1]) return 36;
-    command(Key::pad_left_shoulder);
-    if (view.page!=Page::water) return 37;
-    command(Key::pad_right_shoulder);
-    if (view.page!=Page::wind) return 38;
-    click(835,400,835);
-    const auto seasonal_calendar=view.calendar.season_days;
-    click(883,595,883);
-    if (view.calendar.wind_percent[1] || view.calendar.season_days!=seasonal_calendar) return 39;
-    click(835,400,835);
-    command(Key::pad_right_shoulder);
-    if (view.page!=Page::calendar) return 40;
-    click(883,595,883);
-    if (view.calendar.wind_percent[1]!=105u || view.calendar.season_days[3]!=30u) return 41;
+    // A confirmed click must keep the number typed before release and focus
+    // the clicked field for the next number.
+    if (!routed.pointer(test_window, 1026, 429, 0, true, 0)) return 42;
+    view.input(nullptr, routed.take_frame());
+    command(Key::pad_up);
+    if (!tap('5', 0x6) || !tap('2', 0x3)
+        || !routed.pointer(test_window, 1026, 429, 0, false, 0)
+        || !tap('4', 0x5) || !tap('5', 0x6) || !tap(VK_RETURN, 0x1c)) return 42;
+    view.input(nullptr, routed.take_frame());
+    if (view.edit_action || view.calendar.season_days[3] != 45 || view.calendar.season_days[1] != 52) {
+        std::fputs("Mouse release lost a number typed after controller navigation.\n", stderr);
+        return 42;
+    }
+    std::puts("Mouse release preserves both typed values across controller navigation.");
     click(62, 197, 62);
     command(Key::pad_cancel);
     if (!view.close) return 8;
     view.close = false;
     view.using_pointer = false;
     if (calendar_preview) view.select_page(Page::calendar);
-    if (wind_preview) view.select_page(Page::wind);
 
     const BookComApartment apartment;
     if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE) return 9;
@@ -1387,7 +1338,7 @@ int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_pr
         || FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache))
         || FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr))
         || FAILED(frame->WriteSource(resources.bitmap.Get(), nullptr)) || FAILED(frame->Commit()) || FAILED(encoder->Commit())) return 13;
-    std::puts("Almanac calendar, water and wind passed keyboard, controller, pointer and software drawing checks.");
+    std::puts("Almanac snow pace, keyboard/controller focus, routed typed values, mouse slider, authored height and software drawing passed.");
     return 0;
 }
 
@@ -1396,8 +1347,6 @@ int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_pr
 int wmain(int argc, wchar_t** argv)
 {
     const bool calendar_preview = argc == 3 && std::wstring_view(argv[2]) == L"--calendar";
-    const bool wind_preview = argc == 3 && std::wstring_view(argv[2]) == L"--wind";
-    return argc == 2 || calendar_preview || wind_preview
-        ? pywel::menu::replay_almanac_book(argv[1], calendar_preview, wind_preview) : 14;
+    return argc == 2 || calendar_preview ? pywel::menu::replay_almanac_book(argv[1], calendar_preview) : 14;
 }
 #endif

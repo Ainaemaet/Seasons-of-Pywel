@@ -73,7 +73,7 @@ private:
     std::size_t event_count_ = 0;
     using PointerEvent = AlmanacInputFrame::PointerEvent;
     std::array<PointerEvent, 64> pointer_events_{};
-    std::array<Route, 3> pointer_buttons_{};
+    std::array<Route, 5> pointer_buttons_{};
     std::size_t pointer_count_ = 0;
     std::size_t next_order_ = 0;
     bool ready_ = false;

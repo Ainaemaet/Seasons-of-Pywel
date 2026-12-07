@@ -5,6 +5,7 @@
 #include <Xinput.h>
 
 #include <cstring>
+#include <utility>
 
 namespace pywel::menu {
 
@@ -15,6 +16,7 @@ AlmanacWindowInput::AlmanacWindowInput(std::uint64_t window) noexcept
 void AlmanacWindowInput::set_renderer_ready(bool ready) noexcept
 {
     const std::lock_guard lock{mutex_};
+    if (!ready) shortcut_ = ShortcutState::waiting_for_release;
     input_.set_renderer_ready(ready);
 }
 
@@ -232,6 +234,45 @@ bool AlmanacWindowInput::set_keyboard_idle_focus(std::uint64_t window, bool focu
     std::array<AlmanacKey, 10> held{};
     const auto count = gamepad_.copy_held(held);
     return keyboard_.focus(window, focused, {}, {held.data(), count});
+}
+
+AlmanacShortcutEvent AlmanacWindowInput::sample_keyboard_shortcut(std::uint64_t window, bool foreground,
+                                                                 bool letter_down, bool modifiers, bool alt_down) noexcept
+{
+    const std::lock_guard lock{mutex_};
+    using State = ShortcutState;
+    using Event = AlmanacShortcutEvent;
+    if (!window || window != window_) return Event::none;
+    if (!foreground || !input_.renderer_ready()) {
+        shortcut_ = State::waiting_for_release;
+        keyboard_.focus(window, false);
+        return Event::none;
+    }
+    if (alt_down) {
+        shortcut_ = State::waiting_for_release;
+        return Event::none;
+    }
+    if (letter_down) {
+        if (shortcut_ == State::armed) {
+            shortcut_ = modifiers ? State::pressed : State::waiting_for_release;
+            if (modifiers) return Event::pressed;
+        }
+        return Event::none;
+    }
+
+    // Leave releases belonging to an existing menu press on the window route.
+    // The neutral shortcut sample lets the controller use the same focus state.
+    if (!input_.keyboard_capture_pending()) {
+        std::array<AlmanacKey, 10> held{};
+        const auto count = gamepad_.copy_held(held);
+        keyboard_.focus(window, true, {}, {held.data(), count});
+    }
+    const auto previous = std::exchange(shortcut_, State::armed);
+    if (previous == State::pressed) {
+        const bool opening = !input_.visible();
+        if (input_.set_open(window, opening)) return opening ? Event::opened : Event::closed;
+    }
+    return previous == State::waiting_for_release ? Event::armed : Event::none;
 }
 
 AlmanacInputFrame AlmanacWindowInput::take_frame() noexcept

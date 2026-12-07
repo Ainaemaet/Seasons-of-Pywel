@@ -15,7 +15,7 @@ constexpr std::uint32_t query_return = 0x40f6378;
 constexpr std::uint32_t present_call = 0x40f6b0b;
 constexpr std::uint32_t present_return = 0x40f6b0e;
 
-constexpr std::size_t window_offset = 0x08;
+constexpr std::size_t window_offset = 0x8;
 constexpr std::size_t queue_owner_offset = 0x38;
 constexpr std::size_t graphics_owner_offset = 0x40;
 constexpr std::size_t chain_offset = 0xa8;

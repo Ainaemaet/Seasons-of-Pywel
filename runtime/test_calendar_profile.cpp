@@ -30,17 +30,6 @@ void check_valid_profiles()
     require(default_day && default_day->season == pywel::Season::autumn && default_day->day
             && default_day->day->number == 1 && default_day->temperature_shift_c == 1.0f,
             "profile defaults should reach the model");
-    const auto wind = parse("[pywel-calendar-v1]\nwind_everywhere=100\nwind_hernand=0\nwind_mountains=400\n");
-    const auto index = [](pywel::WindRegion region) { return static_cast<std::size_t>(region); };
-    require(wind.settings && wind.settings->wind_percent[index(pywel::WindRegion::everywhere)]==100u
-            && wind.settings->wind_percent[index(pywel::WindRegion::hernand)]==0u
-            && wind.settings->wind_percent[index(pywel::WindRegion::mountains)]==400u
-            && !wind.settings->wind_percent[index(pywel::WindRegion::pailune)],"regional wind was not read");
-    require(parse(pywel::serialize_calendar_profile(*wind.settings).value()).settings == wind.settings,
-            "regional wind profiles did not round trip");
-    require(!parse("[pywel-calendar-v1]\nwind_desert=401").settings
-            && !parse("[pywel-calendar-v1]\nwind_hernand=20\nwind_hernand=0").settings,
-            "invalid or duplicate wind accepted");
 
     const auto winter = parse("\xef\xbb\xbf# profile\r\n  [pywel-calendar-v1]\r\n"
                               " season = winter\r\n transition_days=4\r\n");

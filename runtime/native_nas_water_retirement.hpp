@@ -18,6 +18,7 @@ struct NativeNasWaterRetirementSites {
     std::uintptr_t cold_table, summer_table;
     std::uintptr_t cold_entry, summer_entry, cold_body, summer_body, cleanup_return;
     std::array<std::uint8_t, 16> cold_prefix, summer_prefix;
+    std::uint16_t cleanup_slot = 0x3b8;
 };
 
 inline constexpr NativeNasWaterRetirementSites nas_water_retained_retirement{
@@ -38,6 +39,16 @@ inline constexpr NativeNasWaterRetirementSites nas_water_26776744_retirement{
     {0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x48,0x81,0xec,0x30,0x01,0x00,0x00,0x48},
 };
 
+// The 2.06 attachment dispatcher uses +0x3d8 for release. Both +0x3b8
+// slots now query token status. The Cold and Summer token layouts are unchanged.
+inline constexpr NativeNasWaterRetirementSites nas_water_27031466_retirement{
+    0x3fca0e0, 0x4727260, 0x62ede78, 0x62a3840, 0x62a2370,
+    0x3be1240, 0x3c0e6f0, 0x11119be0, 0x111ab280, 0x3bc2844,
+    {0x40,0x53,0x48,0x83,0xec,0x40,0x49,0x89,0xc9,0x48,0x8d,0x44,0x24,0x30,0x48,0x89},
+    {0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x48,0x81,0xec,0x30,0x1,0x0,0x0,0x48},
+    0x3d8,
+};
+
 bool matches_nas_water_retirement_image(
     std::uintptr_t image, NativeRangeReader read, void* context,
     const NativeNasWaterRetirementSites& sites = nas_water_retained_retirement) noexcept;
@@ -55,6 +66,7 @@ public:
     struct Api {
         NativeNasWaterRemoval::Api removal;
         water_retirement::Api journal;
+        const NativeNasWaterRetirementSites* sites = &nas_water_retained_retirement;
     };
 
     bool prepare(const Api& api, const Context& context, const water_scene_lease::Lease& source,
@@ -80,6 +92,9 @@ public:
     bool release_before_shutdown(const Context& context);
 
 private:
+    friend class NativeNasWaterStage;
+    bool reset_requested_completion(const Context& context);
+
     NativeNasWaterRemoval removal_;
     water_retirement::Journal journal_;
     std::atomic<std::uintptr_t> tracked_scene_{0};

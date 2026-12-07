@@ -6,7 +6,7 @@
 namespace pywel {
 namespace {
 
-constexpr std::array<float, 4> seasonal_shift_c{-6.0f, summer_temperature_shift_c, -8.0f, -24.0f};
+constexpr std::array<float, 4> seasonal_shift_c{-6.0f, summer_temperature_shift_c, -8.0f, winter_temperature_shift_c};
 constexpr std::size_t season_count = seasonal_shift_c.size();
 
 }  // namespace

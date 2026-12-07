@@ -95,6 +95,7 @@ StartupLoaderRoute inspect_loader_route(std::uint64_t loader_base, std::span<voi
 bool matches_almanac_startup(const StartupLoaderRoute& route, std::span<void* const> frames,
                              std::uint64_t game_base,
                              AlmanacGameBuild build = AlmanacGameBuild::steam_26480954) noexcept;
+bool matches_27031466_startup_site(std::uint64_t game_base, NativeRangeReader read, void* context) noexcept;
 std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller,
                                              bool* qualified_almanac_startup = nullptr,
                                              AlmanacGameBuild build = AlmanacGameBuild::steam_26480954);

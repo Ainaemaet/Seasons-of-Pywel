@@ -30,6 +30,18 @@ AlmanacNativeHookState install_almanac_native_hooks(
 AlmanacNativeHookState almanac_native_hook_state() noexcept;
 AlmanacNativeEntries almanac_native_originals() noexcept;
 
+// The successful back-buffer setup runs after the wrapper
+// publishes its chain and before DXGI window association and HDR selection.
+using AlmanacChainPublication = bool (WINAPI*)(void*, void*, void*, UINT, UINT);
+constexpr std::uint32_t almanac_chain_publication_return(AlmanacGameBuild build) noexcept
+{
+    if (build == AlmanacGameBuild::steam_26776744) return 0x4177d58;
+    if (build == AlmanacGameBuild::steam_27031466) return 0x42e60f8;
+    return 0;
+}
+bool install_almanac_chain_publication_hook(AlmanacChainPublication callback, AlmanacGameBuild build) noexcept;
+AlmanacChainPublication almanac_chain_publication_original() noexcept;
+
 using AlmanacAssociateWindow = HRESULT (STDMETHODCALLTYPE*)(IDXGIFactory2*, HWND, UINT);
 using AlmanacSetColorSpace = HRESULT (STDMETHODCALLTYPE*)(IDXGISwapChain4*, DXGI_COLOR_SPACE_TYPE);
 

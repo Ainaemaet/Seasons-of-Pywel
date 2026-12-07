@@ -45,6 +45,14 @@ inline constexpr NativeNasWaterLayout nas_water_26776744_layout{
     0x3ec4260, 0x4151920, 0x3d5aee0, 0x3d6aef2,
 };
 
+// Stock Steam 2.06 World and queue layout. This profile supports the
+// detached lineage checks until the resident mutation callbacks are ported.
+inline constexpr NativeNasWaterLayout nas_water_27031466_layout{
+    0x730bd60, 0x730a480, 0x73dca10, 0x62f0358, 0x62ee120, 0x62ede10,
+    0x70d3f64, 0xfa4b0, 0xfa4c0,
+    0x4027270, 0x42bff90, 0x3ebba30, 0x3ecbaae,
+};
+
 struct NativeNasWaterLineage {
     std::uint64_t physics_owner;
     std::uint64_t physics_queue;
@@ -87,7 +95,7 @@ public:
     bool enter_queue(const NativeNasWaterOwner& before, const NativeNasWaterOwner& after) noexcept;
     bool enter_guarded(const NativeNasWaterOwner& owner, const water_pami::Phase& phase) noexcept;
     void prepare(const water_pami::Api& api, const water_pami::Family& liquid, const water_pami::Family& ice);
-    const water_pami::Owner* ice_donor(const water_pami::Phase& phase, int mode) const noexcept;
+    const water_pami::Owner* surface_donor(const water_pami::Phase& phase, int mode) const noexcept;
     bool enter_drain(std::uint32_t thread, const NativeNasWaterLineage& lineage) noexcept;
     const NativeNasWaterOwner* draining_owner() const noexcept;
     water_pami::Phase draining_phase() const noexcept;

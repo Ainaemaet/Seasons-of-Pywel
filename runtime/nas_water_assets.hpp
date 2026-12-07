@@ -14,11 +14,16 @@
 namespace pywel {
 
 inline constexpr char nas_water_original_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pami";
+inline constexpr char nas_water_original_mesh_path[] = "leveldata/hda/hda_55a3878b7a6f005440.pam";
 inline constexpr std::array<float, 2> nas_water_authored_xz{-10175.39453125f, -4408.37255859375f};
 using NasWaterStartupIce = std::variant<IceCover, SeasonReading>;
 using NasRiverSelection = std::optional<NasWaterStartupIce> (*)() noexcept;
-using WardrobeSeason = std::optional<Season> (*)() noexcept;
-using NasWaterfallSelection = bool (*)(bool frozen_in_local_climate) noexcept;
+struct WardrobeSeason {
+    std::optional<Season> (*sample)() noexcept = nullptr;
+    std::uint64_t (*revision)() noexcept = nullptr;
+
+    explicit operator bool() const noexcept { return sample && revision; }
+};
 
 struct NasWaterResourcePayload {
     std::string path;
@@ -28,20 +33,8 @@ struct NasWaterResourcePayload {
 // Steam 26776744, UID 43. The upper stream meets the curtain at this XZ,
 // above the separately placed Nas ice surface.
 inline constexpr std::array<float, 2> nas_waterfall_lip_xz{-10201.4228515625f, -4413.2626953125f};
-inline constexpr std::array<std::string_view, 3> nas_waterfall_paths{
-    "leveldata/bin__/rootlevel/aka_waterfall_fx_01.palevel",
-    "pywel/bin__/waterfalls/8378a0591e0e89dce3cbefdb9f0b18ca6408a831d8d7bb040c5226d37c632a2b/nas_20m.prefab",
-    "effect/binary__/releasebin/pywel/waterfalls/8e2a09fffa3819b075f9320581b9ab7eae4624fc53ede8028515228a7c99dc85/fx_waterfall_20m_a__waterfall1.pae",
-};
-using NasWaterfallAssets = std::array<NasWaterResourcePayload, nas_waterfall_paths.size()>;
-
-inline constexpr std::array<std::string_view, 4> snow_footprint_paths{
-    "effect/binary__/releasebin/fx_action_footprint_snow_a.pae",
-    "effect/binary__/releasebin/fx_action_footprint_snow_a__animal.pae",
-    "effect/binary__/releasebin/fx_action_footprint_snow_a__human_left.pae",
-    "effect/binary__/releasebin/fx_action_footprint_snow_a__human_right.pae",
-};
-using SnowFootprintAssets = std::array<NasWaterResourcePayload, snow_footprint_paths.size()>;
+inline constexpr std::string_view nas_waterfall_effect_path =
+    "effect/binary__/releasebin/fx_waterfall_20m_a__waterfall1.pae";
 
 struct NasWaterResourceAlias {
     std::string path;
@@ -71,5 +64,23 @@ constexpr bool nas_water_ice_mode(int mode) noexcept
 std::optional<NasWaterResourceFamilies> prepare_nas_water_resource_families(
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab);
+
+// Regional visual variants retain the original StaticMesh geometry reference
+// and every non-surface material. Collision/trigger metadata is not rewritten.
+std::optional<std::array<NasWaterResourcePayload,4>> prepare_regional_water_visuals(
+    std::string_view original_path,WaterKind kind,std::span<const std::uint8_t> pami);
+
+struct RegionalWaterNativeAlias {std::string path,source;unsigned kind=0;};
+struct RegionalWaterResourceFamily {
+    NasWaterResourcePayload pami,meshinfo;
+    std::vector<RegionalWaterNativeAlias> geometry;
+};
+// The working local switch gives each mode a complete native family. Merely
+// replacing PAMI material data while retaining the old PAM identity does not
+// establish that the resident render instance has consumed that material data.
+// These aliases preserve original geometry/HKX I/O and stock MeshInfo bytes.
+std::optional<std::array<RegionalWaterResourceFamily,4>> prepare_regional_water_families(
+    std::string_view original_path,WaterKind kind,std::span<const std::uint8_t> pami,
+    std::span<const std::uint8_t> meshinfo,unsigned companion_flags);
 
 }  // namespace pywel

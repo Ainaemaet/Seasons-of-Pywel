@@ -60,6 +60,7 @@ struct Api {
     // lifecycle contract. A current image must explicitly select its layout.
     water_cold_tokens::Layout coldLayout=water_cold_tokens::Layout::LegacyTwoTokens;
     uintptr_t cleanupCallerRva=0x370AF0E;
+    NativeWaterSceneLayout sceneLayout{};
     bool Complete()const{return read&&current&&sceneVt&&meshVt&&coldVt&&summerVt&&
         water_cold_tokens::Supported(coldLayout)&&cleanupCallerRva;}
 };
@@ -123,6 +124,11 @@ class Journal {
             scope.serial_==serial_&&scope.epoch_==lineage_.context.epoch;
     }
     bool Origin(const Context& context)const{return context.observerThread&&context.observerThread==lineage_.context.phase.thread;}
+    void Clear(){
+        armed_=active_=terminal_=closed_=failed_=false;failure_=Failure::None;
+        api_={};lineage_={};graph_={};sourceOwnerCell_=0;observedArmThread_=0;
+        expected_.clear();tokens_.clear();merge_.clear();scratch_.clear();
+    }
     bool Observer(const Scope& scope,const Context& context)const{
         return context.observerThread&&context.observerThread==scope.observerThread_;
     }
@@ -239,7 +245,7 @@ class Journal {
         auto read=[&](void* out,uintptr_t from,size_t n){return api.read(out,from,n);};
         try{
             if(!api.current(lineage,lineage.context)||(observed&&!api.observed(lineage,lineage.context))||
-               !water_scene_walk::Inspect(lineage.sourceRoot,api.sceneVt,api.meshVt,false,read,actual,limits.graph)||!SameGraph(graph,actual))return false;
+               !water_scene_walk::Inspect(lineage.sourceRoot,api.sceneVt,api.meshVt,false,read,actual,limits.graph,api.sceneLayout)||!SameGraph(graph,actual))return false;
             expected_.reserve(limits.attachments);tokens_.reserve(limits.tokens);
             merge_.reserve(limits.tokens);scratch_.reserve((std::max)(size_t(2),(std::max)(limits.tokens,limits.arrayTokens)));
             graph_=std::move(actual);
@@ -279,7 +285,7 @@ public:
         water_scene_walk::Graph actual;
         auto read=[&](void* out,uintptr_t from,size_t n){return Copy(out,from,n);};
         try{
-            if(!water_scene_walk::Inspect(sourceRoot,api_.sceneVt,api_.meshVt,false,read,actual,limits_.graph)||!SameGraph(graph_,actual)){
+            if(!water_scene_walk::Inspect(sourceRoot,api_.sceneVt,api_.meshVt,false,read,actual,limits_.graph,api_.sceneLayout)||!SameGraph(graph_,actual)){
                 Fail(Failure::Graph);return scope;
             }
             if(!CaptureAttachments())return scope;
@@ -380,9 +386,15 @@ public:
     bool Reset(const Context& context){
         std::lock_guard<std::mutex> guard(lock_);
         if(!armed_||failed_||!terminal_||active_||!closed_||!Origin(context)||!RetiredCurrent(context)||!Observed()||!Gone())return false;
-        armed_=false;terminal_=closed_=false;api_={};lineage_={};graph_={};sourceOwnerCell_=0;
-        observedArmThread_=0;
-        expected_.clear();tokens_.clear();merge_.clear();scratch_.clear();return true;
+        Clear();return true;
+    }
+    // The host closes hook admission and releases native references in the
+    // pre-World interval. This discards observations, without completing them.
+    bool DiscardDrained(const Context& context){
+        std::lock_guard<std::mutex> guard(lock_);
+        if(!armed_)return true;
+        if(active_||!Origin(context)||!lineage_.context.Same(context))return false;
+        Clear();return true;
     }
     Snapshot Status()const{
         std::lock_guard<std::mutex> guard(lock_);Snapshot out;

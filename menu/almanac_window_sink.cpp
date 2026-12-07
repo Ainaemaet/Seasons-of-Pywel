@@ -1,5 +1,6 @@
 #include "almanac_window_sink.hpp"
 
+#include <algorithm>
 #include <array>
 #include <windowsx.h>
 
@@ -66,14 +67,17 @@ public:
                                sizeof(raw)) == sizeof(raw) ? raw.dwType : UINT_MAX;
     }
 
-    bool keyboard_idle() noexcept override
+    bool keyboard_idle(bool allow_opener_keys) noexcept override
     {
         std::array<BYTE, 256> keys{};
         if (!GetKeyboardState(keys.data())) {
             return false;
         }
-        for (const auto key : keys) {
-            if (key & 0x80) {
+        constexpr std::array<std::size_t, 7> opener_keys{'L', VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                                                         VK_SHIFT, VK_LSHIFT, VK_RSHIFT};
+        for (std::size_t key = 0; key < keys.size(); ++key) {
+            if ((keys[key] & 0x80)
+                && (!allow_opener_keys || std::ranges::find(opener_keys, key) == opener_keys.end())) {
                 return false;
             }
         }
@@ -97,8 +101,8 @@ std::shared_ptr<AlmanacWindowFocusApi> native_almanac_window_focus_api()
 
 AlmanacWindowInputSink::AlmanacWindowInputSink(
     HWND window, std::shared_ptr<AlmanacWindowInput> input, std::shared_ptr<AlmanacWindowFocusApi> api,
-    void (*opened)() noexcept) noexcept
-    : window_(window), input_(std::move(input)), api_(std::move(api)), opened_(opened)
+    void (*opened)() noexcept, bool window_shortcut) noexcept
+    : window_(window), input_(std::move(input)), api_(std::move(api)), opened_(opened), window_shortcut_(window_shortcut)
 {}
 
 bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexcept
@@ -139,7 +143,11 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
     }
     const bool owns_event = event && opener_scan_ && event->scan == opener_scan_;
     const bool was_armed = armed_;
-    if (!armed_ && focused && api_->keyboard_idle()) {
+    const bool fresh_opener = focused && !stopped_ && !opener_scan_ && event && event->down && !event->repeat
+        && message.word == 'L' && api_->opener_modifiers() && input_->renderer_ready();
+    // A focused game window may deliver the chord before delivering an idle
+    // message. A fresh press can arm it if only the shortcut keys are held.
+    if (!armed_ && focused && (api_->keyboard_idle() || (fresh_opener && api_->keyboard_idle(true)))) {
         armed_ = input_->set_keyboard_idle_focus(window, true);
         if (!owns_event || event->down) {
             opener_scan_ = 0;
@@ -148,7 +156,7 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
 
     if (owns_event && !event->down) {
         opener_scan_ = 0;
-        if (message.message == WM_KEYUP && was_armed && focused && !stopped_) {
+        if (window_shortcut_ && message.message == WM_KEYUP && was_armed && focused && !stopped_) {
             const bool opening = !input_->visible();
             if (input_->set_open(window, opening)) {
                 sync_cursor();
@@ -160,9 +168,7 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
     if (owns_event) {
         return true;
     }
-    if (event && event->down && !event->repeat && armed_ && focused && !stopped_ && !opener_scan_
-        && message.word == 'L' && api_->opener_modifiers()
-        && input_->renderer_ready()) {
+    if (fresh_opener && armed_) {
         opener_scan_ = event->scan;
         return true;
     }
@@ -186,16 +192,23 @@ bool AlmanacWindowInputSink::message(const AlmanacWindowMessage& message) noexce
     case WM_MOUSEWHEEL:
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_LBUTTONUP:
     case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: case WM_RBUTTONUP:
-    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP: {
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP: {
         POINT point{GET_X_LPARAM(message.long_word), GET_Y_LPARAM(message.long_word)};
         const bool wheel = message.message == WM_MOUSEWHEEL;
         float x = 0, y = 0;
         if (!api_->client_point(window_, point, wheel, x, y)) {
             return false;
         }
-        const int button = message.message >= WM_LBUTTONDOWN && message.message <= WM_MBUTTONDBLCLK
+        int button = message.message >= WM_LBUTTONDOWN && message.message <= WM_MBUTTONDBLCLK
             ? static_cast<int>((message.message - WM_LBUTTONDOWN) / 3) : -1;
-        const bool down = button >= 0 && (message.message - WM_LBUTTONDOWN) % 3 != 1;
+        bool down = button >= 0 && (message.message - WM_LBUTTONDOWN) % 3 != 1;
+        if (message.message >= WM_XBUTTONDOWN && message.message <= WM_XBUTTONDBLCLK) {
+            const auto side = GET_XBUTTON_WPARAM(message.word);
+            if (side != XBUTTON1 && side != XBUTTON2) return false;
+            button = side == XBUTTON1 ? 3 : 4;
+            down = message.message != WM_XBUTTONUP;
+        }
         return input_->pointer(window, x, y, button, down,
                                wheel ? static_cast<float>(GET_WHEEL_DELTA_WPARAM(message.word)) / WHEEL_DELTA : 0);
     }

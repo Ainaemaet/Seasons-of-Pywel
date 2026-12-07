@@ -1,4 +1,6 @@
 #include "nas_water_reader_windows.cpp"
+#include "nas_fishing_sites.hpp"
+#include "native_nas_curtain_creation.hpp"
 
 #include <bit>
 #include <cstdio>
@@ -24,7 +26,7 @@ std::vector<std::uint8_t> read(const std::filesystem::path& path)
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
-bool tables_match(const wchar_t* path)
+bool tables_match(const wchar_t* path, const ReaderGameProfile& profile)
 {
     const auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -42,29 +44,101 @@ bool tables_match(const wchar_t* path)
     }
 
     constexpr std::uintptr_t preferred = 0x140000000;
-    const auto& profile = reader_game_profiles.back();
-    std::array<std::uintptr_t, 14> base_disk{}, package_disk{};
+    NativeWorkerTable base_disk{}, package_disk{};
     std::uintptr_t map_type = 0;
     std::uint32_t descriptor = 0;
     constexpr char expected_type[] = ".?AVBasePackageResourceMap@pa@@";
     std::array<char, sizeof(expected_type)> type_name{};
-    const bool copied = copy_native(base_disk.data(), view + profile.base_table, sizeof(base_disk))
-        && copy_native(package_disk.data(), view + profile.package_table, sizeof(package_disk))
+    const bool copied = copy_native(base_disk.data(), view + profile.base_table - sizeof(void*), profile.worker_table_bytes())
+        && copy_native(package_disk.data(), view + profile.package_table - sizeof(void*), profile.worker_table_bytes())
         && copy_native(&map_type, view + profile.map_table - sizeof(map_type), sizeof(map_type))
         && map_type >= preferred
         && copy_native(&descriptor, view + map_type - preferred + 12, sizeof(descriptor))
         && copy_native(type_name.data(), view + descriptor + 16, type_name.size())
         && std::string_view(type_name.data(), type_name.size()) == std::string_view(expected_type, sizeof(expected_type));
-    UnmapViewOfFile(view);
-    if (!copied) {
-        return false;
-    }
-    for (std::size_t i = 0; i < base_disk.size(); ++i) {
-        if (base_disk[i] != preferred + profile.base[i] || package_disk[i] != preferred + profile.package[i]) {
-            return false;
+    const auto mapped_image = +[](void* view, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        if (at < preferred) return 0;
+        return copy_native(out.data(), static_cast<const std::uint8_t*>(view) + (at - preferred), out.size()) ? out.size() : 0;
+    };
+    auto* context = const_cast<std::uint8_t*>(view);
+    const auto build = profile.extended_tables()
+        ? AlmanacGameBuild::steam_27031466 : AlmanacGameBuild::steam_26776744;
+    const auto* fishing = nas_fishing_sites(build);
+    const auto stock_base = logical_worker_methods(profile, base_disk);
+    const auto stock_package = logical_worker_methods(profile, package_disk);
+    bool ok = copied && fishing && fishing->match(preferred, mapped_image, context)
+        && matches_stock_methods(stock_base, profile.base, preferred)
+        && matches_stock_methods(stock_package, profile.package, preferred);
+    if (profile.extended_tables()) {
+        const auto matches_at = [view](std::uintptr_t rva, const auto& expected) {
+            std::remove_cvref_t<decltype(expected)> actual{};
+            return copy_native(actual.data(), view + rva, sizeof(actual)) && actual == expected;
+        };
+        constexpr std::array<std::uintptr_t, 13> expected_map{
+            preferred + 0x1578ac0, preferred + 0x4d9a88e, preferred + 0x4d9a88e, preferred + 0x4d9a88e,
+            preferred + 0x4d9a88e, preferred + 0x4d9a88e, preferred + 0x4d9a88e, preferred + 0x4d9a88e,
+            preferred + 0x1578c00, preferred + 0x3b8f80, preferred + 0x4d9a88e, preferred + 0x1578c20,
+            preferred + 0x5cbade0, // next complete-object locator
+        };
+        constexpr std::array<std::uint8_t, 11> readiness{
+            0x48, 0x8b, 0x49, 0x18, 0x48, 0x8b, 0x01, 0x48, 0xff, 0x60, 0x48,
+        };
+        constexpr std::array<std::uint8_t, 32> map_update{
+            0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd9, 0xff, 0x50, 0x50, 0x48,
+            0x8b, 0x03, 0x48, 0x8b, 0xcb, 0xff, 0x50, 0x58, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3,
+        };
+        constexpr std::array<std::uint8_t, 3> always_ready{0xb0, 0x01, 0xc3};
+        constexpr std::array<std::uintptr_t, 9> package_slots{3, 4, 5, 6, 7, 11, 12, 13, 14};
+        for (std::size_t i = 0; i < reader_slots.size(); ++i) {
+            ok = ok && profile.physical_worker_slot(reader_slots[i]) == package_slots[i];
         }
+        ok = ok && reinterpret_cast<std::uintptr_t>(base_disk[3]) == preferred + profile.base_readiness
+            && reinterpret_cast<std::uintptr_t>(package_disk[3]) == preferred + profile.package_readiness
+            && matches_at(profile.map_table, expected_map) && matches_at(profile.package_readiness, readiness)
+            && matches_at(0x1578c00, map_update) && matches_at(0x3b8f80, always_ready);
+        auto legacy = profile;
+        legacy.base_readiness = legacy.package_readiness = 0;
+        ok = ok && !matches_stock_methods(logical_worker_methods(legacy, package_disk), profile.package, preferred)
+            && check_dmm_reader(profile, preferred, stock_package, 0, mapped_image, context)
+                == NasWaterReaderProgress::refused
+            && profile.mount == ReaderMount::stock_only
+            && allows_stock_publication(profile, preferred, stock_package, false)
+            && !allows_stock_publication(profile, preferred, stock_package, true);
+        // Even methods Pywel does not replace must still be stock-owned.
+        for (std::size_t slot = 0; slot < stock_package.size(); ++slot) {
+            auto foreign = stock_package;
+            foreign[slot] = nullptr;
+            ok = ok && !allows_stock_publication(profile, preferred, foreign, false);
+        }
+        const auto* old_fishing = nas_fishing_sites(AlmanacGameBuild::steam_26776744);
+        ok = ok && old_fishing && !old_fishing->match(preferred, mapped_image, context);
+        const auto changed_call = +[](void* view, std::uint64_t at,
+            std::span<std::uint8_t> out) noexcept -> std::size_t {
+            if (at < preferred
+                || !copy_native(out.data(), static_cast<const std::uint8_t*>(view) + (at-preferred), out.size())) {
+                return 0;
+            }
+            if (at == preferred+0x2bed9ae) out[1] ^= 1;
+            return out.size();
+        };
+        ok = ok && !fishing->match(preferred, changed_call, context);
+        if (ok) std::puts("2.06 stock angler callsites matched. Old and altered callsites refused.");
+        const auto& curtain = nas_curtain_27031466_profile;
+        ok = ok && matches_nas_curtain_prefab(preferred, mapped_image, context, curtain)
+            && matches_nas_curtain_creation(preferred, mapped_image, context, curtain)
+            && !matches_nas_curtain_prefab(preferred, mapped_image, context)
+            && !matches_nas_curtain_creation(preferred, mapped_image, context);
+        auto stale = curtain;
+        stale.add_return = nas_curtain_26776744_profile.add_return;
+        ok = ok && !matches_nas_curtain_creation(preferred, mapped_image, context, stale);
+        if (ok) std::puts("2.06 prefab lifetime, stock Add, native Effect and emitter bindings matched the mapped image.");
+    } else {
+        ok = ok && matches_nas_water_resident_cover_route(preferred, mapped_image, context, build)
+            && matches_nas_curtain_prefab(preferred, mapped_image, context)
+            && matches_nas_curtain_creation(preferred, mapped_image, context);
     }
-    return true;
+    UnmapViewOfFile(view);
+    return ok;
 }
 
 std::array<std::uintptr_t, 12> wanted{};
@@ -74,7 +148,7 @@ void check_dmm_publication()
     using Progress = NasWaterReaderProgress;
     constexpr std::uintptr_t game_base = 0x140000000;
     constexpr std::uintptr_t dmm_base = 0x180000000;
-    const auto& game = reader_game_profiles.back();
+    const auto& game = reader_26776744;
     const auto& dmm = reader_dmm_profiles.back();
     std::array<void*, 14> methods{};
     std::array<std::uintptr_t, reader_slots.size()> saved{};
@@ -143,54 +217,50 @@ struct FileHandle {
 
 int wmain(int argc, wchar_t** argv)
 {
+    const bool patch_206 = argc >= 2 && std::wstring_view(argv[1]) == L"--206";
+    if (patch_206) {
+        --argc;
+        ++argv;
+    }
+    const auto& profile = patch_206 ? reader_27031466 : reader_26776744;
     if (argc < 6 || argc > 8) {
         return 2;
     }
     check_dmm_publication();
-    need(tables_match(argv[1]), "exact non-executing native image tables");
+    need(tables_match(argv[1], profile), "exact non-executing native image tables");
+    if (patch_206) std::puts("2.06 stock-only reader accepts native slots and rejects DMM and foreign methods.");
     const auto pami = read(argv[3]);
     const auto meshinfo = read(argv[4]);
     const auto prefab = read(argv[5]);
     const auto climate = argc >= 7 ? read(argv[6]) : std::vector<std::uint8_t>{};
-    NasWaterfallAssets waterfall;
+    NasWaterResourcePayload waterfall;
     if (argc == 8) {
-        for (std::size_t i = 0; i < waterfall.size(); ++i) {
-            waterfall[i].path = nas_waterfall_paths[i];
-            waterfall[i].bytes = read(std::filesystem::path(argv[7]) / nas_waterfall_paths[i]);
-            need(!waterfall[i].bytes.empty(), "private waterfall fixture");
-        }
+        waterfall.path = nas_waterfall_effect_path;
+        waterfall.bytes = read(std::filesystem::path(argv[7]) / nas_waterfall_effect_path);
+        need(!waterfall.bytes.empty(), "retained waterfall effect fixture");
     }
     static bool winter = false;
-    const auto liquid = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab);
-    need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->startup_requests(),
-         "Off on restart forwards the original river path");
-    static IceCover draft = IceCover::thick;
-    const auto changing = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
-        nullptr, draft, nullptr, NasShipyardArchive::unavailable, {}, nullptr, nullptr, {}, {},
-        []() noexcept -> std::optional<NasWaterStartupIce> { return draft; });
-    need(changing && prepare_readers(*changing), "prepare immutable readers for all Nas surfaces");
-    NativeText root_name{nas_water_original_path, sizeof(nas_water_original_path) - 1};
-    NativeText* root_ref = &root_name;
-    const auto root_path = reinterpret_cast<std::uintptr_t>(&root_ref);
-    auto* original_thick = lookup(root_path);
-    need(original_thick != nullptr, "first original request selects Thick");
-    FileHandle old_handle{{}, &original_thick->worker};
-    draft = IceCover::open;
-    need(!lookup(root_path), "next original request forwards Off");
-    draft = IceCover::thin;
-    const auto* thin = lookup(root_path);
-    need(thin && thin != original_thick && thin->map.asset == changing->resolve(changing->pami_family(1)->parent),
-         "next original request selects the independent Thin reader");
-    need(owner(reinterpret_cast<std::uintptr_t>(&old_handle)) == &original_thick->worker
-         && original_thick->map.asset == changing->resolve(changing->pami_family(2)->parent)
-         && changing->authored_fishing_cover() == IceCover::thin,
-         "late Thick handle retains its file while the current angler rule follows the Thin request");
-    std::puts("Thick reader handle retained its original file across Off and Thin surface requests.");
+    const auto liquid = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, {}, nullptr,
+        IceCover::open, argc == 8 ? &waterfall : nullptr);
+    need(liquid && !liquid->resolve(nas_water_original_path) && !liquid->resolve(nas_waterfall_effect_path)
+         && !liquid->startup_requests(), "Off on restart forwards the original river and waterfall paths");
     const auto catalog_fixture = NasWaterResources::prepare(argv[2], pami, meshinfo, prefab, climate,
         []() noexcept { return winter; }, IceCover::thick, argc == 8 ? &waterfall : nullptr);
     need(bool(catalog_fixture), "prepared exact catalog");
     need(!install_nas_water_reader(*catalog_fixture), "no installation in another executable");
-    need(prepare_readers(*catalog_fixture), "prepare actual immutable reader handles");
+    need(prepare_readers(*catalog_fixture, profile), "prepare actual immutable reader handles");
+    auto& private_reader = readers.front();
+    NativeText* private_filename = nullptr;
+    const auto file_name = reinterpret_cast<decltype(&filename)>(private_reader.map.table[7]);
+    const auto map_ready = reinterpret_cast<decltype(&ready)>(private_reader.map.table[8]);
+    need(file_name(&private_reader.map, nullptr, &private_filename) && private_filename == &private_reader.map.name
+        && map_ready(&private_reader.map), "private filename and map callbacks");
+    if (patch_206) {
+        const auto worker_is_ready = reinterpret_cast<decltype(&worker_ready)>(private_reader.worker.table[2]);
+        const auto map_is_ready = reinterpret_cast<decltype(&ready)>(private_reader.map.table[9]);
+        need(worker_is_ready(&private_reader.worker) && !worker_is_ready(nullptr)
+            && map_is_ready(&private_reader.map), "2.06 private worker and map readiness");
+    }
     previous.fill(reinterpret_cast<void*>(forward));
     base_methods.fill(reinterpret_cast<void*>(forward));
 
@@ -215,10 +285,76 @@ int wmain(int argc, wchar_t** argv)
     WindowsImageDispatchSlots wrong_owner(fixture_image, foreign);
     need(!wrong_owner.install() && !wrong_owner.needs_restore(), "reject incorrect prior module");
 
+    if (patch_206) {
+        slot_transaction.emplace(fixture_image, published_slots);
+        installed.store(slot_transaction->install(), std::memory_order_release);
+        need(nas_water_reader_prepared() && !published_climate_catalog() && !current_nas_water_resources()
+            && advance_nas_water_reader() == NasWaterReaderProgress::refused,
+            "stock slots must remain dormant until world callbacks are admitted");
+        call(PywelNasWaterReaderSlot2, 1, 2, path, 4);
+        need(restore_unpublished_nas_water_reader() && !nas_water_reader_prepared()
+            && !slot_transaction->needs_restore() && !activate_nas_water_reader(),
+            "failed world startup must restore the exact stock reader");
+        std::puts("2.06 dormant stock reader forwarded before activation and restored after simulated world refusal.");
+    }
+
     WindowsImageDispatchSlots transaction(fixture_image, published_slots);
     need(transaction.install() && transaction.needs_restore(), "nine-slot owner transaction");
     installed = true;
     need(activate_nas_water_reader(), "activate only after complete table install");
+    need(!restore_unpublished_nas_water_reader(), "a published reader cannot use startup rollback");
+
+    const auto forward_open = [&](std::string_view name, bool metadata = false) {
+        const auto original = input;
+        input = {name.data(), static_cast<std::uint32_t>(name.size())};
+        if (metadata) {
+            wanted = {1, path, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+            call(PywelNasWaterReaderSlot10, 1, path, 3, 4);
+            call(PywelNasWaterReaderSlot11, 1, path, 3, 4);
+        } else {
+            wanted = {1, 2, path, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+            call(PywelNasWaterReaderSlot2, 1, 2, path, 4);
+            call(PywelNasWaterReaderSlot13, 1, 2, path, 4);
+        }
+        input = original;
+        wanted = {1, 2, path, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    };
+    const auto shader_name = [](std::size_t i) {
+        return std::string(nas_ice_shader_prefix) + std::string(nas_ice_shader_paths[i].suffix);
+    };
+    const auto sample_shader = shader_name(0);
+    forward_open(sample_shader, true);
+    forward_open("dlc/dlc_01/" + sample_shader);
+    forward_open(sample_shader + ".bak");
+    forward_open(std::string(nas_ice_shader_prefix) + "unknown.padxil");
+    need(!catalog_fixture->resolve(sample_shader) && !catalog_fixture->ice_shader_opens(),
+         "metadata, foreign and catalog-only requests do not count as shader opens");
+
+    const auto owned_slot = published_slots.front().replacement;
+    published_slots.front().replacement = reinterpret_cast<void*>(forward);
+    forward_open(sample_shader);
+    published_slots.front().replacement = owned_slot;
+    need(!catalog_fixture->ice_shader_opens(), "a lost reader slot cannot observe a shader request");
+
+    std::uint64_t seen_shaders = 0;
+    unsigned retained_count = 0;
+    for (std::size_t i = 0; i < nas_ice_shader_paths.size(); ++i) {
+        auto name = shader_name(i);
+        if (i == 0) {
+            for (auto& c : name) {
+                if (c == '/') c = '\\';
+                else if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+            }
+            name.insert(0, "\\");
+        }
+        forward_open(name);
+        seen_shaders |= std::uint64_t{1} << i;
+        retained_count += nas_ice_shader_paths[i].retained ? 1 : 0;
+        need(catalog_fixture->ice_shader_opens() == seen_shaders,
+             "exact stock Ice shader opens are observed by the owned reader and forwarded");
+    }
+    need(retained_count == 6, "exactly six Ice paths have a retained payload");
+    std::puts("Ice shader replay observed and forwarded 64 exact opens with metadata and lost-owner refusal.");
 
     wanted[0] = reinterpret_cast<std::uintptr_t>(&readers[0].worker);
     SetLastError(8123);
@@ -259,8 +395,8 @@ int wmain(int argc, wchar_t** argv)
          "physical file resolution and stock collision lookup remain distinguishable after exit");
     std::puts("Verified authored Thick route, native mesh, private collision, DLC isolation and Off forwarding.");
 
-    if (argc == 8) need(catalog_fixture->entries().size() == NasWaterResources::entry_count + 2 + waterfall.size(),
-                        "all private waterfall handles populated");
+    if (argc == 8) need(catalog_fixture->entries().size() == NasWaterResources::capacity,
+                        "the waterfall effect handle is populated");
     for (const auto& entry : catalog_fixture->entries()) {
         // The two private climate files are only reachable via the native DDS name.
         if (entry.logical.starts_with("pywel/climate/")) continue;
@@ -280,7 +416,11 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if (argc == 8) std::puts("Verified placed level, private prefab and release PAE through the compiled reader.");
+    if (argc == 8) {
+        const auto flags = NasWaterResources::waterfall_effect | NasWaterResources::waterfall_file;
+        need((catalog_fixture->startup_requests() & flags) == flags, "the authored effect reached the filename callback");
+        std::puts("Verified stock release PAE request and physical filename through the compiled reader.");
+    }
     if (argc >= 7) {
         constexpr char climate_name[] = "texture/climate_texture_1.dds";
         input = {climate_name, sizeof(climate_name) - 1};
@@ -319,5 +459,5 @@ int wmain(int argc, wchar_t** argv)
 
     active.store(false, std::memory_order_release);
     need(transaction.restore() && !transaction.needs_restore(), "nine-slot restore");
-    std::puts("Verified the pinned native reader tables, all 24 catalog routes, Windows ABI, activation and slot rollback.");
+    std::puts("Verified the pinned native reader tables, catalog routes, Windows ABI, activation and slot rollback.");
 }

@@ -16,7 +16,7 @@ constexpr std::uint32_t resize_wrapper_return = 0x40f5d2f;
 constexpr std::uint32_t direct_queue_type = 0;
 constexpr std::uint32_t dxgi_present_test = 0x1;
 
-constexpr std::size_t wrapper_window = 0x08;
+constexpr std::size_t wrapper_window = 0x8;
 constexpr std::size_t wrapper_queue_owner = 0x38;
 constexpr std::size_t wrapper_graphics_owner = 0x40;
 constexpr std::size_t wrapper_chain = 0xa8;

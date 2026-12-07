@@ -30,24 +30,18 @@ struct WeatherFrame : ActiveWeatherLayer {
     float altitude{}, cloud_height{};
     std::uint64_t map{}, words{};
     std::size_t cell{};
-    std::array<float, 2> xz{};
     bool operator==(const WeatherFrame&) const = default;
 };
 
-// Rain effects include the component's separately called light-rain helper.
-// The route ends at the normal game query. Other consumers use the stock value.
-struct EffectQuery {
-    std::uint32_t return_rva;
-    PrecipitationChannel channel;
+constexpr PrecipitationEffectSites effects_26776744{
+    0x41471b0, 0x4147260,
+    {0xe9de21, 0xe9df49, 0xe9df9b, 0xe9e219, 0xe9e6ff},
+    {0xe9e0c4, 0xe9e158},
 };
-constexpr std::array effect_queries{
-    EffectQuery{steam_26776744_weather_rain_start, PrecipitationChannel::rain},
-    EffectQuery{0xe9df49, PrecipitationChannel::rain},
-    EffectQuery{0xe9df9b, PrecipitationChannel::rain},
-    EffectQuery{0xe9e219, PrecipitationChannel::rain},
-    EffectQuery{steam_26776744_weather_rain_end, PrecipitationChannel::rain},
-    EffectQuery{0xe9e0c4, PrecipitationChannel::snow},
-    EffectQuery{0xe9e158, PrecipitationChannel::snow},
+constexpr PrecipitationEffectSites effects_27031466{
+    0x42b5550, 0x42b5600,
+    {0xefdcd1, 0xefddf9, 0xefde4b, 0xefe0c9, 0xefe5af},
+    {0xefdf74, 0xefe008},
 };
 
 // South-first depth caps for the Nas, Hernand Castle, Greymane Camp and Fort Anvil terrain.
@@ -90,12 +84,14 @@ float local_seasonal_high(std::uint32_t word, std::size_t cell, const SeasonRead
     return apply_season_to_day_high(high, season, center) ? high : std::numeric_limits<float>::quiet_NaN();
 }
 
-float winter_blanket(const SeasonReading& season, std::uint16_t elevation) noexcept {
-    if (season.season != Season::winter) return 0;
-    if (!season.day) return 1;
+float winter_blanket(const SeasonReading& season, float day_high, std::uint16_t elevation) noexcept {
+    if (!std::isfinite(day_high) || day_high >= 3.0f) return 0;
+    // Graded dry cover follows the same near-freezing band as snowfall.
+    const float cold_cover = std::clamp((3.0f - day_high) / 3.0f, 0.0f, 1.0f);
+    if (!season.day || season.previous_season == season.season) return cold_cover;
     const auto& day = *season.day;
     const auto window = std::min({7u, day.changeover_days, day.length / 2});
-    const float cover = std::max(0.3f, season.changeover);
+    const float cover = cold_cover * std::max(0.3f, season.changeover);
     if (!window) return cover;
     const unsigned edge = std::min(day.number, day.length - day.number);
     if (edge >= window) return cover;
@@ -103,8 +99,10 @@ float winter_blanket(const SeasonReading& season, std::uint16_t elevation) noexc
     return cover * std::clamp((elevation - line + 100.0f) / 200.0f, 0.0f, 1.0f);
 }
 
-std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t image, bool locate) noexcept {
-    const auto world = read_steam_26776744_weather_layer(image, reader.read, reader.context);
+std::optional<WeatherFrame> copy_weather(
+    const Reader& reader, AlmanacGameBuild build, std::uint64_t image, bool locate,
+    std::array<float,2>* xz = nullptr) noexcept {
+    const auto world = read_weather_layer(build, image, reader.read, reader.context);
     if (!world) return {};
     WeatherFrame f{*world};
     std::uint8_t retiring{};
@@ -116,13 +114,13 @@ std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t ima
         WorldClimateGridLayout grid{};
         if (!reader.copy(f.weather, 0x128, enabled) || !enabled
             || !reader.copy(f.manager, 0xd8, f.map)
-            || !is_steam_26776744_world_climate_grid(image, f.map, reader.read, reader.context, &grid)
+            || !is_world_climate_grid(build, image, f.map, reader.read, reader.context, &grid)
             || grid.spacing_x != 80.0f || grid.spacing_z != 80.0f
             || !reader.copy(f.clock, 0xc8, position) || !std::isfinite(position[1])) return {};
         const auto cell = climate_cell_at(position[0], position[2]);
         if (!cell) return {};
         f.cell = *cell;
-        f.xz = {position[0], position[2]};
+        if (xz) *xz = {position[0],position[2]};
         f.words = grid.words;
         if (!f.direct) f.altitude = position[1];
     } else if (!f.direct && !reader.copy(f.clock, 0xcc, f.altitude)) return {};
@@ -132,14 +130,17 @@ std::optional<WeatherFrame> copy_weather(const Reader& reader, std::uint64_t ima
 }
 
 std::optional<WeatherFrame> stable_weather(
-    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, bool locate) noexcept {
-    if (build != AlmanacGameBuild::steam_26776744 || !image || image > UINT64_MAX - 0x71662e8) return {};
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, bool locate,
+    std::array<float,2>* xz = nullptr) noexcept {
     const Reader reader{read, context};
-    // The effect component resolves both getters through this root method.
-    std::uint64_t core_getter{};
-    if (!reader.copy(image, 0x61a2a88, core_getter) || core_getter != image + 0x7d8060) return {};
-    const auto f = copy_weather(reader, image, locate);
-    if (!f || f != copy_weather(reader, image, locate) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
+    // The 2.06 reader verifies the method as part of its root lookup.
+    if (build == AlmanacGameBuild::steam_26776744) {
+        std::uint64_t core_getter{};
+        if (!image || image > UINT64_MAX - 0x71662e8
+            || !reader.copy(image, 0x61a2a88, core_getter) || core_getter != image + 0x7d8060) return {};
+    }
+    const auto f = copy_weather(reader, build, image, locate);
+    if (!f || f != copy_weather(reader, build, image, locate, xz) || !std::isfinite(f->altitude) || !std::isfinite(f->cloud_height)
         || !std::isfinite(f->snow_rain[0]) || !std::isfinite(f->snow_rain[1])) return {};
     return f;
 }
@@ -151,59 +152,26 @@ LocalPrecipitation precipitation(const WeatherFrame& f) noexcept {
             std::clamp(f.snow_rain[0] * scale, 0.0f, 1.0f)};
 }
 
-std::optional<LocalPrecipitation> convert_rain_to_snow(
-    LocalPrecipitation source, float native_high, float seasonal_high) noexcept {
-    if (!(native_high > 0 && seasonal_high <= 0 && source.rain > 0)) return {};
-    // Use the stronger of the stock channels to avoid doubling a storm.
-    return LocalPrecipitation{0, std::max(source.rain, source.snow)};
-}
-
-struct WindInput {
-    float authored, boost, fallback;
-    bool operator==(const WindInput&) const = default;
-
-    float speed(float multiplier) const noexcept {
-        return std::max(std::clamp(authored*multiplier+boost, 0.0f, 60.0f), fallback);
-    }
-};
-
-std::optional<WindInput> read_wind(const Reader& reader, std::uint64_t image, const WeatherFrame& frame,
-                                 bool regional) noexcept {
-    const auto read = [&]() -> std::optional<WindInput> {
-        std::uint64_t table{};
-        float fallback_scale = 0;
-        std::array<std::uint8_t,0x78> values{};
-        if (!reader.copy(frame.weather, 0, table) || table != image + 0x61378d0
-            || !reader.copy(frame.weather, 0x138, values)
-            || (regional && !reader.copy(frame.manager, 0x100218, fallback_scale))) return {};
-        const float wind = native_bytes::value_at<float>(values,0);
-        const float boost = native_bytes::value_at<float>(values,0x74);
-        const float fallback = regional ? native_bytes::value_at<float>(values,0x24)*fallback_scale : 0;
-        if (!(wind >= 0 && wind <= 60) || !std::isfinite(boost) || !std::isfinite(fallback)) return {};
-        return WindInput{wind,boost,fallback};
-    };
-    const auto input = read();
-    return input && input == read() && copy_weather(reader, image, true) == frame ? input : std::nullopt;
-}
-
-std::optional<StormFog> storm_fog(const Reader& reader, const WeatherFrame& frame, float wind) noexcept {
-    // This density occurs in the stock non-boss WeatherCloudiness preset.
-    constexpr float overcast_density = 0.007f;
-    float density{}, confirm{};
-    if (!reader.copy(frame.atmosphere, 0x9c, density) || !(density >= 0 && density < overcast_density)
-        || !reader.copy(frame.atmosphere, 0x9c, confirm) || confirm != density) return {};
-    const float weight = std::clamp((wind-20.0f)/30.0f, 0.0f, 1.0f);
-    return StormFog{frame.layers+0x28, frame.atmosphere, density, std::lerp(density, overcast_density, weight)};
-}
-
 } // namespace
 
-bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+const PrecipitationEffectSites* precipitation_effect_sites(AlmanacGameBuild build) noexcept
+{
+    if (build == AlmanacGameBuild::steam_26776744) return &effects_26776744;
+    if (build == AlmanacGameBuild::steam_27031466) return &effects_27031466;
+    return nullptr;
+}
+
+bool matches_weather_effects(
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept {
+    const auto* sites = precipitation_effect_sites(build);
+    if (!sites) return false;
+    const bool patch_206 = build == AlmanacGameBuild::steam_27031466;
     const Reader reader{read, context};
     constexpr std::array<std::uint8_t,17> update_entry{
         0x40,0x53,0x48,0x81,0xec,0xc0,0,0,0,0xc5,0xf2,0x58,0x81,0xc8,0,0,0};
     constexpr std::array<std::uint8_t,8> helper_call{0x48,0x8b,0xcb,0xe8,0x0f,0x04,0,0};
-    constexpr std::array<std::uint8_t,7> manager_load{0x48,0x8b,0x88,0x70,0x0f,0,0};
+    const std::array<std::uint8_t,7> manager_load{
+        0x48,0x8b,0x88,static_cast<std::uint8_t>(patch_206 ? 0x48 : 0x70),0x0f,0,0};
     constexpr std::array<std::uint8_t,26> getter_entry{
         0x48,0x8b,0x51,0x60,0x4c,0x8b,0xd1,0x48,0x85,0xd2,0xb9,0x48,0,0,0,0x48,0x8d,0x42,0x20,
         0x48,0x0f,0x44,0xc1,0x41,0x80,0x7a};
@@ -211,149 +179,43 @@ bool matches_steam_26776744_weather_effects(std::uint64_t image, NativeRangeRead
         auto observed = expected;
         return reader.copy(image, rva, observed) && observed == expected;
     };
-    if (!matches(0xe9dd50, update_entry) || !matches(0xe9e2b9, helper_call)
-        || !matches(steam_26776744_rain_amount, getter_entry) || !matches(steam_26776744_snow_amount, getter_entry))
+    if (!matches(patch_206 ? 0xefdc00 : 0xe9dd50, update_entry)
+        || !matches(patch_206 ? 0xefe169 : 0xe9e2b9, helper_call)
+        || !matches(sites->rain_getter, getter_entry) || !matches(sites->snow_getter, getter_entry)
+        || !matches(sites->rain_getter + 0x1f, std::array<std::uint8_t,7>{0x4d,0x8d,0x81,0x70,0x01,0,0})
+        || !matches(sites->snow_getter + 0x1f, std::array<std::uint8_t,7>{0x4d,0x8d,0x81,0x6c,0x01,0,0}))
         return false;
-    return std::ranges::all_of(effect_queries, [&](const EffectQuery& query) {
-        std::array<std::uint8_t,5> call{};
-        const auto target = query.channel == PrecipitationChannel::rain
-            ? steam_26776744_rain_amount : steam_26776744_snow_amount;
-        return matches(query.return_rva-12, manager_load) && reader.copy(image, query.return_rva-5, call)
-            && call[0] == 0xe8 && native_bytes::value_at<std::int32_t>(call,1)
-                == static_cast<std::int32_t>(target-query.return_rva);
-    });
+    const auto match_returns = [&](const auto& returns, std::uint32_t target) {
+        return std::ranges::all_of(returns, [&](std::uint32_t rva) {
+            std::array<std::uint8_t,5> call{};
+            return matches(rva - 12, manager_load) && reader.copy(image, rva - 5, call) && call[0] == 0xe8
+                && std::int64_t{rva} + native_bytes::value_at<std::int32_t>(call, 1) == target;
+        });
+    };
+    return match_returns(sites->rain_returns, sites->rain_getter) && match_returns(sites->snow_returns, sites->snow_getter);
 }
 
-bool is_weather_effect_query(std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) noexcept {
+bool PrecipitationEffectSites::permits(
+    std::uint64_t image, std::uint64_t caller, PrecipitationChannel channel) const noexcept {
     if (caller < image) return false;
-    return std::ranges::any_of(effect_queries, [&](const EffectQuery& query) {
-        return query.channel == channel && query.return_rva == caller-image;
-    });
-}
-
-bool matches_steam_26776744_heavy_snow_wind(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
-    const Reader reader{read, context};
-    constexpr std::array<std::uint8_t,23> wind_entry{
-        0x48,0x8b,0x41,0x60,0x41,0xb8,0x48,0,0,0,0x48,0x85,0xc0,0x41,0xb9,0x60,0x01,0,0,0x48,0x8d,0x50,0x20};
-    constexpr std::array<std::uint8_t,26> wind_inputs{
-        0x49,0x8d,0x90,0xac,0x01,0,0,0x48,0x0f,0x44,0xd0,0x49,0x8d,0x80,0x38,0x01,0,0,0x49,0x0f,0x44,0xc1,
-        0x80,0x79,0x31,0};
-    constexpr std::array<std::uint8_t,12> snow_consumer{
-        0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
-    constexpr std::array<std::uint8_t,40> ambient_fallback{
-        0xc5,0xfa,0x5f,0xd1,0x4d,0x85,0xc0,0x49,0x8d,0x80,0x5c,0x01,0,0,0xba,0x84,0x01,0,0,0x48,0x0f,0x44,0xc2,
-        0xc5,0xfa,0x10,0,0xc5,0xfa,0x59,0x89,0x18,0x02,0x10,0,0xc5,0xea,0x5f,0xc1,0xc3};
-    const auto matches = [&](std::uint32_t rva, auto expected) {
-        auto observed = expected;
-        return reader.copy(image, rva, observed) && observed == expected;
-    };
-    return matches(steam_26776744_weather_effect_wind, wind_entry)
-        && matches(0x4147336, wind_inputs) && matches(0x414736b, ambient_fallback)
-        && matches(steam_26776744_heavy_snow_wind_return-12, snow_consumer)
-        && matches(0x61c4340, 60.0f) && matches(0x61c42a8, 20.0f) && matches(0x61c42e8, 30.0f);
-}
-
-bool matches_steam_26776744_render_weather(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
-    const Reader reader{read, context};
-    // Rain and wind occupy the first two floats of one render weather record.
-    constexpr std::array<std::uint8_t,22> record_inputs{
-        0xe8,0xf0,0x6a,0,0,0x48,0x8b,0xcf,0xc5,0xfa,0x11,0x03,0xe8,0x44,0x6c,0,0,0xc5,0xfa,0x11,0x43,0x04};
-    constexpr std::array<std::uint8_t,4> local_record{0x4c,0x8d,0x45,0xd0};
-    constexpr std::array<std::uint8_t,5> record_call{0xe8,0x3c,0xf3,0xff,0xff};
-    constexpr std::array<std::uint8_t,5> record_load{0xc5,0xfc,0x10,0x45,0xd0};
-    constexpr std::array<std::uint8_t,17> record_publish{
-        0x48,0x8b,0x83,0x20,0x02,0x10,0,0x89,0x4d,0xc0,0x48,0x8b,0x08,0xc5,0xfc,0x11,0x01};
-    const auto matches = [&](std::uint32_t rva, auto expected) {
-        auto observed = expected;
-        return reader.copy(image, rva, observed) && observed == expected;
-    };
-    return matches(steam_26776744_render_rain_return-5, record_inputs)
-        && matches(0x4141327, local_record) && matches(0x414135f, record_call)
-        && matches(0x41417e3, record_load) && matches(0x414181f, record_publish);
-}
-
-bool matches_steam_26776744_storm_fog(std::uint64_t image, NativeRangeReader read, void* context) noexcept {
-    const Reader reader{read, context};
-    constexpr std::array<std::uint8_t,16> record_entry{
-        0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
-    constexpr std::array<std::uint8_t,5> record_call{0xe8,0xec,0xf5,0xff,0xff};
-    constexpr std::array<std::uint8_t,7> fog_input{0x48,0x8d,0x88,0x9c,0,0,0};
-    constexpr std::array<std::uint8_t,5> fog_output{0x8b,0x01,0x89,0x47,0x5c};
-    const auto matches = [&](std::uint32_t rva, auto expected) {
-        auto observed = expected;
-        return reader.copy(image, rva, observed) && observed == expected;
-    };
-    return matches(steam_26776744_atmosphere_record, record_entry)
-        && matches(steam_26776744_atmosphere_return-5, record_call)
-        && matches(0x4140c02, fog_input) && matches(0x4140c15, fog_output);
-}
-
-std::optional<float> storm_fog_density(const StormFog& fog, std::uint64_t slot, float native_density,
-    NativeRangeReader read, void* context) noexcept {
-    if (slot != fog.atmosphere_slot || native_density != fog.stock) return {};
-    const Reader reader{read, context};
-    std::uint64_t atmosphere{};
-    std::uint8_t retiring{};
-    if (!reader.copy(slot, 0, atmosphere) || atmosphere != fog.atmosphere
-        || !reader.copy(atmosphere, 0x15, retiring) || retiring) return {};
-    return fog.density;
-}
-
-unsigned local_wind_percent(const RegionalWind& wind, std::uint8_t membership) noexcept {
-    unsigned percent = 100;
-    const auto apply = [&](WindRegion region) {
-        if (const auto override = wind[static_cast<std::size_t>(region)]; override && *override <= max_wind_percent)
-            percent = *override;
-    };
-    apply(WindRegion::everywhere);
-    const auto province = membership & 7u;
-    if (province > static_cast<unsigned>(WindRegion::crimson_desert) || (membership & 0xc0u)) return percent;
-    if (province) apply(static_cast<WindRegion>(province));
-    if (membership & 8u) apply(WindRegion::mountains);
-    if (membership & 16u) apply(WindRegion::desert);
-    if (membership & 32u) apply(WindRegion::settlements);
-    return percent;
-}
-
-std::optional<float> particle_wind(const ParticleWeather& weather, float native_wind, bool storm) noexcept {
-    float steady = native_wind;
-    if (weather.regional_wind) {
-        if (std::abs(native_wind-weather.regional_wind->stock) > 0.001f || !std::isfinite(native_wind))
-            return {};
-        steady = weather.regional_wind->regional;
-    }
-    return storm && weather.heavy_snow_wind ? std::max(steady,*weather.heavy_snow_wind) : steady;
+    const auto rva = caller - image;
+    if (channel == PrecipitationChannel::rain) return std::ranges::find(rain_returns, rva) != rain_returns.end();
+    return std::ranges::find(snow_returns, rva) != snow_returns.end();
 }
 
 std::optional<ParticleWeather> read_seasonal_particle_weather(AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context, std::span<const std::uint32_t> stock,
-    const SeasonReading& season, const RegionalWind& wind_settings, std::span<const std::uint8_t> regions) noexcept {
+    const SeasonReading& season) noexcept {
     if (stock.size() != climate_texels) return {};
-    const auto f = stable_weather(build, image, read, context, true);
+    std::array<float, 2> xz{};
+    const auto f = stable_weather(build, image, read, context, true, &xz);
     if (!f || f->direct) return {};
-    auto high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
-    if (!high) return {};
-    const float native_high = *high;
-    if (!apply_season_to_day_high(*high, season, f->xz)) return {};
-    const auto source = precipitation(*f);
-    const auto replacement = convert_rain_to_snow(source, native_high, *high);
-    const auto amounts = replacement.value_or(source);
-    const Reader reader{read, context};
-    const auto percent = local_wind_percent(wind_settings, regions.size() == climate_texels ? regions[f->cell] : 0);
-    const bool strong_snow = *high <= 0 && amounts.snow >= 0.85f;
-    const auto climate_wind = (strong_snow || percent != 100) ? read_wind(reader,image,*f,percent != 100) : std::nullopt;
-    std::optional<float> wind;
-    std::optional<WindProjection> regional;
-    if (climate_wind) {
-        const float multiplier = static_cast<float>(percent) / 100;
-        const float scaled = climate_wind->speed(multiplier);
-        if (percent != 100) regional = WindProjection{climate_wind->speed(1), scaled};
-        const float storm_speed = climate_wind->speed(2*multiplier);
-        if (strong_snow && storm_speed > scaled && storm_speed > 20) wind = storm_speed;
-    }
-    if (!replacement && !wind && !regional) return {};
-    return ParticleWeather{f->manager, replacement,
-        wind, wind ? storm_fog(reader, *f, *wind) : std::nullopt, regional};
+    auto high = sample_climate_day_high(stock, xz[0], xz[1]);
+    if (!high || *high <= 0 || !apply_season_to_day_high(*high, season, xz) || *high > 0) return {};
+    const auto amounts = precipitation(*f);
+    if (amounts.rain <= 0) return {};
+    // Use the stronger of the stock channels to avoid doubling an existing storm.
+    return ParticleWeather{f->manager, {0, std::max(amounts.rain, amounts.snow)}};
 }
 
 std::optional<LocalPrecipitation> read_local_precipitation(
@@ -375,11 +237,16 @@ std::optional<LocalSnowReading> read_local_snow_weather(AlmanacGameBuild build, 
 
 std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) noexcept {
-    if (build != AlmanacGameBuild::steam_26776744) return {};
+    std::uint32_t settings_rva = 0;
+    switch (build) {
+    case AlmanacGameBuild::steam_26776744: settings_rva = 0x7245698; break;
+    case AlmanacGameBuild::steam_27031466: settings_rva = 0x73eaf78; break;
+    default: return {};
+    }
     const Reader reader{read, context};
     auto capture = [&]() -> std::optional<SnowRenderTemperatures> {
         std::array<std::uint8_t, 0xf4> words{};
-        if (!reader.copy(image, 0x7245698, words)) return {};
+        if (!reader.copy(image, settings_rva, words)) return {};
         using native_bytes::value_at;
         return SnowRenderTemperatures{value_at<float>(words, 0), value_at<float>(words, 0x50),
                                       value_at<float>(words, 0xa0), value_at<float>(words, 0xf0)};
@@ -389,9 +256,9 @@ std::optional<SnowRenderTemperatures> read_snow_render_temperatures(
 }
 
 void FieldSnowSession::clear() noexcept {
+    if (display_map_) ++terrain_revision_;
     position_.reset();
     camera_xz_.reset();
-    weather_.reset();
     field_.reset();
     sample_time_.reset();
     history_.reset();
@@ -407,7 +274,7 @@ void FieldSnowSession::clear() noexcept {
 bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wall_ms, std::uint64_t revision,
     const std::optional<SeasonReading>& season, std::span<const std::uint32_t> stock,
     AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context, SnowPace pace,
-    std::span<const std::uint16_t> elevations, bool seasonal_precipitation) {
+    std::span<const std::uint16_t> elevations) {
     if (field_ && (field_->route != field.route || field_->field_index != field.field_index
         || field_->registration != field.registration || wall_ms - last_frame_ms_ > 500
         || field.day < field_->day
@@ -420,24 +287,23 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
     // Field identity is checked every frame. Sample the local weather at most
     // four times per wall second unless the saved calendar has just changed.
     if (sample_time_ && wall_ms - last_sample_ms_ < 250 && revision_ == revision) return false;
+    const auto previous_map = display_map_;
+    const auto previous_words = display_words_;
+    const auto previous_display = display_;
+    const auto previous_coverage = observed_ | restoration_footprint_;
     std::optional<LocalSnowReading> observation;
     position_.reset();
     camera_xz_.reset();
-    weather_.reset();
+    std::array<float,2> xz{};
     ground_valid_.reset();
     display_map_ = display_words_ = 0;
     std::optional<WeatherFrame> f;
     if (season && stock.size() == climate_texels) {
-        f = stable_weather(build, image, read, context, true);
+        f = stable_weather(build, image, read, context, true, &xz);
         if (f) {
-            const auto native_high = sample_climate_day_high(stock, f->xz[0], f->xz[1]);
-            auto high = native_high;
-            if (high && apply_season_to_day_high(*high, *season, f->xz)) {
+            auto high = sample_climate_day_high(stock, xz[0], xz[1]);
+            if (high && apply_season_to_day_high(*high, *season, xz)) {
                 const auto local = precipitation(*f);
-                const auto projected = seasonal_precipitation && !f->direct
-                    ? convert_rain_to_snow(local, *native_high, *high) : std::nullopt;
-                weather_ = SeasonalFieldWeather{projected.value_or(local), *high, {}, projected.has_value()};
-                weather_world_ = *f;
                 observation = LocalSnowReading{f->cell, *high, std::max(local.rain, local.snow),
                     f->clock, f->map, f->words, f->weather, snow_patch_cell(f->cell).has_value()};
             }
@@ -454,19 +320,24 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
         && std::isfinite(season->temperature_shift_c)) {
         if (local_snow) observed_.set(*snow_patch_cell(observation->cell));
         if (const auto thresholds = read_snow_render_temperatures(build, image, read, context)) {
+            // Current weather changes the pack. Use a fixed Winter reference
+            // for the area's depth limit so changing seasons cannot erase it.
+            const SeasonReading winter_reference{
+                Season::winter, Season::winter, std::nullopt, 1.0f, winter_temperature_shift_c};
             blanket_.reset();
             for (std::size_t i = 0; i < display_.size(); ++i) {
                 if (depth_caps[i] > 100) continue;
                 const auto cell = (TerrainRows::south + i / TerrainRows::side) * climate_side
                     + TerrainRows::left + i % TerrainRows::side;
-                const float baseline = terrain_known ? winter_blanket(*season, elevations[cell]) : 0;
+                const float baseline = terrain_known && season->season == Season::winter
+                    ? winter_blanket(*season, regional_high(cell), elevations[cell]) : 0;
                 if (baseline > 0) {
                     blanket_.set(i);
                     restoration_footprint_.set(i);
                 }
                 if (!observed_[i] && !restoration_footprint_[i]) continue;
                 auto layers = regional_snow_cover(history_->layers()[cell], RegionClimate::temperate,
-                    season->season == Season::winter, local_seasonal_high(stock[cell], cell, *season), depth_caps[i]);
+                    local_seasonal_high(stock[cell], cell, winter_reference), depth_caps[i]);
                 if (!layers) continue;
                 // Baseline winter cover follows the calendar. Only actual snowfall feeds the weather history.
                 layers->ground_cover = std::max(layers->ground_cover, baseline);
@@ -480,12 +351,15 @@ bool FieldSnowSession::update(const RegisteredFieldDay& field, std::uint64_t wal
             display_map_ = f->map;
             display_words_ = f->words;
             display_world_ = *f;
-            if (local_snow) camera_xz_ = f->xz;
+            if (local_snow) camera_xz_ = xz;
             if (local_snow && f->cell / climate_side >= 196 && f->cell / climate_side <= 204
                 && f->cell % climate_side >= 125 && f->cell % climate_side <= 133)
-                position_ = NasSnowPosition{*f,f->map,f->words,f->cell,f->xz,display_[*snow_patch_cell(f->cell)]};
+                position_ = NasSnowPosition{*f,f->map,f->words,f->cell,xz,display_[*snow_patch_cell(f->cell)]};
         }
     }
+    if (previous_map != display_map_ || previous_words != display_words_
+        || previous_display != display_ || previous_coverage != (observed_ | restoration_footprint_))
+        ++terrain_revision_;
     last_sample_ms_ = wall_ms;
     sample_time_ = time;
     return true;
@@ -506,14 +380,6 @@ std::optional<SeasonalGroundSnow> FieldSnowSession::nearby_ground(std::uint64_t 
     std::uint64_t wall_ms) const noexcept {
     if (!camera_xz_) return {};
     return ground_at(display_world_, display_map_, display_words_, revision, wall_ms, (*camera_xz_)[0], (*camera_xz_)[1]);
-}
-
-std::optional<SeasonalFieldWeather> FieldSnowSession::nearby_weather(const ActiveWeatherLayer& world,
-    std::uint64_t revision, std::uint64_t wall_ms) const noexcept {
-    if (!weather_ || world != weather_world_ || revision != revision_ || wall_ms - last_sample_ms_ > 500) return {};
-    auto result = *weather_;
-    result.ground = nearby_ground(revision, wall_ms);
-    return result;
 }
 
 std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint64_t words, std::uint64_t revision,
@@ -540,10 +406,76 @@ std::optional<float> FieldSnowSession::snow_sample(std::uint64_t map, std::uint6
     return std::clamp(uncooled + footprint->interpolate(correction), -50.0f, 50.0f);
 }
 
+bool NasSnowTextureStamp::grid_is_current(
+    AlmanacGameBuild build, std::uint64_t image, NativeRangeReader read, void* context) const noexcept {
+    // The weather layer may keep its GPU texture while replacing the named CPU grid.
+    if (!texture.world.manager || !climate_map || !climate_words) return false;
+    const Reader reader{read,context};
+    std::uint64_t map{};
+    WorldClimateGridLayout layout{};
+    return reader.copy(texture.world.manager,0xd8,map) && map == climate_map
+        && is_world_climate_grid(build,image,map,read,context,&layout)
+        && layout.words == climate_words && layout.spacing_x == 80.0f && layout.spacing_z == 80.0f
+        && reader.copy(texture.world.manager,0xd8,map) && map == climate_map;
+}
+
+void fill_nas_fixed_snow_rows(NasSnowTextureRows& rows,
+    std::span<const std::uint32_t> stock, NasTerrainCover cover) noexcept
+{
+    if (stock.size() != climate_texels) return;
+    for (std::size_t y = 307; y < 316; ++y) {
+        for (std::size_t x = 125; x < 134; ++x) {
+            const auto i = (y - rows.top) * rows.side + x - rows.left;
+            if (cover == NasTerrainCover::regional && rows.covered[i]) continue;
+            const auto word = stock[(climate_side - 1 - y) * climate_side + x];
+            const auto high = static_cast<std::uint8_t>(word >> 24);
+            rows.rgba[i] = {cover == NasTerrainCover::fixed_winter
+                ? static_cast<std::uint8_t>(std::max(0, int(high) - 102)) : high,
+                static_cast<std::uint8_t>(word >> 16), static_cast<std::uint8_t>(word >> 8),
+                static_cast<std::uint8_t>(word)};
+            rows.covered.set(i);
+        }
+    }
+}
+
+std::optional<NasSnowTextureRows> read_nas_fixed_snow_rows(
+    std::uint64_t owned_resource, const ActiveClientField& field, std::uint64_t revision,
+    std::span<const std::uint32_t> stock, NasTerrainCover cover,
+    std::uint64_t image, NativeRangeReader read, void* context) noexcept
+{
+    constexpr auto build = AlmanacGameBuild::steam_27031466;
+    if (!owned_resource || cover == NasTerrainCover::regional || stock.size() != climate_texels) return {};
+    const auto texture = read_resident_climate_texture(build, image, read, context);
+    if (!texture || texture->resource != owned_resource) return {};
+    const Reader reader{read, context};
+    WorldClimateGridLayout grid{};
+    std::uint64_t map{};
+    if (!reader.copy(texture->world.manager, 0xd8, map)
+        || !is_world_climate_grid(build, image, map, read, context, &grid)) return {};
+    NasSnowTextureRows rows{};
+    rows.stamp = {*texture, field.route, 0, field.index, revision,
+                  map, grid.words, 0, cover};
+    std::uint64_t camera{};
+    std::array<float, 3> position{};
+    if (reader.copy(texture->world.manager, 0x100, camera) && reader.copy(camera, 0xc8, position)) {
+        if (const auto cell = climate_cell_at(position[0], position[2])) {
+            const auto row = climate_side - 1 - *cell / climate_side, col = *cell % climate_side;
+            if (row >= rows.top && row < rows.top + rows.side
+                && col >= rows.left && col < rows.left + rows.side)
+                rows.player_cell = (row - rows.top) * rows.side + col - rows.left;
+        }
+    }
+    fill_nas_fixed_snow_rows(rows, stock, cover);
+    return read_resident_climate_texture(build, image, read, context) == texture
+        && rows.stamp.grid_is_current(build, image, read, context)
+        && copy_steam_27031466_active_field(image, field.route.frame_owner, read, context) == field
+        ? std::optional{rows} : std::nullopt;
+}
+
 std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t owned_resource, std::uint64_t revision,
     std::uint64_t wall_ms, std::span<const std::uint32_t> stock, AlmanacGameBuild build,
     std::uint64_t image, NativeRangeReader read, void* context) const noexcept {
-    if (!owned_resource || !display_map_ || !display_words_ || revision != revision_
+    if (!owned_resource || !field_ || !display_map_ || !display_words_ || revision != revision_
         || wall_ms - last_sample_ms_ > 500 || stock.size() != climate_texels
         || (observed_.none() && restoration_footprint_.none())) return {};
     const auto target = read_resident_climate_texture(build,image,read,context);
@@ -552,17 +484,29 @@ std::optional<NasSnowTextureRows> FieldSnowSession::texture_rows(std::uint64_t o
     if (!weather || target->world != *weather
         || weather->map != display_map_ || weather->words != display_words_) return {};
     NasSnowTextureRows rows{};
+    rows.stamp = {*target, field_->route, field_->registration, field_->field_index, revision,
+        display_map_, display_words_, terrain_revision_};
+    const auto to_file_cell = [](std::size_t cell) noexcept {
+        constexpr auto side = NasSnowTextureRows::side;
+        return (side - 1 - cell / side) * side + cell % side;
+    };
+    if (position_) {
+        if (const auto cell = snow_patch_cell(position_->cell)) {
+            rows.player_cell = to_file_cell(*cell);
+        }
+    }
     for (std::size_t i = 0; i < rows.rgba.size(); ++i) {
         if (!observed_[i] && !restoration_footprint_[i]) continue;
         const auto col = i % rows.side;
-        const auto output = (rows.side - 1 - i / rows.side) * rows.side + col;
+        const auto output = to_file_cell(i);
         const auto file_row = rows.top + output / rows.side;
         const auto word = stock[(climate_side-1-file_row)*climate_side + rows.left + col];
         rows.covered.set(output);
         rows.rgba[output] = {display_[i], static_cast<std::uint8_t>(word>>16),
                              static_cast<std::uint8_t>(word>>8), static_cast<std::uint8_t>(word)};
     }
-    return read_resident_climate_texture(build,image,read,context) == target ? std::optional{rows} : std::nullopt;
+    return read_resident_climate_texture(build,image,read,context) == target
+        && rows.stamp.grid_is_current(build,image,read,context) ? std::optional{rows} : std::nullopt;
 }
 
 } // namespace pywel

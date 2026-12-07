@@ -67,15 +67,17 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_observer_lineage(
         return std::nullopt;
     }
 
-    const auto lineage = inspect_nas_water_default_lineage(image, read, context, layout);
-    if (!lineage) {
+    std::uint64_t selected = 0;
+    if (depth && !get(read, context, tls + tls_world, selected)) {
         return std::nullopt;
     }
-    if (depth) {
-        std::uint64_t selected = 0;
-        if (!get(read, context, tls + tls_world, selected) || selected != lineage->world) {
-            return std::nullopt;
-        }
+    const auto lineage = inspect_nas_water_default_lineage(image, read, context, layout);
+    std::uint32_t confirmed_depth = 0;
+    std::uint64_t confirmed_world = 0;
+    if (!lineage || !get(read, context, tls + tls_depth, confirmed_depth) || confirmed_depth != depth
+        || (depth && (selected != lineage->world
+            || !get(read, context, tls + tls_world, confirmed_world) || confirmed_world != selected))) {
+        return std::nullopt;
     }
     return lineage;
 }
@@ -100,6 +102,19 @@ std::optional<NativeNasWaterLineage> inspect_nas_water_default_lineage(
         || !get(read, context, lineage.world + 0x18, type) || type != image + layout.interface_table) {
         return std::nullopt;
     }
+    // Check the links after the type reads. A retiring World can still
+    // have its expected tables after a new queue or owner is published.
+    const auto retained = [&](std::uint64_t at, std::uint64_t expected) {
+        std::uint64_t current = 0;
+        return get(read, context, at, current) && current == expected;
+    };
+    if (!retained(lineage.physics_owner + queue_offset, lineage.physics_queue)
+        || !retained(native_context + 0x60, lineage.world)
+        || !retained(image + layout.fallback_global, lineage.world)
+        || !retained(image + layout.context_global, native_context)
+        || !retained(image + layout.owner_global, lineage.physics_owner)) {
+        return std::nullopt;
+    }
     return lineage;
 }
 
@@ -118,8 +133,17 @@ bool matches_nas_water_queue_image(
             static_cast<std::uint8_t>(relative), static_cast<std::uint8_t>(relative >> 8),
             static_cast<std::uint8_t>(relative >> 16), static_cast<std::uint8_t>(relative >> 24)};
     };
-    return read && address(image, 0x13cc4000)
-        && matches(read, context, image, layout.queue, queue)
+    if (!read || !address(image, 0x13cc4000)) return false;
+    if (layout.queue == nas_water_27031466_layout.queue) {
+        // This is the game thread test inside the scene registration path.
+        // The nearby thread identity used by another subsystem has a separate slot.
+        constexpr std::array<std::uint8_t, 10> main_compare{0x39,0x5,0xd3,0xca,0xa,0x3,0x74,0xb,0x41,0x80};
+        constexpr std::uint32_t main_compare_rva = 0x402748b;
+        constexpr std::uint32_t compare_end = main_compare_rva + 6;
+        if (layout.main_thread_global != compare_end + native_bytes::value_at<std::uint32_t>(main_compare, 2)
+            || !matches(read, context, image, main_compare_rva, main_compare)) return false;
+    }
+    return matches(read, context, image, layout.queue, queue)
         && matches(read, context, image, layout.queue_return - 5, call(layout.queue, layout.queue_return))
         && matches(read, context, image, layout.drain, drain)
         && matches(read, context, image, layout.drain_return - 5, call(layout.drain, layout.drain_return));
@@ -187,10 +211,13 @@ bool NativeNasWaterDonors::enter_guarded(
 void NativeNasWaterDonors::prepare(const water_pami::Api& api,
                                    const water_pami::Family& liquid, const water_pami::Family& ice)
 {
-    if (interval_ != Interval::queue || closed_ || liquid.mode != 0 || !nas_water_ice_mode(ice.mode)) {
+    if (interval_ != Interval::queue || closed_ || liquid.mode != 0 || (ice.mode != 0 && !nas_water_ice_mode(ice.mode))) {
         return;
     }
-    for (const auto* selected : {&liquid, &ice}) {
+    for (const auto* selected : {&liquid, ice.mode ? &ice : nullptr}) {
+        if (!selected) {
+            continue;
+        }
         const auto& family = *selected;
         auto& donor = donors_[static_cast<std::size_t>(family.mode)];
         if (!donor.Owned() && !donor.Init(api, phase_, family)) {
@@ -202,9 +229,9 @@ void NativeNasWaterDonors::prepare(const water_pami::Api& api,
     }
 }
 
-const water_pami::Owner* NativeNasWaterDonors::ice_donor(const water_pami::Phase& phase, int mode) const noexcept
+const water_pami::Owner* NativeNasWaterDonors::surface_donor(const water_pami::Phase& phase, int mode) const noexcept
 {
-    return nas_water_ice_mode(mode) && (interval_ == Interval::queue || interval_ == Interval::guarded)
+    return (mode == 0 || nas_water_ice_mode(mode)) && (interval_ == Interval::queue || interval_ == Interval::guarded)
         && !closed_ && phase_.Same(phase) ? &donors_[static_cast<std::size_t>(mode)] : nullptr;
 }
 

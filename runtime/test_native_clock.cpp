@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -15,6 +16,238 @@ void require(bool condition, const char* message)
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+
+void check_registered_clock_206(const char* image_fixture)
+{
+    using namespace pywel;
+    constexpr std::uint64_t image = 0x140000000;
+    if (image_fixture) {
+        auto mapped = std::ifstream(image_fixture, std::ios::binary);
+        require(mapped.is_open(), "could not open the pinned 2.06 clock fixture");
+        const auto read_image = +[](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+            auto& file = *static_cast<std::ifstream*>(context);
+            file.seekg(static_cast<std::streamoff>(address - image));
+            file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
+            return static_cast<std::size_t>(file.gcount());
+        };
+        require(matches_steam_27031466_registered_clock(image, read_image, &mapped),
+                "registered 2.06 clock differs from the pinned image");
+        require(!matches_steam_27031466_registered_clock(image - 1, read_image, &mapped),
+                "offset clock operands passed the image check");
+        std::cout << "2.06 registered field clock matched the mapped image\n";
+    }
+
+    constexpr std::uint64_t registry = 0x10000, service = 0x20000, rows = 0x30000, entry = 0x40000;
+    constexpr std::uint64_t owner = 0x60000, controller = 0x70000, producer = 0x80000;
+    constexpr std::uint64_t wrapper = 0x90000, field = 0xa0000;
+    constexpr std::uint16_t index = 3;
+    constexpr std::uint32_t owner_thread = 42;
+    constexpr auto row = index * 0x30 + 0x20;
+    struct Memory {
+        std::uint64_t registry_ptr = registry;
+        std::uint64_t fallback = 0x50000;
+        std::array<std::uint8_t, 0x30> registry_object{}, service_object{};
+        std::array<std::uint8_t, 4 * 0x30> row_objects{};
+        std::array<std::uint8_t, 0x74> entry_object{};
+        std::array<std::uint8_t, 0x1270> owner_object{};
+        std::array<std::uint8_t, 0x24d> controller_object{};
+        std::array<std::uint8_t, 0x2c> producer_object{};
+        std::array<std::uint8_t, 0x294> field_object{};
+        std::uint64_t wrapper_object = field;
+        std::size_t entry_reads = 0;
+        bool update_mid_copy = false;
+        bool refuse_record = false, refuse_confirmation = false;
+        unsigned confirmation_action = 0, diagnostic_reads = 0;
+    } memory;
+    const auto read = +[](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
+        auto& source = *static_cast<Memory*>(context);
+        const auto copy = [&](std::uint64_t base, const auto& bytes) noexcept -> std::size_t {
+            if (address < base || address - base >= sizeof(bytes) || out.size() > sizeof(bytes) - (address - base)) {
+                return 0;
+            }
+            const auto* start = reinterpret_cast<const std::uint8_t*>(&bytes);
+            std::memcpy(out.data(), start + (address - base), out.size());
+            return out.size();
+        };
+        if (address == image + 0x73f63f8) return copy(image + 0x73f63f8, source.registry_ptr);
+        if (address == image + 0x737dcc0) return copy(image + 0x737dcc0, source.fallback);
+        if (address >= field) return copy(field, source.field_object);
+        if (address >= wrapper) return copy(wrapper, source.wrapper_object);
+        if (address >= producer) return copy(producer, source.producer_object);
+        if (address >= controller) return copy(controller, source.controller_object);
+        if (address >= owner) return copy(owner, source.owner_object);
+        if (address >= entry) {
+            if (address == entry + 0x50 && out.size() == 0x23) {
+                if (source.refuse_record) return 0;
+                if ((source.refuse_confirmation || source.confirmation_action) && ++source.diagnostic_reads == 2) {
+                    if (source.refuse_confirmation) return 0;
+                    if (source.confirmation_action == 1) std::memset(source.row_objects.data() + row, 0, 8);
+                    if (source.confirmation_action == 2) {
+                        const std::uint64_t changed = wrapper + 8;
+                        std::memcpy(source.controller_object.data() + 0x1b0, &changed, sizeof(changed));
+                    }
+                    if (source.confirmation_action == 3) source.producer_object[0x2b] = 1;
+                }
+            }
+            if (source.update_mid_copy && source.entry_reads++ == 1) source.entry_object[0x50]++;
+            return copy(entry, source.entry_object);
+        }
+        if (address >= rows) return copy(rows, source.row_objects);
+        if (address >= service) return copy(service, source.service_object);
+        return copy(registry, source.registry_object);
+    };
+    const auto set = [](auto& bytes, std::size_t offset, const auto& value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    set(memory.registry_object, 0x08, service);
+    set(memory.registry_object, 0x18, rows);
+    set(memory.registry_object, 0x20, std::uint32_t{4});
+    set(memory.service_object, 0x1c, owner_thread);
+    set(memory.row_objects, row, entry);
+    memory.entry_object[0x50] = 91;
+    memory.entry_object[0x54] = 12;
+    memory.entry_object[0x72] = 1;
+    using Gate = NativeFieldClockGate;
+    Gate gate = Gate::input;
+    NativeFieldClockDetail detail;
+    unsigned gates = 0;
+    const auto at_gate = [&](Gate expected) {
+        require(gate == expected, "field diagnostic reported another refusal stage");
+        gates |= 1u << static_cast<unsigned>(gate);
+    };
+    const auto sample = [&] {
+        detail = {};
+        return copy_steam_27031466_registered_clock(image, index, owner_thread, read, &memory, &gate, &detail);
+    };
+    const auto noon = sample();
+    require(noon && noon->registration == entry && noon->time.day == 91 && noon->time.millisecond_of_day == 43'200'000,
+            "2.06 registered time failed to decode from the relocated record");
+    at_gate(Gate::ready);
+    require(!copy_steam_27031466_registered_clock(image, index, 0, read, &memory, &gate), "missing frame thread qualified");
+    at_gate(Gate::input);
+    require(!copy_steam_27031466_registered_clock(image, index, owner_thread + 1, read, &memory, &gate),
+            "thread-bound registry accepted a different frame thread");
+    at_gate(Gate::registry);
+    memory.service_object[0x19] = 1;
+    require(copy_steam_27031466_registered_clock(image, index, owner_thread + 1, read, &memory).has_value(),
+            "registry marked accessible to other threads refused a current record");
+    set(memory.registry_object, 0x20, std::uint32_t{3});
+    require(!sample(), "out-of-range field index used another slot");
+    set(memory.registry_object, 0x20, std::uint32_t{4});
+    set(memory.row_objects, row, std::uint64_t{0});
+    require(!sample(), "unloaded entry qualified a field day");
+    set(memory.row_objects, row, entry);
+    memory.fallback = entry;
+    require(!sample(), "fallback record qualified a field day");
+    memory.fallback = 0x50000;
+    memory.entry_object[0x72] = 0;
+    require(!sample(), "unregistered entry qualified a field day");
+    at_gate(Gate::registered);
+    require(detail.registered == 0 && (detail.read_mask & (1u << 10)) && !(detail.read_mask & (1u << 11)),
+            "diagnostic hid an unregistered time flag or claimed its confirmation");
+    memory.entry_object[0x72] = 1;
+    memory.update_mid_copy = true;
+    require(!sample(), "clock update during the read escaped the confirmation");
+    at_gate(Gate::time_confirmation);
+    memory.update_mid_copy = false;
+    memory.entry_object[0x50] = 91;
+
+    set(memory.owner_object, 0x1268, wrapper);
+    set(memory.owner_object, 0x11c0, controller);
+    set(memory.owner_object, 0x11a0, producer);
+    set(memory.controller_object, 0x1b0, wrapper);
+    memory.controller_object[0x24c] = steam_27031466_terminal_phase;
+    set(memory.producer_object, 0x18, controller);
+    set(memory.producer_object, 0x20, wrapper);
+    memory.producer_object[0x28] = 1;
+    set(memory.field_object, 0, image + 0x5b5cca0);
+    set(memory.field_object, 0x290, std::uint16_t{1});
+    set(memory.field_object, 0x292, index);
+    const auto field_day = [&] {
+        return copy_steam_27031466_registered_field_day(image, owner, owner_thread, read, &memory, &gate, &detail);
+    };
+    const auto active_field = [&] { return copy_steam_27031466_active_field(image, owner, read, &memory); };
+    memory.entry_object[0x72] = 0;
+    require(!field_day() && gate == Gate::registered
+        && active_field() == ActiveClientField{{owner, controller, producer, wrapper, field}, index},
+        "fixed terrain depended on a registered clock or lost field ownership");
+    memory.controller_object[0x24c] = 0x18;
+    require(!active_field(), "a transitioning field qualified for a fixed terrain update");
+    memory.controller_object[0x24c] = steam_27031466_terminal_phase;
+    memory.producer_object[0x2b] = 1;
+    require(!active_field(), "a disabled producer qualified for a fixed terrain update");
+    memory.producer_object[0x2b] = 0;
+    memory.entry_object[0x72] = 1;
+    const auto confirmed = field_day();
+    const auto current = [&] {
+        return is_current_steam_27031466_field(image, *confirmed, owner_thread, read, &memory);
+    };
+    require(confirmed == RegisteredFieldDay{{owner, controller, producer, wrapper, field}, entry, index, 91, 43'200'000},
+            "typed current 2.06 field failed to qualify its registered day");
+    require(current(), "newly read day could not be revalidated");
+    require(detail.phase == steam_27031466_terminal_phase && detail.index == index && detail.previous_index == 1
+            && detail.producer_flags == 1 && detail.registered == 1 && detail.day == 91
+            && detail.millisecond_of_day == 43'200'000 && detail.registry == registry
+            && detail.entry == entry && (detail.read_mask & 0xe003u) == 0xe003u,
+            "successful field diagnostic did not preserve actual values and confirmed ownership");
+    memory.refuse_record = true;
+    require(!field_day(), "unreadable native time record qualified");
+    at_gate(Gate::time_record);
+    memory.refuse_record = false;
+    memory.refuse_confirmation = true;
+    memory.diagnostic_reads = 0;
+    require(!field_day(), "unreadable second time copy qualified");
+    at_gate(Gate::time_confirmation);
+    memory.refuse_confirmation = false;
+    memory.entry_object[0x50] = 0;
+    require(!field_day(), "zero native day qualified");
+    at_gate(Gate::time_decode);
+    memory.entry_object[0x50] = 91;
+    for (const auto action : {1u, 2u, 3u}) {
+        memory.confirmation_action = action;
+        memory.diagnostic_reads = 0;
+        require(!field_day(), "changed registration or ownership qualified during confirmation");
+        at_gate(action == 1 ? Gate::slot_confirmation : action == 2 ? Gate::owner_confirmation : Gate::producer_confirmation);
+        set(memory.row_objects, row, entry);
+        set(memory.controller_object, 0x1b0, wrapper);
+        memory.producer_object[0x2b] = 0;
+    }
+    memory.confirmation_action = 0;
+    memory.entry_object[0x50] = 92;
+    require(!current(), "clock rollover left yesterday's terrain rows current");
+    memory.entry_object[0x50] = 91;
+    set(memory.field_object, 0, image + 0x59ce8a8);
+    require(!field_day() && !current(), "previous build's field table passed the 2.06 owner check");
+    at_gate(Gate::owner_route);
+    set(memory.field_object, 0, image + 0x5b5cca0);
+    memory.controller_object[0x24c] = 0x18;
+    require(!field_day() && !current(), "transient pre-finalization route admitted a registered field");
+    at_gate(Gate::terminal_phase);
+    require(detail.phase == 0x18 && (detail.read_mask & 1) && !(detail.read_mask & 2)
+            && detail.registered == 255, "refused phase diagnostic invented later producer/time reads");
+    for (unsigned raw=0;raw<256;++raw) {
+        memory.controller_object[0x24c]=static_cast<std::uint8_t>(raw);
+        require(bool(field_day()) == (raw==steam_27031466_terminal_phase),
+                "only the exact current native steady phase admits the existing registered field");
+    }
+    memory.controller_object[0x24c] = steam_27031466_terminal_phase;
+    memory.producer_object[0x2b] = 1;
+    require(!field_day() && !current(), "retiring producer admitted a registered field");
+    at_gate(Gate::active_producer);
+    require(detail.producer_flags == 0x01000001 && (detail.read_mask & 2),
+            "producer diagnostic lost the actual enable/retiring bytes");
+    memory.producer_object[0x2b] = 0;
+    set(memory.controller_object, 0x1b0, wrapper + 8);
+    require(!field_day(), "different controller and producer ownership admitted a registered field");
+    set(memory.controller_object, 0x1b0, wrapper);
+    set(memory.field_object, 0x292, std::uint16_t{0xffff});
+    require(!field_day(), "unselected index admitted a registered field");
+    at_gate(Gate::field_index);
+    require(gates == ((1u << (static_cast<unsigned>(Gate::ready) + 1)) - 1), "not all field refusal stages were replayed");
+    std::cout << "All 14 field admission stages replayed without granting refused field ownership\n";
+    std::cout << "2.06 registered field time passed the detached registry checks\n";
+    std::cout << "2.06 typed field day accepted the ordinary route and refused stale or alternate owners\n";
 }
 
 void check_clock()
@@ -502,12 +735,13 @@ void check_field_route()
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 try {
     check_clock();
     check_field_time();
     check_field_collector();
     check_field_route();
+    check_registered_clock_206(argc > 1 ? argv[1] : nullptr);
     std::cout << "Verified native ticks, copied FieldTime, client field lifecycle and owner routes\n";
 }
 catch (const std::exception& error) {

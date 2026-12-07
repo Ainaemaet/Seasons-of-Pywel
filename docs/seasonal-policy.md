@@ -38,23 +38,6 @@ and its matching time record are offline replay fixtures. The player's
 Hernand dyehouse screenshot is the visual reference for the transition.
 The named Delesyia Dyehouse is a different site.
 
-The staged field simulation covers 246 cells across Nas, Hernand Castle,
-Greymane Camp and Fort Anvil. The castle's settlement cells allow shallow cover.
-The surrounding four-cell band uses the most restrictive nearby settlement
-limit and reaches full depth in open countryside. Fixed Winter gives all 246
-eligible cells shallow ground cover even in dry weather. In calendar mode,
-the snowline descends from 1,300 metres at the start of Winter and rises again
-near its end. A 200-metre band blends the cover at the snowline. The transition
-takes up to seven days on each side, bounded by the configured changeover and
-half the Winter length. The runtime reads elevations from the game's terrain
-map on build 26776744. Without a matching map it uses observed weather alone.
-
-Local precipitation can add cover and depth. Withdrawing the Winter blanket
-exposes any snow that still has to melt. Where a dry Winter left only the
-blanket, Spring restores the original terrain channel. The field replay and
-software renderer exercise this cycle offline. The appearance at Hernand
-Castle and its approaches still needs confirmation in the game.
-
 On Steam build 26776744 the default surface cover ranges from −5 to −20 °C.
 Deep snow starts below −20 °C and reaches full depth at −30 °C. The regional
 display map accepts the shared threshold and keeps shallow cover on its warm
@@ -67,17 +50,12 @@ passes the camera's horizontal coordinates to the named climate map. The local
 snow model uses that map's 80-unit cell and the stronger of the rain and snow
 channels. The cell's seasonal daytime high determines accumulation or melt.
 
-The model estimates local precipitation between consecutive updates in the same
-cell for up to one game minute. At a daytime high of 3 °C or above, rain and
-dry weather share the same melt rate. Previously snowy cells can therefore
-thaw during travel or passing showers. At a cell crossing, the sampled high
-on arrival must agree with the regional high before the model credits that
-interval there. Missing readings, clock jumps and grid replacements start a
-new observation. Fresh field selections start
+The model estimates weather between consecutive updates in the same cell for
+up to one game minute. On travel, missing readings, or a grid replacement, it
+preserves the pack and starts a new observation. Fresh field selections start
 their own history. The offline Nas-to-Hernand replay covers those boundaries.
-The native candidate reads the field clock and publishes the resulting cover to
-the terrain texture when the game updates it. Restoring history across
-launches also needs a save identity. The retained writer at
+Live use still needs a field-time callback and publication of the map. Restoring
+history across launches also needs a save identity. The retained writer at
 `bb04fad` used one `snow_depth.map` beside the mod's configuration.
 
 The regional policy combines a qualified native daytime-high sample, the

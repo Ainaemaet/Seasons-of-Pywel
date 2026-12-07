@@ -81,7 +81,7 @@ std::string_view view(std::span<const std::uint8_t> bytes)
 constexpr auto resource_root = "pywel/"sv;
 constexpr auto water_directory = "water/v1/"sv;
 constexpr auto prefab_pami = "object/00_common/water/watertile_03_ice.pami"sv;
-constexpr auto original_mesh = "leveldata/hda/hda_55a3878b7a6f005440.pam"sv;
+constexpr std::string_view original_mesh = nas_water_original_mesh_path;
 constexpr std::array geometry_sources{
     original_mesh,
     "leveldata/hda/hda_55a3878b7a6f005440.pamlod"sv,
@@ -187,6 +187,81 @@ std::optional<NasWaterResourceFamilies> prepare_nas_water_resource_families(
             })) {
             return std::nullopt;
         }
+    }
+    return families;
+}
+
+std::optional<std::array<NasWaterResourcePayload,4>> prepare_regional_water_visuals(
+    std::string_view original_path,WaterKind kind,std::span<const std::uint8_t> pami)
+{
+    constexpr std::string_view prefix="leveldata/hda/hda_";
+    if(!original_path.starts_with(prefix) || !original_path.ends_with(".pami") ||
+       original_path.size()>=240 || original_path==nas_water_original_path || pami.empty() || pami.size()>65536)
+        return {};
+    const auto name=original_path.substr(prefix.size(),original_path.size()-prefix.size()-5);
+    if(name.empty() || name.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz_")!=std::string_view::npos) return {};
+    const std::string_view label=kind==WaterKind::river ? "Water" : kind==WaterKind::lake_or_pond ? "WaterPool" :
+        kind==WaterKind::swamp ? "Swamp" : "";
+    if(label.empty()) return {};
+    const auto source=view(pami);
+    const auto mesh=std::string(original_path.substr(0,original_path.size()-1));
+    const std::string mesh_tag="<StaticMesh Path=\""+mesh+"\"";
+    const auto mesh_at=source.find(mesh_tag);
+    if(!source.starts_with("<StaticMeshInstance ") || mesh_at==std::string_view::npos ||
+       source.find(mesh_tag,mesh_at+1)!=std::string_view::npos) return {};
+    auto mesh_end=mesh_at+mesh_tag.size();
+    while(mesh_end<source.size() && (source[mesh_end]==' ' || source[mesh_end]=='\t' || source[mesh_end]=='\r' || source[mesh_end]=='\n')) ++mesh_end;
+    if(!source.substr(mesh_end).starts_with("/>")) return {};
+    const std::string common="<Common MaterialName=\""+std::string(label)+"\"";
+    std::size_t start=0,found=std::string_view::npos,end=0;
+    while((start=source.find(water_material,start))!=std::string_view::npos) {
+        const auto last=source.find(end_material,start);
+        if(last==std::string_view::npos) return {};
+        if(source.substr(start,last-start).find(common)!=std::string_view::npos) {
+            if(found!=std::string_view::npos) return {};
+            found=start;end=last;
+        }
+        start=last+end_material.size();
+    }
+    if(found==std::string_view::npos) return {};
+    std::array<NasWaterResourcePayload,4> result;
+    for(unsigned mode=0;mode<result.size();++mode) {
+        std::string changed(source);
+        if(mode) changed.replace(found+water_material.size(),end-found-water_material.size(),
+            mode==3 ? std::string(solid_water_material):translucent_ice_material(mode==2));
+        const std::span bytes(reinterpret_cast<const std::uint8_t*>(changed.data()),changed.size());
+        char stamp[17]{};std::snprintf(stamp,sizeof(stamp),"%016llx",static_cast<unsigned long long>(fingerprint(bytes)));
+        result[mode]={"pywel/water-visual/v1/"+std::string(stamp)+"/surface.pami",{bytes.begin(),bytes.end()}};
+    }
+    return result;
+}
+
+std::optional<std::array<RegionalWaterResourceFamily,4>> prepare_regional_water_families(
+    std::string_view original_path,WaterKind kind,std::span<const std::uint8_t> pami,
+    std::span<const std::uint8_t> meshinfo,unsigned flags)
+{
+    const auto visuals=prepare_regional_water_visuals(original_path,kind,pami);
+    if(!visuals||meshinfo.empty()||meshinfo.size()>65536||!(flags&1u)||(flags&~7u))return {};
+    const auto source_mesh=std::string(original_path.substr(0,original_path.size()-1));
+    const auto basename=source_mesh.substr(source_mesh.rfind('/')+1);
+    auto base=fingerprint(meshinfo,fingerprint(pami));
+    base=fingerprint({reinterpret_cast<const std::uint8_t*>(original_path.data()),original_path.size()},base);
+    std::array<RegionalWaterResourceFamily,4> families;
+    for(unsigned mode=0;mode<4;++mode) {
+        const std::uint8_t selector=static_cast<std::uint8_t>(mode);
+        char stamp[17]{};std::snprintf(stamp,sizeof(stamp),"%016llx",static_cast<unsigned long long>(fingerprint({&selector,1},base)));
+        const auto relative="water-visual/v2/"+std::string(stamp)+"/";
+        const auto folder="pywel/"+relative;
+        auto& out=families[mode];
+        out.geometry.push_back({folder+basename,source_mesh,2});
+        if(flags&2u)out.geometry.push_back({folder+basename+"lod",source_mesh+"lod",3});
+        if(flags&4u)out.geometry.push_back({folder+basename.substr(0,basename.size()-4)+".hkx",source_mesh.substr(0,source_mesh.size()-4)+".hkx",4});
+        std::string instance(view((*visuals)[mode].bytes));
+        const std::string tag="<StaticMesh Path=\""+source_mesh+"\"";
+        const auto at=instance.find(tag);if(at==std::string::npos||instance.find(tag,at+1)!=std::string::npos)return {};
+        instance.replace(at+18,source_mesh.size(),out.geometry.front().path);
+        out.pami={folder+"surface.pami",{instance.begin(),instance.end()}};
+        out.meshinfo={"pywel/bin__/"+relative+basename.substr(0,basename.size()-4)+".meshinfo",{meshinfo.begin(),meshinfo.end()}};
     }
     return families;
 }

@@ -10,6 +10,8 @@ struct _XINPUT_STATE;
 
 namespace pywel::menu {
 
+enum class AlmanacShortcutEvent { none, armed, pressed, opened, closed };
+
 // One state for the owned game window. Input callbacks and the render thread
 // serialize only input state and the transfer into ImGui. No draw, file or
 // native callback runs while the input mutex is held.
@@ -42,6 +44,8 @@ public:
     bool pointer_capture_pending() const noexcept;
     // The window source must first observe that every keyboard key is up.
     bool set_keyboard_idle_focus(std::uint64_t window, bool focused) noexcept;
+    AlmanacShortcutEvent sample_keyboard_shortcut(std::uint64_t window, bool foreground,
+                                                  bool letter_down, bool modifiers, bool alt_down) noexcept;
     bool apply(ImGuiIO& io) noexcept;
     AlmanacInputFrame take_frame() noexcept;
     void close() noexcept;
@@ -52,6 +56,8 @@ private:
     AlmanacInput input_;
     AlmanacKeyboard keyboard_;
     AlmanacGamepad gamepad_;
+    enum class ShortcutState { waiting_for_release, armed, pressed };
+    ShortcutState shortcut_ = ShortcutState::waiting_for_release;
     std::optional<AlmanacControllerIdentity> controller_source_;
     std::array<std::uint16_t, windows_gamepad_slot + 1> game_controller_buttons_{};
     std::optional<std::uint32_t> game_controller_user_;

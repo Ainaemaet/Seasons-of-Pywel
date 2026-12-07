@@ -119,12 +119,13 @@ struct FocusApi final : AlmanacWindowFocusApi {
     HWND window = reinterpret_cast<HWND>(0x1234);
     bool active = true;
     bool idle = true;
+    bool only_opener = false;
     bool modifiers = true;
     bool cursor = false;
     void menu_cursor(bool visible) noexcept override { cursor = visible; }
     UINT raw_input_type(LPARAM packet) noexcept override { return static_cast<UINT>(packet); }
     bool focused(HWND target) noexcept override { return target == window && active; }
-    bool keyboard_idle() noexcept override { return idle; }
+    bool keyboard_idle(bool allow_opener_keys) noexcept override { return idle || (allow_opener_keys && only_opener); }
     bool opener_modifiers() noexcept override { return modifiers; }
     bool client_point(HWND target, POINT point, bool, float& x, float& y) noexcept override
     {
@@ -229,14 +230,29 @@ void check_typed_window_sink()
     require(!io.MouseDown[0], "mouse release did not reach the Almanac");
     ImGui::EndFrame();
 #endif
-    require(api->send(WM_CHAR, '1', key_flags(0x02)) == 0,
+    require(api->send(WM_CHAR, '1', key_flags(0x2)) == 0,
             "a character leaked to gameplay while the book was open");
-    require(api->send(WM_KEYDOWN, '1', key_flags(0x02)) == 0
-        && api->send(WM_CHAR, '1', key_flags(0x02)) == 0
-        && api->send(WM_KEYUP, '1', key_flags(0x02, true)) == 0,
+    require(api->send(WM_KEYDOWN, '1', key_flags(0x2)) == 0
+        && api->send(WM_CHAR, '1', key_flags(0x2)) == 0
+        && api->send(WM_KEYUP, '1', key_flags(0x2, true)) == 0,
         "captured numeric text did not reach the Almanac");
     require(api->send(WM_SYSKEYUP, VK_CONTROL, key_flags(0x1d, true)) == 0 && !input->keyboard_capture_pending(),
             "a system-key release lost the owner of an ordinary press");
+    const auto at = MAKELPARAM(120, 60);
+    const auto side_one = MAKEWPARAM(MK_XBUTTON1, XBUTTON1);
+    const auto side_two = MAKEWPARAM(MK_XBUTTON2, XBUTTON2);
+    require(input->set_open(window, false) && api->send(WM_XBUTTONDOWN, side_one, at) == 77,
+            "a side button press reached the closed Almanac");
+    require(input->set_open(window, true) && api->send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1), at) == 77,
+            "the open Almanac swallowed a side button release paired with gameplay");
+    require(api->send(WM_XBUTTONDOWN, side_one, at) == TRUE
+        && api->send(WM_XBUTTONDBLCLK, side_two, at) == TRUE,
+        "side mouse buttons reached gameplay with the Almanac open");
+    require(input->set_open(window, false) && api->send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON1), at) == TRUE
+        && api->send(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), at) == TRUE
+        && !input->pointer_capture_pending(), "a side button release escaped after closing the Almanac");
+    require(input->set_open(window, true), "could not reopen for the controller checks");
+    std::cout << "Side buttons kept the owner of each press across opening and closing.\n";
     input->controller(window, 0);
     require(input->controller(window, XINPUT_GAMEPAD_A) == 0, "controller fixture did not capture A");
     focus->active = false;
@@ -270,6 +286,72 @@ void check_typed_window_sink()
     focus->idle = true;
     require(api->send(WM_KEYUP, VK_SHIFT, key_flags(0x2a, true)) == 0
             && !source->attached() && sink->drained(), "captured release did not finish typed source retirement");
+}
+
+void check_first_focused_chord()
+{
+    auto api = std::make_shared<Api>();
+    auto focus = std::make_shared<FocusApi>();
+    const auto window = reinterpret_cast<std::uint64_t>(api->window);
+    auto input = std::make_shared<AlmanacWindowInput>(window);
+    input->set_renderer_ready(true);
+    auto sink = std::make_shared<AlmanacWindowInputSink>(api->window, input, focus);
+    auto source = AlmanacWindowSource::attach(api->window, sink, api);
+    require(source != nullptr, "first chord fixture did not attach");
+    focus->idle = false;
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 77
+        && api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 77 && !input->visible(),
+        "a fresh chord armed the Almanac while an unrelated key was held");
+    focus->only_opener = true;
+    require(api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 0 && !input->visible()
+        && api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && input->visible(),
+        "the first focused Ctrl+Shift+L required an earlier idle window message");
+}
+
+void check_foreground_sampling()
+{
+    using Event = AlmanacShortcutEvent;
+    auto api = std::make_shared<Api>();
+    auto focus = std::make_shared<FocusApi>();
+    const auto window = reinterpret_cast<std::uint64_t>(api->window);
+    auto input = std::make_shared<AlmanacWindowInput>(window);
+    auto sink = std::make_shared<AlmanacWindowInputSink>(api->window, input, focus, nullptr, false);
+    auto source = AlmanacWindowSource::attach(api->window, sink, api);
+    require(source != nullptr, "foreground shortcut fixture did not attach");
+    const auto sample = [&](bool active, bool letter, bool modifiers, bool alt = false) {
+        return input->sample_keyboard_shortcut(window, active, letter, modifiers, alt);
+    };
+    require(sample(true, false, false) == Event::none, "shortcut armed before the renderer was ready");
+    input->set_renderer_ready(true);
+    require(sample(true, true, true) == Event::none && sample(true, false, true) == Event::armed
+        && !input->visible(), "a chord held at activation opened the Almanac");
+    require(sample(true, true, false) == Event::none && sample(true, true, true) == Event::none
+        && sample(true, false, true) == Event::armed && !input->visible(), "modifiers pressed after L opened the menu");
+    require(sample(true, true, true) == Event::pressed && sample(true, true, true) == Event::none,
+        "a held chord did not produce one press");
+    require(sample(false, true, true) == Event::none && sample(true, true, true) == Event::none
+        && sample(true, false, true) == Event::armed && !input->visible(), "a chord survived leaving the game foreground");
+    require(sample(true, true, true) == Event::pressed && sample(true, false, true, true) == Event::none
+        && sample(true, false, false) == Event::armed && !input->visible(), "an Alt shortcut opened the menu");
+
+    focus->idle = false;
+    focus->only_opener = true;
+    require(sample(true, true, true) == Event::pressed && api->send(WM_KEYDOWN, 'L', key_flags(0x26)) == 0
+        && api->send(WM_KEYUP, 'L', key_flags(0x26, true)) == 0 && !input->visible(),
+        "the message route toggled a shortcut owned by the sampler");
+    require(sample(true, false, true) == Event::opened && input->visible()
+        && sample(true, false, true) == Event::none, "foreground shortcut did not open exactly once");
+    require(sample(true, true, true) == Event::pressed && sample(true, false, false) == Event::closed
+        && !input->visible(), "the next foreground chord did not close the Almanac");
+
+    input->sample_keyboard_shortcut(window, false, false, false, false);
+    require(sample(true, false, false) == Event::armed, "a fresh foreground sample did not establish focus");
+    constexpr auto lb = XINPUT_GAMEPAD_LEFT_SHOULDER;
+    constexpr auto view = XINPUT_GAMEPAD_BACK;
+    require(input->game_controller(window, 0, lb) == lb
+        && input->game_controller(window, 0, lb | view) == lb && input->visible(),
+        "the controller could not open the foreground menu before an idle window message");
+    std::cout << "Foreground sampling passed keyboard, focus loss, Alt, duplicate prevention and controller-first replay.\n";
 }
 
 void check_idle_focus_and_opener()
@@ -479,6 +561,8 @@ int main()
 try {
     require(native_almanac_window_api() != nullptr, "the native API backend did not construct");
     check_typed_window_sink();
+    check_first_focused_chord();
+    check_foreground_sampling();
     check_idle_focus_and_opener();
     check_game_controller_chord();
     check_game_controller_packets();

@@ -32,16 +32,6 @@ namespace {
 HMODULE self = nullptr;
 constinit std::atomic_flag initialized{};
 
-#ifdef PYWEL_LIVE_SEASONS
-std::span<const std::uint8_t> load_wind_regions() noexcept {
-    const auto info = FindResourceW(self, MAKEINTRESOURCEW(329), MAKEINTRESOURCEW(10));
-    if (!info) return {};
-    const auto data = LoadResource(self, info);
-    const auto* bytes = static_cast<const std::uint8_t*>(LockResource(data));
-    return bytes ? std::span(bytes, SizeofResource(self, info)) : std::span<const std::uint8_t>{};
-}
-#endif
-
 void record_boot(const std::filesystem::path& directory, const pywel::StartupStatus& status)
 {
     char line[1024]{};
@@ -112,13 +102,18 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                 status.startup_witness = pywel::describe_current_startup_witness(
                     captured, _ReturnAddress(), &qualified_almanac_startup, build);
 #ifdef PYWEL_LIVE_SEASONS
-                if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
-                    switch (pywel::install_native_season_sampler(build, status.profile.settings, load_wind_regions())) {
+                const auto start_season_sampler = [&] {
+                    const auto result = pywel::install_native_season_sampler(build, status.profile.settings);
+                    switch (result) {
                     case pywel::NativeSeasonInstallation::unavailable: status.season_sampler_status = "native profile refused"; break;
                     case pywel::NativeSeasonInstallation::fixed: status.season_sampler_status = "fixed seasons enabled"; break;
                     case pywel::NativeSeasonInstallation::fixed_and_automatic:
                         status.season_sampler_status = "fixed and automatic seasons enabled"; break;
                     }
+                    return result;
+                };
+                if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
+                    start_season_sampler();
                 }
 #endif
 #ifdef PYWEL_NAS_WATER_READER
@@ -127,12 +122,26 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #else
                 constexpr bool has_donor_queue = false;
 #endif
-                if (original_build || build == pywel::AlmanacGameBuild::steam_26776744) {
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE) && defined(PYWEL_LIVE_SEASONS) && defined(PYWEL_REGIONAL_SNOW)
+                const bool standalone = build == pywel::AlmanacGameBuild::steam_27031466;
+#else
+                constexpr bool standalone = false;
+#endif
+                const bool authored_water = standalone || build == pywel::AlmanacGameBuild::steam_26776744;
+                if (original_build || authored_water) {
                     bool (*winter_for_texture)() noexcept = nullptr;
-                    pywel::WardrobeSeason wardrobe_season = nullptr;
+                    pywel::WardrobeSeason wardrobe_season;
 #ifdef PYWEL_LIVE_SEASONS
-                    if (build == pywel::AlmanacGameBuild::steam_26776744)
-                        wardrobe_season = pywel::current_npc_schedule_season;
+                    if (authored_water) {
+                        wardrobe_season = {pywel::current_npc_schedule_season,
+                            +[]() noexcept { return pywel::calendar_profile_saves().revision(); }};
+                    }
+                    if (standalone) {
+                        // Use the same loose DDS format and exact climate path as
+                        // the verified DMM mount. The standalone catalog remains
+                        // unpublished until the current sampler and reader are ready.
+                        winter_for_texture = pywel::fixed_winter_texture_requested;
+                    }
 #endif
 #if defined(PYWEL_LIVE_SEASONS) && defined(PYWEL_FIXED_SEASONS_ONLY)
                     if (build == pywel::AlmanacGameBuild::steam_26776744
@@ -140,21 +149,17 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         winter_for_texture = pywel::fixed_winter_texture_requested;
                     }
 #endif
+                    pywel::NasRiverSelection selection = nullptr;
                     pywel::NasWaterStartupIce startup_ice = pywel::IceCover::open;
-                    pywel::NasWaterfallSelection waterfall_selection = nullptr;
-                    pywel::NasRiverSelection river_selection = nullptr;
 #ifdef PYWEL_NAS_WATER_LIVE
                     const auto& saved = status.water_preferences;
 #ifdef PYWEL_NAS_WATER_DONORS
-                    if (qualified_almanac_startup) {
+                    if (qualified_almanac_startup && authored_water) {
                         if (saved) pywel::request_nas_water_profile(*saved);
-                        if (build == pywel::AlmanacGameBuild::steam_26776744) {
-                            waterfall_selection = pywel::nas_waterfall_freeze_requested;
-                            river_selection = pywel::nas_river_profile_selection;
-                        }
+                        selection = pywel::nas_river_profile_selection;
                     }
 #endif
-                    if (build == pywel::AlmanacGameBuild::steam_26776744 && saved
+                    if (authored_water && saved
                         && saved->fixed_level_offset.value_or(0) == 0) {
                         if (saved->fixed_ice) {
                             startup_ice = *saved->fixed_ice;
@@ -163,10 +168,11 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         }
                     }
 #endif
+                    const auto publication = standalone ? pywel::NasWaterStartupPublication::after_world_hooks
+                                                         : pywel::NasWaterStartupPublication::immediate;
                     status.nas_water_status = qualified_almanac_startup && host.has_parent_path()
                         ? pywel::start_nas_water_reader(host.parent_path().parent_path(), has_donor_queue,
-                                                      winter_for_texture, startup_ice, wardrobe_season,
-                                                      waterfall_selection, river_selection)
+                                                      winter_for_texture, startup_ice, wardrobe_season, selection, publication)
                         : "deferred startup route differs";
                 } else {
                     status.nas_water_status = "game update requires water requalification";
@@ -184,18 +190,37 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
 #endif
 #if defined(PYWEL_NAS_WATER_READER) && defined(PYWEL_NAS_WATER_DONORS)
                 if (status.nas_water_status == "paired reader active"
-                    || status.nas_water_status == "paired reader waiting for DMM") {
+                    || status.nas_water_status == "paired reader waiting for DMM"
+                    || status.nas_water_status == "stock reader prepared for world hooks") {
                     const auto& water = status.water_preferences;
                     const bool prepare_solid = water && water->fixed_ice == pywel::IceCover::solid
                         && water->fixed_level_offset.value_or(0) == 0;
 #ifdef PYWEL_NAS_WATER_LIVE
                     const bool live_changes = true;
+                    if (water && !authored_water) {
+                        pywel::request_nas_water_profile(*water);
+                    }
 #else
                     const bool live_changes = false;
 #endif
-                    if (!pywel::install_nas_water_donors(build, prepare_solid, live_changes)) {
+                    const bool world_ready = pywel::install_nas_water_donors(build, prepare_solid, live_changes);
+#ifdef PYWEL_LIVE_SEASONS
+                    if (standalone) {
+                        if (world_ready && start_season_sampler() == pywel::NativeSeasonInstallation::fixed_and_automatic
+                            && pywel::activate_nas_water_reader()) {
+                            status.nas_water_status = "paired reader active";
+                        } else {
+                            status.nas_water_status = pywel::restore_unpublished_nas_water_reader()
+                                ? "combined startup refused, stock reader restored"
+                                : "combined startup refused, reader forwarding only";
+                        }
+                    } else
+#endif
+                    if (!world_ready) {
                         status.nas_water_status = "donor queue refused";
-                    } else if (status.nas_water_status == "paired reader active") {
+                    }
+                    const bool reader_active = status.nas_water_status == "paired reader active";
+                    if (reader_active) {
                         const auto* catalog = pywel::published_climate_catalog();
                         if (catalog && catalog->startup_ice_mode()) {
                             status.nas_water_status = "authored Nas River ice selected at startup";
@@ -205,7 +230,7 @@ extern "C" __declspec(dllexport) void InitializeASI() noexcept
                         }
                     }
 #ifdef PYWEL_NAS_FISHING
-                    if (build == pywel::AlmanacGameBuild::steam_26776744 && qualified_almanac_startup) {
+                    if (authored_water && qualified_almanac_startup && (!standalone || (world_ready && reader_active))) {
                         status.fishing_status = pywel::start_nas_fishing_schedule(build)
                             ? "Nas angler schedule active" : "Nas angler schedule unavailable";
                     }

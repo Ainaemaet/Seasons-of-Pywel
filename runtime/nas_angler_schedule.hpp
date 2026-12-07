@@ -29,6 +29,15 @@ struct AnglerPlacementSelection {
 struct NasFishingConditions {
     std::optional<Season> season;
     std::optional<IceCover> pool_ice;
+    std::uint64_t calendar_revision = 0;
+    std::uint64_t resident_cover_revision = 0;
+    std::uint64_t authored_cover_revision = 0;
+
+    bool same_ice_and_revisions(const NasFishingConditions& other) const noexcept {
+        return pool_ice == other.pool_ice && calendar_revision == other.calendar_revision
+            && resident_cover_revision == other.resident_cover_revision
+            && authored_cover_revision == other.authored_cover_revision;
+    }
 
     bool winter_ice() const noexcept {
         return season == Season::winter && pool_ice && valid_ice_cover(*pool_ice)

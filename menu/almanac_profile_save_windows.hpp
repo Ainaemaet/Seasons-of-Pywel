@@ -11,12 +11,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <variant>
 
 namespace pywel::menu {
 
-enum class AlmanacProfileSaveStatus { idle, pending, saved, invalid, failed };
+enum class AlmanacProfileSaveStatus { idle, pending, saved, superseded, invalid, failed };
 
 class AlmanacProfileSave {
 public:
@@ -58,6 +59,7 @@ private:
         std::string contents;
         std::shared_ptr<std::atomic<Status>> result;
         Preferences preferences;
+        std::uint64_t ticket;
     };
 
     void fail() noexcept
@@ -74,7 +76,8 @@ private:
             return;
         }
         auto result = std::make_shared<std::atomic<Status>>(Status::pending);
-        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result, preferences});
+        const auto ticket = submitted_.fetch_add(1, std::memory_order_relaxed) + 1;
+        auto work = std::make_unique<Work>(Work{module, nullptr, filename, std::move(*contents), result, preferences, ticket});
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                                 reinterpret_cast<LPCWSTR>(&run), &work->callback_module)) {
             return;
@@ -91,26 +94,40 @@ private:
     {
         const std::unique_ptr<Work> work{static_cast<Work*>(pointer)};
         FreeLibraryWhenCallbackReturns(instance, work->callback_module);
-        bool saved = false;
+        auto outcome = Status::failed;
         try {
             const auto addon = module_path(work->module);
             if (addon.has_parent_path()) {
                 const auto path = addon.parent_path() / work->filename;
-                const auto replace = [&] { return replace_file(path, work->contents); };
-                const auto* calendar = std::get_if<CalendarSettings>(&work->preferences);
-                saved = calendar ? calendar_profile_saves().save(*calendar, replace) : replace();
+                const auto replace_latest = [&](std::uint64_t& committed) {
+                    if (work->ticket <= committed) {
+                        outcome = Status::superseded;
+                        return false;
+                    }
+                    if (!replace_file(path, work->contents)) return false;
+                    committed = work->ticket;
+                    return true;
+                };
+                if (const auto* calendar = std::get_if<CalendarSettings>(&work->preferences)) {
+                    if (calendar_profile_saves().save(*calendar, [&] { return replace_latest(calendar_committed_); })) {
+                        outcome = Status::saved;
+                    }
+                } else {
+                    // Keep disk replacement and the live choice in the same
+                    // order, including saves from different Almanac views.
+                    const std::lock_guard lock(water_save_mutex_);
+                    if (replace_latest(water_committed_)) {
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+                        request_nas_water_profile(std::get<WaterPreferences>(work->preferences));
+#endif
+                        outcome = Status::saved;
+                    }
+                }
             }
         } catch (...) {
             // Report the failed save through the copy owned by the view.
         }
-#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
-        if (saved) {
-            if (const auto* water = std::get_if<WaterPreferences>(&work->preferences)) {
-                request_nas_water_profile(*water);
-            }
-        }
-#endif
-        work->result->store(saved ? Status::saved : Status::failed, std::memory_order_release);
+        work->result->store(outcome, std::memory_order_release);
     }
 
     static bool replace_file(const std::filesystem::path& path, std::string_view contents)
@@ -169,6 +186,11 @@ private:
     }
 
     inline static std::atomic<std::uint64_t> sequence_{0};
+    inline static std::atomic<std::uint64_t> submitted_{0};
+    // Each commit runs under its profile's existing file/publication lock.
+    inline static std::uint64_t calendar_committed_ = 0;
+    inline static std::uint64_t water_committed_ = 0;
+    inline static std::mutex water_save_mutex_;
     std::shared_ptr<std::atomic<Status>> result_;
     Status immediate_ = Status::idle;
 };

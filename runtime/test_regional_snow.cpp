@@ -98,6 +98,196 @@ void field_weather_intervals() {
     near(reloaded.layers()[0].ground_cover, 0);
 }
 
+void regional_thaw_after_field_weather_and_restore() {
+    constexpr NativeFieldIdentity field{17, 1};
+    const auto time = [&](unsigned hour, unsigned minute = 0) {
+        return field_sample(field, {91, hour, minute}).value();
+    };
+    constexpr std::size_t warm_bank = 17, cold_bank = 18, path = 19;
+    const auto after_storm = time(11);
+    auto field_model = RegionalSnow::start(time(10), 0).value();
+    std::vector<float> highs(climate_texels, 10);
+    highs[warm_bank] = highs[cold_bank] = -4;
+    check(field_model.advance(time(10), after_storm, SnowWeatherInterval{highs, 1}),
+          "field-wide storm failed");
+    const auto stored = field_model.snapshot();
+    auto reloaded = RegionalSnow::restore(stored, after_storm, 0).value();
+    check(reloaded.snapshot() == stored, "restore changed the stored snow layers");
+
+    const LocalSnowReading outside{path, 10, 0, 1, 2, 3, 4, false};
+    const auto regional_high = [&](std::size_t cell) {
+        return cell == warm_bank ? 8.0f : std::numeric_limits<float>::quiet_NaN();
+    };
+    for (auto* snow : {&field_model, &reloaded}) {
+        const auto before = snow->layers()[warm_bank];
+        const auto cold = snow->layers()[cold_bank];
+        check(snow->observe_local(after_storm, 1, outside, SnowPace::normal, regional_high),
+              "local thaw could not start after the storm or reload");
+        near(snow->layers()[warm_bank].depth, before.depth);
+        check(snow->observe_local(time(11, 1), 2, outside, SnowPace::normal, regional_high),
+              "qualified warm interval rejected");
+        check(std::abs(snow->layers()[warm_bank].depth - (before.depth - 1.0f / 300)) < 0.0001f,
+              "off-camera snow did not melt after the field interval or restore");
+        near(snow->layers()[warm_bank].ground_cover, before.ground_cover - 1.0f / 720);
+        near(snow->layers()[cold_bank].depth, cold.depth);
+        near(snow->layers()[cold_bank].ground_cover, cold.ground_cover);
+        near(snow->layers()[path].depth, 0);
+    }
+    std::cout << "Warm off-camera snow melted after field weather and snapshot restore.\n";
+}
+
+void dry_thaw_across_snowfall_threshold() {
+    constexpr NativeFieldIdentity field{17, 1};
+    const auto time = [&](unsigned hour, unsigned minute = 0) {
+        return field_sample(field, {91, hour, minute}).value();
+    };
+    constexpr std::size_t bank = 17;
+    auto snow = RegionalSnow::start(time(10), 0).value();
+    std::vector<float> highs(climate_texels, 10);
+    highs[bank] = -4;
+    check(snow.advance(time(10), time(11), SnowWeatherInterval{highs, 1}),
+          "snowfall threshold test could not seed the pack");
+    const auto initial = snow.layers()[bank];
+    auto cooling = snow, wet = snow;
+    const LocalSnowReading below{bank, 2, 0.05f, 1, 2, 3, 4};
+    const LocalSnowReading above{bank, 4, 0, 1, 2, 3, 4};
+    check(snow.observe_local(time(11), 1, below) && snow.observe_local(time(11, 1), 2, above),
+          "warm dry interval rejected");
+    const float melt = 3.0f / 4 / 60;
+    check(std::abs(snow.layers()[bank].depth - (initial.depth - melt / 10)) < 1e-6f
+          && std::abs(snow.layers()[bank].ground_cover - (initial.ground_cover - melt / 24)) < 1e-6f,
+          "warm dry crossing paused thaw at the snowfall threshold");
+    check(cooling.observe_local(time(11), 1, above) && cooling.observe_local(time(11, 1), 2, below),
+          "warm dry cooling interval rejected");
+    check(cooling.layers()[bank].depth == snow.layers()[bank].depth
+          && cooling.layers()[bank].ground_cover == snow.layers()[bank].ground_cover,
+          "reverse crossing changed the warm dry thaw rate");
+
+    auto rainy = above;
+    rainy.precipitation = 0.5f;
+    check(wet.observe_local(time(11), 1, below) && wet.observe_local(time(11, 1), 2, rainy)
+          && wet.layers()[bank].depth == initial.depth && wet.layers()[bank].ground_cover == initial.ground_cover,
+          "an uncertain wet crossing invented snowfall or melt");
+    std::cout << "Dry thaw continued across the snowfall threshold. Wet crossings re-anchored.\n";
+}
+
+void melt_without_local_accumulation() {
+    constexpr NativeFieldIdentity field{17, 1};
+    const auto time = [&](unsigned hour, unsigned minute = 0) {
+        return field_sample(field, {91, hour, minute}).value();
+    };
+    constexpr std::size_t bank = 17, path = 18;
+    auto seeded = RegionalSnow::start(time(10), 0).value();
+    std::vector<float> highs(climate_texels, 10);
+    highs[bank] = -4;
+    check(seeded.advance(time(10), time(11), SnowWeatherInterval{highs, 1}),
+          "unvisited thaw test could not seed the pack");
+    const auto frozen = seeded.snapshot();
+    const auto restore = [&] { return RegionalSnow::restore(frozen, time(11), 0).value(); };
+    const auto regional_high = [&](std::size_t cell) { return cell == bank ? 8.0f : 10.0f; };
+    const auto before = restore().layers()[bank];
+    const auto expect = [&](const RegionalSnow& snow) {
+        const auto layers = snow.layers()[bank];
+        near(layers.depth, before.depth - 1.0f / 300);
+        near(layers.ground_cover, before.ground_cover - 1.0f / 720);
+    };
+
+    auto outside = restore();
+    const LocalSnowReading bank_reading{bank, 8, 0, 1, 2, 3, 4, false};
+    check(outside.observe_local(time(11), 1, bank_reading, SnowPace::normal, regional_high)
+          && outside.observe_local(time(11, 1), 2, bank_reading, SnowPace::normal, regional_high),
+          "warm bank refused observations outside the accumulation area");
+    check(outside.layers()[bank].depth < before.depth,
+          "standing on a warm bank stopped thaw when local snowfall was disabled");
+    expect(outside);
+
+    auto arrived = restore();
+    auto path_reading = bank_reading;
+    path_reading.cell = path;
+    check(arrived.observe_local(time(11), 1, path_reading, SnowPace::normal, regional_high)
+          && arrived.observe_local(time(11, 1), 2, bank_reading, SnowPace::normal, regional_high),
+          "warm arrival refused observations outside the accumulation area");
+    expect(arrived);
+
+    auto observed = restore();
+    auto local = bank_reading;
+    local.accumulate_here = true;
+    check(observed.observe_local(time(11), 1, local, SnowPace::normal, regional_high)
+          && observed.observe_local(time(11, 1), 2, local, SnowPace::normal, regional_high),
+          "local warm thaw refused observations");
+    expect(observed);
+
+    auto cool_bank = bank_reading;
+    cool_bank.day_high = 2;
+    const auto local_interval = [&](LocalSnowReading first, LocalSnowReading second) {
+        auto snow = restore();
+        check(snow.observe_local(time(11), 1, first, SnowPace::normal, regional_high)
+              && snow.observe_local(time(11, 1), 2, second, SnowPace::normal, regional_high),
+              "observed bank interval rejected");
+        return snow.layers()[bank];
+    };
+    for (const auto first : {bank_reading, cool_bank}) {
+        const auto thawed = local_interval(first, cool_bank);
+        const auto melt = ((first.day_high + cool_bank.day_high) / 2) / (4 * 60);
+        check(std::abs(thawed.depth - (before.depth - melt / 10)) < 1e-6f
+              && std::abs(thawed.ground_cover - (before.ground_cover - melt / 24)) < 1e-6f,
+              "two dry above-freezing readings must melt the observed pack outside accumulation");
+    }
+    // Two local readings can establish warm rain even when a grid estimate
+    // for this cell is unavailable or colder than the observed bank.
+    auto rainy_bank = bank_reading;
+    rainy_bank.precipitation = 0.5f;
+    auto rainy_threshold = rainy_bank;
+    rainy_threshold.day_high = 3;
+    for (float regional : {std::numeric_limits<float>::quiet_NaN(), 2.0f, 11.0f}) {
+        auto raining = restore();
+        const auto region = [regional](std::size_t) { return regional; };
+        check(raining.observe_local(time(11), 1, rainy_bank, SnowPace::normal, region)
+              && raining.observe_local(time(11, 1), 2, rainy_threshold, SnowPace::normal, region),
+              "warm rain observations outside the accumulation area refused");
+        const float melt = ((rainy_bank.day_high + rainy_threshold.day_high) / 2) / (4 * 60);
+        check(std::abs(raining.layers()[bank].depth - (before.depth - melt / 10)) < 1e-6f
+              && std::abs(raining.layers()[bank].ground_cover - (before.ground_cover - melt / 24)) < 1e-6f,
+              "qualified local rain must thaw the pack once, regardless of the regional estimate");
+    }
+    auto freezing = cool_bank;
+    freezing.day_high = 0;
+    auto wet = cool_bank;
+    wet.precipitation = 0.5f;
+    for (const auto second : {freezing, wet}) {
+        const auto kept = local_interval(cool_bank, second);
+        near(kept.depth, before.depth);
+        near(kept.ground_cover, before.ground_cover);
+    }
+    std::cout << "Warm saved snow kept melting in rain and dry weather outside local accumulation.\n";
+}
+
+void field_weather_short_intervals() {
+    constexpr NativeFieldIdentity field{17, 1};
+    const auto time = [&](unsigned hour, unsigned millisecond = 0) {
+        return field_sample(field, {91, hour, 0, 0, millisecond}).value();
+    };
+    constexpr std::size_t bank = 17;
+    std::vector<float> highs(climate_texels, 20);
+    highs[bank] = -4;
+    const SnowWeatherInterval storm{highs, 1, SnowPace::slow};
+    const SnowWeatherInterval dry{highs, 0, SnowPace::slow};
+    auto fine = RegionalSnow::start(time(0), 0).value();
+    check(fine.advance(time(0), time(9), storm) && fine.advance(time(9), time(19), dry),
+          "short field interval setup failed");
+    check(fine.layers()[bank].depth == 1 && fine.layers()[bank].ground_cover == 1,
+          "cold pack settled before its dry delay");
+    auto coarse = fine;
+    check(coarse.advance(time(19), time(19, 64), dry), "coarse cold settling failed");
+    for (unsigned ms = 0; ms < 64; ++ms)
+        check(fine.advance(time(19, ms), time(19, ms + 1), dry), "fine cold settling failed");
+    const auto expected = coarse.layers()[bank];
+    const auto actual = fine.layers()[bank];
+    check(expected.depth < 1 && expected.ground_cover < 1, "coarse settling did not reduce both layers");
+    check(actual.depth == expected.depth && actual.ground_cover == expected.ground_cover,
+          "field snow settling depends on tick partition");
+}
+
 void private_replay(const char* history_path, const char* caps_path, const char* stock_path, const char* expected_path) {
     const auto saved = read(history_path);
     constexpr double hour = 2202.0117378234863; // retained build 116 map
@@ -130,7 +320,7 @@ void private_replay(const char* history_path, const char* caps_path, const char*
     std::size_t covered_town = 0;
     double deep_before = 0, deep_after = 0;
     for (std::size_t i = 0; i < caps.size(); ++i) {
-        const auto view = regional_snow_cover(map.layers()[i], RegionClimate::temperate, true, winter[i], caps[i]);
+        const auto view = regional_snow_cover(map.layers()[i], RegionClimate::temperate, winter[i], caps[i]);
         if (!view) { ++results[2]; continue; }
         deep_before += view->depth;
         if (view->depth > 0) ++results[1];
@@ -149,7 +339,7 @@ void private_replay(const char* history_path, const char* caps_path, const char*
     // Historical presentation thresholds for the offline reference. An in-game
     // consumer must supply its current settings independently.
     constexpr SnowRenderTemperatures thresholds{-5, -20, -22, -32};
-    const auto rendered = regional_snow_texture(original, map, regions, caps, winter, true, thresholds).value();
+    const auto rendered = regional_snow_texture(original, map, regions, caps, winter, thresholds).value();
     check(rendered == read(expected_path), "winter display differs from independently computed reference");
     std::size_t different = 0;
     for (std::size_t i = 0; i < original.size(); ++i) {
@@ -163,13 +353,13 @@ void private_replay(const char* history_path, const char* caps_path, const char*
     check(different > 0, "no visible-channel data changed at Nas");
     check(map.advance(hour + 5, hour + 29, climate(20), 0), "warm replay failed");
     for (std::size_t i = 0; i < caps.size(); ++i) {
-        const auto view = regional_snow_cover(map.layers()[i], RegionClimate::temperate, true, winter[i], caps[i]);
+        const auto view = regional_snow_cover(map.layers()[i], RegionClimate::temperate, winter[i], caps[i]);
         if (view) deep_after += view->depth;
     }
     check(deep_before > deep_after, "summer did not melt accumulated depth");
     const std::vector<float> warm(climate_texels, 16);
     check(map.advance(hour+29, hour+53, warm, 0), "final thaw rejected");
-    check(regional_snow_texture(original, map, regions, caps, winter, false, thresholds).value() == original,
+    check(regional_snow_texture(original, map, regions, caps, winter, thresholds).value() == original,
           "thaw left stale snow in the display texture");
     std::cout << "Retained map round-trip: " << saved.size() << " bytes. After the modeled storm: "
               << covered_town << " covered settlement texels, " << results[1] << " with depth, "
@@ -179,16 +369,23 @@ void private_replay(const char* history_path, const char* caps_path, const char*
 }
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     weather_intervals();
     field_weather_intervals();
+    regional_thaw_after_field_weather_and_restore();
+    dry_thaw_across_snowfall_threshold();
+    melt_without_local_accumulation();
+    field_weather_short_intervals();
     for (auto region : {pywel::RegionClimate::arid, pywel::RegionClimate::native_permanent_cold, pywel::RegionClimate::unknown})
-        check(!pywel::regional_snow_cover({1, 1}, region, true, -4, 100), "authored zone overwritten");
+        check(!pywel::regional_snow_cover({1, 1}, region, -4, 100), "authored zone overwritten");
     for (std::uint8_t cap : std::array<std::uint8_t, 5>{0,25,50,75,100}) {
-        const auto snow = pywel::regional_snow_cover({1,1}, pywel::RegionClimate::temperate,true,-1,cap).value();
+        const auto snow = pywel::regional_snow_cover({1,1}, pywel::RegionClimate::temperate,-1,cap).value();
         near(snow.depth, cap/100.0f); near(snow.ground_cover, 1);
     }
     if (argc == 5) private_replay(argv[1], argv[2], argv[3], argv[4]);
     else check(argc == 1, "expected history, cap map, stock climate and reference display");
     std::cout << "Regional snow checks passed.\n";
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }

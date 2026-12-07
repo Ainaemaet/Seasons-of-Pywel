@@ -109,6 +109,7 @@ inline constexpr std::uint8_t nas_return_55[]{
 struct NasAnglerRoute {
     unsigned row;
     std::span<const std::uint8_t> outbound, returning;
+    std::span<const std::array<float, 3>> waypoints = nas_angler_waypoints;
 };
 
 inline constexpr NasAnglerRoute lower_nas_angler_routes[]{

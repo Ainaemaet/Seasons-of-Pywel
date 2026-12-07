@@ -51,6 +51,12 @@ constexpr std::array<std::uintptr_t, 9> dmm_rvas{
 constexpr char game_digest[] = "c94ad6c3ea54970a6d2da7a2719753210a7728a91698ed3405dd9125470ed98f";
 constexpr char dmm_digest[] = "e937b39c8ba35584e238df10ab55b26038be1a3eec434cb3c492258570edfcce";
 
+enum class ReaderMount { optional_dmm, paired_dmm, stock_only };
+
+using ReaderMethods = std::array<void*, 14>;
+// Native tables contain a complete-object locator before the first method.
+using NativeWorkerTable = std::array<void*, 16>;
+
 struct ReaderGameProfile {
     const char* digest;
     std::uintptr_t base_table;
@@ -58,18 +64,49 @@ struct ReaderGameProfile {
     std::uintptr_t map_table;
     std::array<std::uintptr_t, 14> base;
     std::array<std::uintptr_t, 14> package;
+    std::uintptr_t base_readiness = 0;
+    std::uintptr_t package_readiness = 0;
+    ReaderMount mount = ReaderMount::optional_dmm;
+
+    constexpr bool extended_tables() const noexcept { return base_readiness != 0; }
+    constexpr std::size_t physical_worker_slot(std::size_t logical) const noexcept
+    {
+        return logical + (extended_tables() && logical >= 2 ? 1u : 0u);
+    }
+    constexpr std::size_t worker_table_bytes() const noexcept
+    {
+        return (ReaderMethods{}.size() + 1u + (extended_tables() ? 1u : 0u)) * sizeof(void*);
+    }
+    constexpr std::size_t map_table_bytes() const noexcept
+    {
+        return (extended_tables() ? 13u : 12u) * sizeof(void*);
+    }
+};
+
+constexpr ReaderGameProfile reader_26776744{
+    "dfcf5c507d09aa0e09cf9766db866fd1e7cf513b9dd7fdc72a8f121ba2d9a9d5",
+    0x5b3b350, 0x5b3b0e8, 0x5b2b700,
+    {0x15ca420, 0x4c2ba9e, 0x15cac80, 0x15caf70, 0x15cafa0, 0x15cafe0, 0x15cb040,
+     0x15cb0e0, 0x15cb0c0, 0x3a7190, 0x15cb100, 0x15cb110, 0x15ca510, 0x15ca790},
+    {0x15cbbb0, 0x15cbc50, 0x15cbfe0, 0x15cc380, 0x15cc780, 0x15cc840, 0x15cbd40,
+     0x15cb0e0, 0x15cb0c0, 0x15cbd50, 0x15cbd60, 0x15cb110, 0x15cc390, 0x15cc9a0},
+    0, 0, ReaderMount::paired_dmm,
+};
+
+// Steam 2.06 can use the original reader directly. A DMM installation needs
+// its own method and fallback witnesses before these slots can be shared.
+constexpr ReaderGameProfile reader_27031466{
+    "08d72c2b1a7c938c50ff17b328b7f6719ccf84cefd58c67ae8d0e68676a4f954",
+    0x5ccaa10, 0x5cca6e8, 0x5cbadd0,
+    {0x1652660, 0x4d9a79e, 0x1652ec0, 0x16531b0, 0x16531e0, 0x1653220, 0x1653280, 0x1653320, 0x1653300, 0x3b26f0, 0x1653340, 0x1653350, 0x1652750, 0x16529d0},
+    {0x1653df0, 0x1653e90, 0x1654230, 0x16545d0, 0x16549d0, 0x1654a90, 0x1653f90, 0x1653320, 0x1653300, 0x1653fa0, 0x1653fb0, 0x1653350, 0x16545e0, 0x1654bf0},
+    0x4d9a79e, 0x1653f80, ReaderMount::stock_only,
 };
 
 constexpr std::array reader_game_profiles{
     ReaderGameProfile{game_digest, base_table_rva, package_table_rva, map_table_rva, base_rvas, package_rvas},
-    ReaderGameProfile{
-        "dfcf5c507d09aa0e09cf9766db866fd1e7cf513b9dd7fdc72a8f121ba2d9a9d5",
-        0x5b3b350, 0x5b3b0e8, 0x5b2b700,
-        {0x15ca420, 0x4c2ba9e, 0x15cac80, 0x15caf70, 0x15cafa0, 0x15cafe0, 0x15cb040,
-         0x15cb0e0, 0x15cb0c0, 0x3a7190, 0x15cb100, 0x15cb110, 0x15ca510, 0x15ca790},
-        {0x15cbbb0, 0x15cbc50, 0x15cbfe0, 0x15cc380, 0x15cc780, 0x15cc840, 0x15cbd40,
-         0x15cb0e0, 0x15cb0c0, 0x15cbd50, 0x15cbd60, 0x15cb110, 0x15cc390, 0x15cc9a0},
-    },
+    reader_26776744,
+    reader_27031466,
 };
 
 struct ReaderDmmProfile {
@@ -123,14 +160,14 @@ struct Reader {
     Map map;
 };
 
-std::array<void*, 14> previous{}, base_methods{};
-std::array<void*, 15> worker_table{};
-std::array<void*, 12> map_table{};
+ReaderMethods previous{}, base_methods{};
+NativeWorkerTable worker_table{};
+std::array<void*, 13> map_table{};
 std::vector<Reader> readers;
 const NasWaterResources* catalog = nullptr;
 constinit std::atomic_flag attempted{};
 constinit std::atomic<bool> active{false};
-bool installed = false;
+constinit std::atomic<bool> installed{false};
 const ReaderGameProfile* waiting_game = nullptr;
 std::uintptr_t game_image = 0;
 std::optional<WindowsImageDispatchSlots> slot_transaction;
@@ -147,6 +184,42 @@ bool copy_native(void* to, const void* from, std::size_t bytes) noexcept
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+ReaderMethods logical_worker_methods(const ReaderGameProfile& game, const NativeWorkerTable& table) noexcept
+{
+    ReaderMethods methods{};
+    for (std::size_t slot = 0; slot < methods.size(); ++slot) {
+        methods[slot] = table[game.physical_worker_slot(slot) + 1];
+    }
+    return methods;
+}
+
+bool matches_stock_methods(const ReaderMethods& methods, const std::array<std::uintptr_t, 14>& expected,
+                           std::uintptr_t image) noexcept
+{
+    for (std::size_t slot = 0; slot < methods.size(); ++slot) {
+        if (reinterpret_cast<std::uintptr_t>(methods[slot]) != image + expected[slot]) return false;
+    }
+    return true;
+}
+
+bool allows_stock_publication(const ReaderGameProfile& game, std::uintptr_t image,
+    const ReaderMethods& methods, bool dmm_present) noexcept
+{
+    return !dmm_present && matches_stock_methods(methods, game.package, image);
+}
+
+bool copy_package_methods(const ReaderGameProfile& game, std::uintptr_t image, ReaderMethods& methods) noexcept
+{
+    NativeWorkerTable table{};
+    if (!copy_native(table.data(), reinterpret_cast<const void*>(image + game.package_table - sizeof(void*)),
+                     game.worker_table_bytes())
+        || (game.extended_tables() && reinterpret_cast<std::uintptr_t>(table[3]) != image + game.package_readiness)) {
+        return false;
+    }
+    methods = logical_worker_methods(game, table);
+    return true;
 }
 
 bool matches_module(HMODULE module, const char* expected)
@@ -199,6 +272,7 @@ void* no_destroy(void* self, unsigned) { return self; }
 void no_operation(void*) {}
 bool exists(Map*, const void*) { return true; }
 bool ready(Map*) { return true; }
+bool worker_ready(Worker* worker) { return worker && worker->map && ready(worker->map); }
 
 bool size_of(Map* map, const void*, std::uint64_t* out)
 {
@@ -227,7 +301,7 @@ bool filename(Map* map, const void*, NativeText** out)
     return true;
 }
 
-bool prepare_readers(const NasWaterResources& resources) noexcept
+bool prepare_readers(const NasWaterResources& resources, const ReaderGameProfile& game) noexcept
 {
     if (active.load(std::memory_order_acquire)) return false;
     try {
@@ -237,14 +311,21 @@ bool prepare_readers(const NasWaterResources& resources) noexcept
     }
     worker_table[1] = reinterpret_cast<void*>(no_destroy);
     worker_table[2] = reinterpret_cast<void*>(no_operation);
+    std::fill(map_table.begin() + 1, map_table.end(), reinterpret_cast<void*>(no_operation));
     map_table[1] = reinterpret_cast<void*>(no_destroy);
-    map_table[2] = map_table[3] = map_table[4] = reinterpret_cast<void*>(no_operation);
     map_table[5] = reinterpret_cast<void*>(exists);
     map_table[6] = reinterpret_cast<void*>(size_of);
     map_table[7] = reinterpret_cast<void*>(no_identifier);
     map_table[8] = reinterpret_cast<void*>(filename);
     map_table[9] = reinterpret_cast<void*>(ready);
-    map_table[10] = map_table[11] = reinterpret_cast<void*>(no_operation);
+
+    if (game.extended_tables()) {
+        worker_table[3] = reinterpret_cast<void*>(worker_ready);
+        // The added map operation runs the two trailing map operations, which
+        // are no-ops for a private loose file, and returns true. Readiness is
+        // the next slot. The indices here include the RTTI locator.
+        map_table[10] = reinterpret_cast<void*>(ready);
+    }
 
     for (std::size_t i = 0; i < readers.size(); ++i) {
         const auto& asset = resources.reader_resource(i);
@@ -263,7 +344,8 @@ bool prepare_readers(const NasWaterResources& resources) noexcept
     return true;
 }
 
-Reader* lookup(std::uintptr_t argument) noexcept
+Reader* lookup(std::uintptr_t argument, NasWaterResources::Lookup purpose = NasWaterResources::Lookup::request,
+               NasWaterResources::LookupAdmission admitted = nullptr) noexcept
 {
     const NativeText* reference = nullptr;
     NativeText text;
@@ -273,7 +355,7 @@ Reader* lookup(std::uintptr_t argument) noexcept
         || !copy_native(name.data(), text.data, std::size_t(text.length) + 1) || name[text.length]) {
         return nullptr;
     }
-    const auto index = catalog->resolve_index({name.data(), text.length});
+    const auto index = catalog->resolve_index({name.data(), text.length}, purpose, admitted);
     return index ? &readers[*index] : nullptr;
 }
 
@@ -296,8 +378,12 @@ Worker* owner(std::uintptr_t handle) noexcept
 }
 
 bool publish_reader(const ReaderGameProfile& game, std::uintptr_t base,
-                    const std::array<void*, 14>& methods, std::uintptr_t required_dmm = 0)
+                    const ReaderMethods& methods, std::uintptr_t required_dmm = 0)
 {
+    if (game.mount == ReaderMount::stock_only
+        && !allows_stock_publication(game, base, methods, required_dmm || GetModuleHandleW(L"DmmRuntime.asi"))) {
+        return false;
+    }
     const std::array<void*, reader_slots.size()> hooks{
         reinterpret_cast<void*>(PywelNasWaterReaderSlot2), reinterpret_cast<void*>(PywelNasWaterReaderSlot3),
         reinterpret_cast<void*>(PywelNasWaterReaderSlot4), reinterpret_cast<void*>(PywelNasWaterReaderSlot5),
@@ -333,13 +419,15 @@ bool publish_reader(const ReaderGameProfile& game, std::uintptr_t base,
             }
             owner_image = dmm_base;
         }
-        published_slots[i] = {base + game.package_table + slot * sizeof(void*), methods[slot], hooks[i], owner_image};
+        published_slots[i] = {base + game.package_table + game.physical_worker_slot(slot) * sizeof(void*),
+                              methods[slot], hooks[i], owner_image};
     }
 
     previous = methods;
     slot_transaction.emplace(base, published_slots);
-    installed = slot_transaction->install();
-    return installed;
+    const bool published = slot_transaction->install();
+    installed.store(published, std::memory_order_release);
+    return published;
 }
 
 bool owns_reader_slots() noexcept
@@ -355,9 +443,10 @@ bool owns_reader_slots() noexcept
 }
 
 NasWaterReaderProgress check_dmm_reader(const ReaderGameProfile& game, std::uintptr_t base,
-    const std::array<void*, 14>& methods, std::uintptr_t dmm_base, NativeRangeReader read, void* context) noexcept
+    const ReaderMethods& methods, std::uintptr_t dmm_base, NativeRangeReader read, void* context) noexcept
 {
     using Progress = NasWaterReaderProgress;
+    if (game.mount != ReaderMount::paired_dmm) return Progress::refused;
     const auto& dmm = reader_dmm_profiles.back();
     bool incomplete = false;
     for (std::size_t i = 0; i < reader_slots.size(); ++i) {
@@ -386,7 +475,7 @@ NasWaterReaderProgress check_dmm_reader(const ReaderGameProfile& game, std::uint
 
 }  // namespace
 
-bool install_nas_water_reader(const NasWaterResources& resources, bool defer_to_dmm)
+bool install_nas_water_reader(const NasWaterResources& resources, NasWaterDmm dmm)
 {
     const LastError preserve;
     if (attempted.test_and_set(std::memory_order_acq_rel)) {
@@ -398,44 +487,50 @@ bool install_nas_water_reader(const NasWaterResources& resources, bool defer_to_
         return matches_module(game, candidate.digest);
     });
     if (profile == reader_game_profiles.end()
-        || !copy_native(base_methods.data(), reinterpret_cast<const void*>(base + profile->base_table), sizeof(base_methods))) {
+        || (profile->mount == ReaderMount::stock_only && dmm != NasWaterDmm::absent)
+        || !copy_native(worker_table.data(), reinterpret_cast<const void*>(base + profile->base_table - sizeof(void*)),
+                        profile->worker_table_bytes())
+        || (profile->extended_tables() && reinterpret_cast<std::uintptr_t>(worker_table[3]) != base + profile->base_readiness)) {
         return false;
     }
-    for (std::size_t i = 0; i < base_methods.size(); ++i) {
-        if (reinterpret_cast<std::uintptr_t>(base_methods[i]) != base + profile->base[i]) {
-            return false;
-        }
-    }
-    // The copied map RTTI belongs to BasePackageResourceMap on the current
-    // image. prepare_readers supplies every method of our private map.
-    if (!copy_native(worker_table.data(), reinterpret_cast<const void*>(base + profile->base_table - 8), sizeof(worker_table))
-        || !copy_native(map_table.data(), reinterpret_cast<const void*>(base + profile->map_table - 8), sizeof(map_table))
-        || !prepare_readers(resources)) {
+    base_methods = logical_worker_methods(*profile, worker_table);
+    // Preserve the exact map's RTTI. prepare_readers supplies its methods.
+    if (!matches_stock_methods(base_methods, profile->base, base)
+        || !copy_native(map_table.data(), reinterpret_cast<const void*>(base + profile->map_table - sizeof(void*)),
+                        profile->map_table_bytes())
+        || !prepare_readers(resources, *profile)) {
         return false;
     }
-    if (defer_to_dmm && &*profile == &reader_game_profiles.back()) {
+    if (dmm == NasWaterDmm::wait_for_publication && profile->mount == ReaderMount::paired_dmm) {
         game_image = base;
         waiting_game = &*profile;
         return true;
     }
-    std::array<void*, 14> methods{};
-    return copy_native(methods.data(), reinterpret_cast<const void*>(base + profile->package_table), sizeof(methods))
-        && publish_reader(*profile, base, methods);
+    ReaderMethods methods{};
+    return copy_package_methods(*profile, base, methods) && publish_reader(*profile, base, methods);
 }
 
 bool activate_nas_water_reader() noexcept
 {
     const LastError preserve;
-    if (!installed || !owns_reader_slots()) {
+    if (!installed.load(std::memory_order_acquire) || !owns_reader_slots()) {
         return false;
     }
     active.store(true, std::memory_order_release);
     return true;
 }
 
+bool restore_unpublished_nas_water_reader() noexcept
+{
+    const LastError preserve;
+    if (!slot_transaction || active.load(std::memory_order_acquire)) return false;
+    installed.store(false, std::memory_order_release);
+    return slot_transaction->restore();
+}
+
 bool nas_water_reader_prepared() noexcept
 {
-    return waiting_game || active.load(std::memory_order_acquire);
+    return waiting_game || installed.load(std::memory_order_acquire);
 }
 
 NasWaterReaderProgress advance_nas_water_reader() noexcept
@@ -450,8 +545,8 @@ NasWaterReaderProgress advance_nas_water_reader() noexcept
     }
     const auto& game = *waiting_game;
     const auto table = reinterpret_cast<const void*>(game_image + game.package_table);
-    std::array<void*, 14> methods{};
-    const bool copied = copy_native(methods.data(), table, sizeof(methods));
+    ReaderMethods methods{};
+    const bool copied = copy_package_methods(game, game_image, methods);
     const auto dmm = GetModuleHandleW(L"DmmRuntime.asi");
     const auto dmm_base = reinterpret_cast<std::uintptr_t>(dmm);
     const auto read = [](void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
@@ -504,9 +599,14 @@ extern "C" void* PywelNasWaterReaderDispatch(unsigned slot, std::uintptr_t* args
         return target;
     }
 
-    if (slot == 2 || slot == 13 || slot == 10 || slot == 11) {
-        const auto index = (slot == 2 || slot == 13) ? 2 : 1;
-        if (auto* reader = lookup(args[index])) {
+    const bool opening = slot == 2 || slot == 13;
+    if (opening || slot == 10 || slot == 11) {
+        // Only admit new names when the full reader can service their handles.
+        if (!owns_reader_slots()) return target;
+        // The existence and size slots resolve the same file as open.
+        const auto purpose = opening ? NasWaterResources::Lookup::request : NasWaterResources::Lookup::metadata;
+        const auto index = opening ? 2 : 1;
+        if (auto* reader = lookup(args[index], purpose, owns_reader_slots); reader && owns_reader_slots()) {
             if (reader->map.asset->native_alias) {
                 args[index] = reinterpret_cast<std::uintptr_t>(&reader->map.name_ref);
             } else {
@@ -515,6 +615,7 @@ extern "C" void* PywelNasWaterReaderDispatch(unsigned slot, std::uintptr_t* args
             }
         }
     } else {
+        // A private handle already handed out still needs its original worker.
         std::uintptr_t handle = args[1];
         if (slot == 12 && !copy_native(&handle, reinterpret_cast<const void*>(args[2]), sizeof(handle))) {
             return target;

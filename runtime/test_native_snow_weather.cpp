@@ -22,7 +22,19 @@
 namespace {
 using namespace pywel;
 constexpr std::uint64_t image = 0x140000000;
-constexpr auto build = AlmanacGameBuild::steam_26776744;
+struct WeatherFixtureLayout {
+    AlmanacGameBuild build;
+    std::uint32_t thresholds, global, root_table, core_getter, manager_slot, climate_table;
+    std::uint32_t layers_table, primary_weather_table, weather_table, reference_table, graphics_table, default_ref;
+};
+constexpr WeatherFixtureLayout retained_weather{
+    AlmanacGameBuild::steam_26776744, 0x7245698, 0x71662e0, 0x61a2a28, 0x7d8060, 0xf70, 0x5f19db0,
+    0x6139228, 0x61399f8, 0x61378d0, 0x60763e8, 0x61b4bc8, 0x757bcc0
+};
+constexpr WeatherFixtureLayout current_weather{
+    AlmanacGameBuild::steam_27031466, 0x73eaf78, 0x730a228, 0x632e2d8, 0x8105d0, 0xf48, 0x60a6830,
+    0x62c6f98, 0x62c4958, 0x62c4950, 0x6202778, 0x6340108, 0x77235c0
+};
 
 void check(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 std::vector<std::uint8_t> file(const char* name) {
@@ -64,14 +76,14 @@ struct Frame {
     }
 };
 
-SnowRenderTemperatures verify_settings(Frame& f, const char* defaults_path) {
+SnowRenderTemperatures verify_settings(Frame& f, const char* defaults_path, const WeatherFixtureLayout& profile) {
     const auto bytes=file(defaults_path);
     check(bytes.size()==16,"native default quartet size");
-    constexpr auto slot=image+0x7245698;
+    const auto slot = image + profile.thresholds;
     std::array<std::uint8_t,0xf4> settings{};
     for (unsigned i=0; i<4; ++i) std::copy_n(bytes.begin()+4*i,4,settings.begin()+0x50*i);
     f.put(slot,settings);
-    auto read=[&] {return read_snow_render_temperatures(build,image,Frame::read,&f);};
+    auto read=[&] {return read_snow_render_temperatures(profile.build,image,Frame::read,&f);};
     const auto t=read().value();
     check(t == SnowRenderTemperatures{-5,-20,-20,-30},"game settings refused or transposed");
     f.change_on_second=slot;
@@ -92,15 +104,15 @@ SnowRenderTemperatures verify_settings(Frame& f, const char* defaults_path) {
     return t;
 }
 
-LocalPrecipitation verify_weather(Frame& f) {
+LocalPrecipitation verify_weather(Frame& f, const WeatherFixtureLayout& profile) {
     constexpr std::uint64_t root=0x71000000,core=0x72000000,manager=0x73000000,layers=0x74000000;
     constexpr std::uint64_t weather=0x75000000,clock=0x76000000,atmosphere=0x77000000;
-    f.put(image+0x61a2a88,image+0x7d8060);
-    f.put(image+0x71662e0,root); f.put(root,image+0x61a2a28); f.put(root+0x60,core);
-    f.put(core+0xf70,manager); f.put(manager+0x60,layers); f.put(manager+0x31,std::uint8_t{1});
+    f.put(image+profile.root_table+0x60,image+profile.core_getter);
+    f.put(image+profile.global,root); f.put(root,image+profile.root_table); f.put(root+0x60,core);
+    f.put(core+profile.manager_slot,manager); f.put(manager+0x60,layers); f.put(manager+0x31,std::uint8_t{1});
     f.put(layers+0x20,weather); f.put(weather+0x15,std::uint8_t{0});
     f.put(weather+0x16c,std::array<float,2>{1,0.5f});
-    auto read=[&] {return read_local_precipitation(build,image,Frame::read,&f);};
+    auto read=[&] {return read_local_precipitation(profile.build,image,Frame::read,&f);};
     const auto storm=read().value();
     check(storm==LocalPrecipitation{0.5f,1},"direct rain/snow channels incorrect");
     f.put(manager+0x31,std::uint8_t{0});
@@ -116,99 +128,77 @@ LocalPrecipitation verify_weather(Frame& f) {
     f.put(weather+0x15,std::uint8_t{1});
     check(!read(),"retired weather accepted");
     f.put(weather+0x15,std::uint8_t{0});
-    f.put(root,image+0x61a2a20);
+    f.put(root,image+profile.root_table-8);
     check(!read(),"unrelated root accepted");
     check(!read_local_precipitation(AlmanacGameBuild::steam_26636972,image,Frame::read,&f),"wrong build accepted");
     return storm;
 }
 
-void verify_particle_route()
+void verify_particle_route(AlmanacGameBuild build)
 {
+    const bool patch_206 = build == AlmanacGameBuild::steam_27031466;
     Frame f;
     const std::array<std::uint8_t,17> update{0x40,0x53,0x48,0x81,0xec,0xc0,0,0,0,0xc5,0xf2,0x58,0x81,0xc8,0,0,0};
     const std::array<std::uint8_t,8> helper{0x48,0x8b,0xcb,0xe8,0x0f,0x04,0,0};
     const std::array<std::uint8_t,26> getter{0x48,0x8b,0x51,0x60,0x4c,0x8b,0xd1,0x48,0x85,0xd2,
         0xb9,0x48,0,0,0,0x48,0x8d,0x42,0x20,0x48,0x0f,0x44,0xc1,0x41,0x80,0x7a};
-    const std::array<std::uint8_t,7> manager{0x48,0x8b,0x88,0x70,0x0f,0,0};
-    f.put(image+0xe9dd50,update);
-    f.put(image+0xe9e2b9,helper);
-    f.put(image+0x41471b0,getter);
-    f.put(image+0x4147260,getter);
-    for (const auto [rva,displacement] : std::array{
+    const std::array<std::uint8_t,7> manager{
+        0x48,0x8b,0x88,static_cast<std::uint8_t>(patch_206 ? 0x48 : 0x70),0x0f,0,0};
+    const auto update_rva = patch_206 ? 0xefdc00u : 0xe9dd50u;
+    const auto helper_rva = patch_206 ? 0xefe169u : 0xe9e2b9u;
+    const auto rain_rva = patch_206 ? 0x42b5550u : 0x41471b0u;
+    const auto snow_rva = patch_206 ? 0x42b5600u : 0x4147260u;
+    f.put(image + update_rva, update);
+    f.put(image + helper_rva, helper);
+    f.put(image + rain_rva, getter);
+    f.put(image + snow_rva, getter);
+    f.put(image + rain_rva + 0x1f, std::array<std::uint8_t,7>{0x4d,0x8d,0x81,0x70,0x01,0,0});
+    f.put(image + snow_rva + 0x1f, std::array<std::uint8_t,7>{0x4d,0x8d,0x81,0x6c,0x01,0,0});
+    constexpr std::array retained_calls{
         std::pair{0xe9de21,0x032a938f}, std::pair{0xe9df49,0x032a9267}, std::pair{0xe9df9b,0x032a9215},
         std::pair{0xe9e219,0x032a8f97}, std::pair{0xe9e6ff,0x032a8ab1},
-        std::pair{0xe9e0c4,0x032a919c}, std::pair{0xe9e158,0x032a9108}}) {
+        std::pair{0xe9e0c4,0x032a919c}, std::pair{0xe9e158,0x032a9108}
+    };
+    constexpr std::array current_calls{
+        std::pair{0xefdcd1,0x033b787f}, std::pair{0xefddf9,0x033b7757}, std::pair{0xefde4b,0x033b7705},
+        std::pair{0xefe0c9,0x033b7487}, std::pair{0xefe5af,0x033b6fa1},
+        std::pair{0xefdf74,0x033b768c}, std::pair{0xefe008,0x033b75f8}
+    };
+    const auto& calls = patch_206 ? current_calls : retained_calls;
+    for (const auto [rva,displacement] : calls) {
         std::array<std::uint8_t,5> call{0xe8};
         std::memcpy(call.data()+1,&displacement,4);
         f.put(image+rva-5,call);
         f.put(image+rva-12,manager);
     }
-    const auto matches = [&] { return matches_steam_26776744_weather_effects(image, Frame::read, &f); };
+    const auto matches = [&] { return matches_weather_effects(build, image, Frame::read, &f); };
     check(matches(),"qualified weather presentation route refused");
-    for (const auto address : {image+0xe9e2b9, image+0xe9e0bf, image+0x4147260}) {
+    const auto other = patch_206 ? AlmanacGameBuild::steam_26776744 : AlmanacGameBuild::steam_27031466;
+    check(!matches_weather_effects(other,image,Frame::read,&f),"another build admitted the current weather route");
+    const auto* sites = precipitation_effect_sites(build);
+    check(sites && sites->rain_getter == rain_rva && sites->snow_getter == snow_rva,
+          "the selected getter pair differs from its native calls");
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        const auto caller = image + calls[index].first;
+        const auto channel = index < 5 ? PrecipitationChannel::rain : PrecipitationChannel::snow;
+        const auto wrong = index < 5 ? PrecipitationChannel::snow : PrecipitationChannel::rain;
+        check(sites->permits(image,caller,channel) && !sites->permits(image,caller,wrong)
+              && !sites->permits(image,caller-1,channel), "a weather query admitted the wrong return or channel");
+    }
+    if (patch_206) {
+        check(!sites->permits(image,image+0xefd93e,PrecipitationChannel::rain)
+              && !sites->permits(image,image+0xf030d6,PrecipitationChannel::rain),
+              "unrelated consumers of the 2.06 rain getter were admitted");
+    }
+    for (const auto address : {image + helper_rva, image + calls.back().first - 5, image + snow_rva + 0x1f}) {
         f.blocks[address].back() ^= 1u;
         check(!matches(),"partly matching weather presentation route accepted");
         f.blocks[address].back() ^= 1u;
     }
-    f.blocks[image+0xe9e6fa].pop_back();
+    f.blocks[image + calls[4].first - 5].pop_back();
     check(!matches(),"partial read qualified the rain helper");
-
-    const std::array<std::uint8_t,23> wind_entry{0x48,0x8b,0x41,0x60,0x41,0xb8,0x48,0,0,0,0x48,0x85,0xc0,
-        0x41,0xb9,0x60,0x01,0,0,0x48,0x8d,0x50,0x20};
-    const std::array<std::uint8_t,26> wind_inputs{0x49,0x8d,0x90,0xac,0x01,0,0,0x48,0x0f,0x44,0xd0,
-        0x49,0x8d,0x80,0x38,0x01,0,0,0x49,0x0f,0x44,0xc1,0x80,0x79,0x31,0};
-    const std::array<std::uint8_t,12> snow_consumer{0x48,0x8b,0x88,0x70,0x0f,0,0,0xe8,0x9b,0x91,0x2a,0x03};
-    const std::array<std::uint8_t,40> ambient_fallback{
-        0xc5,0xfa,0x5f,0xd1,0x4d,0x85,0xc0,0x49,0x8d,0x80,0x5c,0x01,0,0,0xba,0x84,0x01,0,0,0x48,0x0f,0x44,0xc2,
-        0xc5,0xfa,0x10,0,0xc5,0xfa,0x59,0x89,0x18,0x02,0x10,0,0xc5,0xea,0x5f,0xc1,0xc3};
-    f.put(image+0x4147310,wind_entry);
-    f.put(image+0x4147336,wind_inputs);
-    f.put(image+0x414736b,ambient_fallback);
-    f.put(image+0xe9e169,snow_consumer);
-    f.put(image+0x61c4340,60.0f);
-    f.put(image+0x61c42a8,20.0f);
-    f.put(image+0x61c42e8,30.0f);
-    const auto wind_matches = [&] { return matches_steam_26776744_heavy_snow_wind(image,Frame::read,&f); };
-    check(wind_matches(),"qualified snow wind consumer refused");
-    f.put(image+0x61c42a8,25.0f);
-    check(!wind_matches(),"different snow onset accepted");
-
-    const std::array<std::uint8_t,22> record_inputs{
-        0xe8,0xf0,0x6a,0,0,0x48,0x8b,0xcf,0xc5,0xfa,0x11,0x03,0xe8,0x44,0x6c,0,0,0xc5,0xfa,0x11,0x43,0x04};
-    const std::array<std::uint8_t,4> local_record{0x4c,0x8d,0x45,0xd0};
-    const std::array<std::uint8_t,5> record_call{0xe8,0x3c,0xf3,0xff,0xff};
-    const std::array<std::uint8_t,5> record_load{0xc5,0xfc,0x10,0x45,0xd0};
-    const std::array<std::uint8_t,17> record_publish{
-        0x48,0x8b,0x83,0x20,0x02,0x10,0,0x89,0x4d,0xc0,0x48,0x8b,0x08,0xc5,0xfc,0x11,0x01};
-    f.put(image+0x41406bb,record_inputs);
-    f.put(image+0x4141327,local_record);
-    f.put(image+0x414135f,record_call);
-    f.put(image+0x41417e3,record_load);
-    f.put(image+0x414181f,record_publish);
-    const auto render_matches = [&] { return matches_steam_26776744_render_weather(image,Frame::read,&f); };
-    check(render_matches(),"qualified render weather record refused");
-    for (const auto address : {image+0x41406bb, image+0x414135f, image+0x41417e3, image+0x414181f}) {
-        f.blocks[address].back() ^= 1u;
-        check(!render_matches(),"different render weather route was admitted");
-        f.blocks[address].back() ^= 1u;
-    }
-    std::cout<<"Render weather qualification passed for both input floats, the caller and the published record.\n";
-
-    const std::array<std::uint8_t,16> atmosphere_entry{
-        0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
-    const std::array<std::uint8_t,5> atmosphere_call{0xe8,0xec,0xf5,0xff,0xff};
-    const std::array<std::uint8_t,7> fog_input{0x48,0x8d,0x88,0x9c,0,0,0};
-    const std::array<std::uint8_t,5> fog_output{0x8b,0x01,0x89,0x47,0x5c};
-    f.put(image+0x4140990,atmosphere_entry);
-    f.put(image+0x414139f,atmosphere_call);
-    f.put(image+0x4140c02,fog_input);
-    f.put(image+0x4140c15,fog_output);
-    const auto fog_matches = [&] { return matches_steam_26776744_storm_fog(image,Frame::read,&f); };
-    check(fog_matches(),"qualified atmosphere record refused");
-    for (const auto address : {image+0x414139f, image+0x4140c02, image+0x4140c15}) {
-        f.blocks[address].back() ^= 1u;
-        check(!fog_matches(),"changed fog record route accepted");
-        f.blocks[address].back() ^= 1u;
+    if (patch_206) {
+        std::cout << "2.06 particle route passed all seven effect calls and refused unrelated rain consumers.\n";
     }
 }
 
@@ -232,12 +222,12 @@ void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitati
     std::vector<RegionClimate> regions(climate_texels,RegionClimate::unknown);
     for (unsigned y=307;y<316;++y)
         for (unsigned x=125;x<134;++x) regions[(511-y)*512+x]=RegionClimate::temperate;
-    auto render=[&] {return regional_snow_texture(stock,pack,regions,caps,temp,true,t).value();};
+    auto render=[&] {return regional_snow_texture(stock,pack,regions,caps,temp,t).value();};
     check(render()==reference,"Nas display differs from the independent native-default reference");
     ClimateUploadObservation original{"0002/texture/climate_texture_1.dds",ClimateUploadFormat::rgba8,
         512,512,1,0,0,2048,std::span(stock).subspan(128)};
     auto transfer=[&](FieldClockInstant stamp) {
-        return pack.prepare_transfer(stamp,stock,original,regions,caps,temp,true,t);
+        return pack.prepare_transfer(stamp,stock,original,regions,caps,temp,t);
     };
     const auto frozen=transfer(after_storm).value();
     check(frozen.cpu_words==decode_climate_grid(reference).value()
@@ -271,18 +261,21 @@ void replay(const char* const* paths, SnowRenderTemperatures t, LocalPrecipitati
 
 void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const char* caps_path,
                          SnowRenderTemperatures thresholds, std::span<const std::uint32_t> stock_words,
-                         std::span<const std::uint16_t> elevations = {}, const char* renderer_replay = nullptr) {
+                         const WeatherFixtureLayout& profile,
+                         std::span<const std::uint16_t> elevations = {}, const char* renderer_replay = nullptr,
+                         const char* fixed_replay = nullptr) {
+    const auto build = profile.build;
     constexpr std::uint64_t root=0x71000000, manager=0x73000000, weather=0x75000000, clock=0x76000000;
     constexpr std::uint64_t map=0x78000000, name=0x79000000, text=0x7a000000;
     constexpr char climate_name[] = "texture/climate_texture_1.dds";
     std::array<std::uint8_t,64> object{};
     auto put = [&](std::size_t at, auto value) { std::memcpy(object.data()+at,&value,sizeof(value)); };
-    put(0,image + steam_26776744_climate_grid_table);
+    put(0,image + profile.climate_table);
     put(0x18,std::uint64_t{0x7b000000});
     put(0x20,static_cast<std::uint32_t>(climate_texels));
     put(0x28,name); put(0x30,80.0f); put(0x34,80.0f);
     put(0x38,512u); put(0x3c,512u);
-    f.put(root,image+0x61a2a28); f.put(manager+0xd8,map);
+    f.put(root,image+profile.root_table); f.put(manager+0xd8,map);
     f.put(map,object); f.put(name,text); f.put(text,climate_name);
     constexpr std::uint64_t layer_table=0x74000000, named_reference=weather+0x18;
     constexpr std::uint64_t outer=0x80000000, inner=0x81000000, resource=0x82000000;
@@ -291,21 +284,21 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     const auto pointer = [](auto& bytes, std::size_t offset, std::uint64_t value) {
         std::memcpy(bytes.data()+offset,&value,sizeof(value));
     };
-    pointer(ref,0,image+0x60763e8);
+    pointer(ref,0,image+profile.reference_table);
     pointer(ref,0x28,name); pointer(ref,0x30,outer); pointer(owner,0x30,inner);
-    pointer(graphics,0,image+0x61b4bc8); pointer(graphics,0x10,outer);
+    pointer(graphics,0,image+profile.graphics_table); pointer(graphics,0x10,outer);
     pointer(graphics,0x100,resource); graphics[0xae]=1;
     const auto put_layer = [&](std::uint64_t node) {
-        f.put(node-0x28,image+0x61399f8);
-        f.put(node,image+0x61378d0);
+        f.put(node-0x28,image+profile.primary_weather_table);
+        f.put(node,image+profile.weather_table);
         f.put(node+0x15,std::uint8_t{0});
         f.put(node+0x18,ref);
     };
     put_layer(weather);
-    f.put(layer_table,image+0x6139228);
+    f.put(layer_table,image+profile.layers_table);
     f.put(outer,owner); f.put(inner,graphics);
     // Even a fully resolved copy of the reflection default cannot qualify an inactive layer.
-    f.put(image+0x757bcc0,ref);
+    f.put(image+profile.default_ref,ref);
     auto named = [&]{ return read_resident_climate_texture(build,image,Frame::read,&f); };
     const ActiveWeatherLayer world{root,0x72000000,manager,layer_table,weather};
     check(named()==ResidentClimateTexture{world,name,text,outer,inner,resource},"active terrain resource route");
@@ -336,12 +329,60 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     highs[hernand] = 8.0f;
     auto read = [&] { return read_local_snow_weather(build,image,Frame::read,&f,highs); };
     locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
+    if (build == AlmanacGameBuild::steam_27031466) {
+        // Only the active route and the terrain owner are supplied. There is
+        // no registry or clock record anywhere in this fixture.
+        const ActiveClientField field{{0x85100000,0x85200000,0x85300000,0x85400000,0x85500000},0};
+        const auto& [frame,controller,producer,wrapper,selection] = field.route;
+        f.put(frame+0x1268,wrapper); f.put(frame+0x11c0,controller); f.put(frame+0x11a0,producer);
+        f.put(controller+0x1b0,wrapper); f.put(controller+0x24c,steam_27031466_terminal_phase);
+        f.put(producer+0x18,controller); f.put(producer+0x20,wrapper);
+        f.put(producer+0x28,std::array<std::uint8_t,4>{1,0,0,0});
+        f.put(wrapper,selection); f.put(selection,image+0x5b5cca0);
+        f.put(selection+0x290,std::uint16_t{0}); f.put(selection+0x292,field.index);
+        const auto capture = [&](NasTerrainCover cover, std::uint64_t revision, std::uint64_t target=0) {
+            return read_nas_fixed_snow_rows(target ? target : resource,field,revision,stock_words,cover,image,Frame::read,&f);
+        };
+        const auto winter = capture(NasTerrainCover::fixed_winter,1);
+        const auto summer = capture(NasTerrainCover::fixed_stock,2);
+        const auto winter_again = capture(NasTerrainCover::fixed_winter,3);
+        check(winter && summer && winter_again && winter->covered.count()==81
+              && winter->stamp.revision==1 && summer->stamp.revision==2 && winter_again->stamp.revision==3
+              && winter->covered==summer->covered && winter->rgba==winter_again->rgba,
+              "fixed Winter to Summer to Winter failed on a single unregistered field");
+        for (std::size_t i=0; i<winter->rgba.size(); ++i) {
+            const auto y=winter->top+i/winter->side, x=winter->left+i%winter->side;
+            const bool inside=y>=307 && y<316 && x>=125 && x<134;
+            check(winter->covered[i]==inside,"fixed season escaped the accepted rectangle");
+            if (!inside) continue;
+            const auto original=stock.subspan(128+(y*climate_side+x)*4,4);
+            check(std::ranges::equal(summer->rgba[i],original)
+                  && winter->rgba[i][0]==std::max(0,int(original[0])-102)
+                  && std::ranges::equal(std::span(winter->rgba[i]).subspan(1),original.subspan(1)),
+                  "fixed season did not match the accepted cooling and exact stock restoration");
+        }
+        auto regional = *summer;
+        regional.covered.reset();
+        const auto kept = (307 - winter->top) * winter->side + 125 - winter->left;
+        regional.covered.set(kept);
+        regional.rgba[kept] = winter->rgba[kept];
+        fill_nas_fixed_snow_rows(regional,stock_words,NasTerrainCover::regional);
+        check(regional.covered==summer->covered && regional.rgba[kept]==winter->rgba[kept],
+              "leaving fixed cover clobbered regional snow");
+        check(!capture(NasTerrainCover::fixed_stock,4,resource+8),"foreign terrain texture accepted");
+        f.put(selection+0x292,std::uint16_t{1});
+        check(!capture(NasTerrainCover::fixed_stock,4),"a new field inherited old fixed terrain rows");
+        f.put(selection+0x292,field.index);
+        f.put(manager+0xd8,std::uint64_t{0});
+        check(!capture(NasTerrainCover::fixed_stock,4),"an unloaded grid received fixed terrain rows");
+        f.put(manager+0xd8,map);
+        if (fixed_replay) write_terrain_replay(fixed_replay,{&*winter,&*summer,&*winter_again});
+        std::cout << "Fixed Nas cover changed both ways without a registered time and preserved the terrain owner.\n";
+    }
     auto river = read().value();
     check(river.cell==nas && river.precipitation==0.5f && river.day_high==-8, "Nas weather or XZ mapping");
     f.change_on_second=clock+0xc8; f.reads=0; f.change_byte=3; f.change_mask=0x80;
     check(!read(),"position crossed climate cells during capture");
-    f.reads=0; f.change_byte=0; f.change_mask=1;
-    check(!read(),"position changed within one climate cell during capture");
     f.change_on_second=0;
     put(0x34,79.0f); f.put(map,object);
     check(!read(),"nonstandard climate grid spacing");
@@ -374,27 +415,6 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         auto projected=projection(winter);
         check(projected && projected->manager==manager && projected->amounts==LocalPrecipitation{0,0.4f},
               "seasonal cooling lost the altitude-faded rain strength");
-        const auto active = read_steam_26776744_weather_layer(image,Frame::read,&f).value();
-        const auto caption = [&](const SeasonReading& season, bool presentation) {
-            FieldSnowSession session;
-            const RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
-            session.update(field,0,5,season,mild,build,image,Frame::read,&f,SnowPace::normal,{},presentation);
-            return session.nearby_weather(active,5,0).value();
-        };
-        const auto winter_caption = caption(winter,true);
-        const auto summer_caption = caption(summer,true);
-        const auto stock_caption = caption(winter,false);
-        check(winter_caption.projected_precipitation && winter_caption.precipitation == *projected->amounts,
-              "Almanac weather estimate disagreed with projected snowfall");
-        check(!summer_caption.projected_precipitation && summer_caption.precipitation == LocalPrecipitation{0.4f,0}
-              && !stock_caption.projected_precipitation && stock_caption.precipitation == summer_caption.precipitation,
-              "Almanac overrode the warm or unhooked weather source");
-        f.put(manager+0x31,std::uint8_t{1});
-        const auto direct_caption = caption(winter,true);
-        check(!direct_caption.projected_precipitation && direct_caption.precipitation == LocalPrecipitation{0.8f,0},
-              "Almanac converted direct authored rain");
-        f.put(manager+0x31,std::uint8_t{0});
-        std::cout<<"Almanac seasonal estimate matched the projected snowfall; direct, unhooked and warm weather displayed source conditions.\n";
         check(!projection(summer) && !project(winter, AlmanacGameBuild::steam_26636972),
               "summer or a foreign build changed stock precipitation");
         f.put(weather+0x16c,std::array{1.0f,0.8f});
@@ -408,108 +428,10 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         f.put(weather+0x128,std::uint8_t{1});
         f.put(weather+0x16c,std::array{0.5f,0.0f});
         check(!projection(winter),"native snow was replaced without rain");
-        {
-            const auto xz=nas_water_authored_xz;
-            f.put(clock+0xc8,std::array{xz[0],100.0f,xz[1]});
-            f.put(weather,image+0x61378d0);
-            auto wind = [&](float speed, float extra) {
-                std::array<std::uint8_t,0x78> values{};
-                std::memcpy(values.data(),&speed,4);
-                std::memcpy(values.data()+0x74,&extra,4);
-                f.put(weather+0x138,values);
-            };
-            wind(18,2);
-            constexpr std::uint64_t atmosphere=0x77000000, slot=0x74000000+0x28;
-            f.put(atmosphere+0x9c,0.002f);
-            f.put(weather+0x16c,std::array{0.0f,0.88f});
-            projected=projection(winter);
-            check(projected && projected->amounts==LocalPrecipitation{0,0.88f}
-                  && projected->heavy_snow_wind==38.0f && !projection(summer),"cold storm did not reach heavy snow");
-            check(projected->fog && projected->fog->stock==0.002f,"cold storm did not retain the live atmosphere");
-            const auto fog=*projected->fog;
-            std::array<float,72> record{};
-            record.fill(0.002f);
-            const auto density=storm_fog_density(fog,slot,record[23],Frame::read,&f);
-            check(density && std::abs(*density-0.005f)<1e-7f,"storm fog did not blend toward the stock overcast reference");
-            record[steam_26776744_atmosphere_fog_index]=*density;
-            check(std::ranges::count(record,0.002f)==71 && record[23]==*density,"storm fog affected adjacent atmosphere values");
-            check(!storm_fog_density(fog,slot,0.003f,Frame::read,&f)
-                  && !storm_fog_density(fog,slot+8,0.002f,Frame::read,&f),"replaced source reached the fog record");
-            f.put(slot,atmosphere+0x100);
-            check(!storm_fog_density(fog,slot,0.002f,Frame::read,&f),"replacement atmosphere inherited fog");
-            f.put(slot,atmosphere);
-            f.put(atmosphere+0x15,std::uint8_t{1});
-            check(!storm_fog_density(fog,slot,0.002f,Frame::read,&f),"retired atmosphere inherited fog");
-            f.put(atmosphere+0x15,std::uint8_t{0});
-            f.put(weather+0x16c,std::array{0.88f,0.0f});
-            projected=projection(winter);
-            check(projected && !projected->amounts && projected->heavy_snow_wind==38.0f,
-                  "native snowfall was replaced to drive the heavy effect");
-            f.put(atmosphere+0x9c,0.02f);
-            check(projected->fog && !projection(winter)->fog,"denser authored fog was overwritten");
-            f.put(atmosphere+0x9c,0.002f);
-            std::cout<<"Storm fog replay passed for converted and native snow, original neighbors, denser presets and atmosphere replacement.\n";
-            RegionalWind regional{};
-            const auto setting = [&](WindRegion region) -> std::optional<unsigned>& {
-                return regional[static_cast<std::size_t>(region)];
-            };
-            setting(WindRegion::everywhere)=120;
-            setting(WindRegion::hernand)=50;
-            setting(WindRegion::mountains)=150;
-            setting(WindRegion::desert)=180;
-            setting(WindRegion::settlements)=0;
-            check(local_wind_percent(regional,0)==120 && local_wind_percent(regional,1)==50
-                  && local_wind_percent(regional,9)==150 && local_wind_percent(regional,29)==180
-                  && local_wind_percent(regional,33)==0 && local_wind_percent(regional,255)==120,
-                  "regional wind precedence");
-            f.put(manager+0x100218,2.0f);
-            const auto fallback = 4.0f;
-            std::memcpy(f.blocks[weather+0x138].data()+0x24,&fallback,sizeof(fallback));
-            std::vector<std::uint8_t> regions(climate_texels);
-            const auto local = [&](const SeasonReading& season, std::uint8_t region) {
-                regions[nas]=region;
-                return read_seasonal_particle_weather(build,image,Frame::read,&f,mild,season,regional,regions);
-            };
-            f.put(weather+0x16c,std::array{0.0f,0.0f});
-            const auto sheltered=local(summer,33).value();
-            check(!sheltered.amounts && !sheltered.fog && particle_wind(sheltered,20,true)==8
-                  && !particle_wind(sheltered,19,true),"sheltered wind lost native fallback or accepted a stale reading");
-            f.put(weather+0x16c,std::array{0.88f,0.0f});
-            const auto exposed=local(winter,9).value();
-            check(particle_wind(exposed,20,false)==29 && particle_wind(exposed,20,true)==56 && exposed.fog,
-                  "regional wind did not drive the existing snowstorm rule");
-            const auto valley=local(winter,1).value();
-            check(particle_wind(valley,20,true)==11 && !valley.fog,"slow regional wind kept blizzard fog");
-            std::cout<<"Regional wind replay passed for precedence, dry-weather scaling, native fallback and storm fog.\n";
-            wind(35,2);
-            check(projection(winter)->heavy_snow_wind==60.0f,"snow wind exceeded the stock ceiling");
-            wind(3,2);
-            check(!projection(winter),"still air was treated as a blizzard");
-            wind(18,2);
-            f.put(weather+0x16c,std::array{0.84f,0.0f});
-            check(!projection(winter),"weak snow invoked the heavy effect");
-            f.put(weather+0x16c,std::array{0.88f,0.0f});
-            f.change_on_second=weather+0x138; f.reads=0; f.change_byte=0; f.change_mask=1;
-            check(!projection(winter),"changing wind reading affected the storm");
-            f.change_on_second=0;
-            f.put(weather,image+0x61378d8);
-            check(!projection(winter),"an unrelated component affected the storm");
-            f.put(weather,image+0x61378d0);
-            locate(xz[0],xz[1]);
-            std::cout<<"Heavy snow replay passed for converted rain and native snow, weak storms, changed wind and the stock ceiling.\n";
-        }
         f.put(weather+0x16c,std::array{1.0f,0.5f});
         std::fill(mild.begin(), mild.end(), 100u<<24);
         check(!projection(winter),"stock freezing terrain was reinterpreted");
         f.put(manager+0x31,std::uint8_t{1});
-        for (const auto rva : {0xe9de21,0xe9df49,0xe9df9b,0xe9e219,0xe9e6ff})
-            check(is_weather_effect_query(image,image+rva,PrecipitationChannel::rain)
-                  && !is_weather_effect_query(image,image+rva,PrecipitationChannel::snow),"rain effect query classification");
-        for (const auto rva : {0xe9e0c4,0xe9e158})
-            check(is_weather_effect_query(image,image+rva,PrecipitationChannel::snow)
-                  && !is_weather_effect_query(image,image+rva,PrecipitationChannel::rain),"snow effect query classification");
-        check(!is_weather_effect_query(image,image+0xe9de20,PrecipitationChannel::rain),
-              "an unrelated rain consumer was admitted");
         std::cout<<"Seasonal precipitation passed below freezing, with native passthrough for warm, dry and height-independent weather.\n";
     }
 
@@ -558,49 +480,6 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
     }
     std::cout<<"Remote and local warm melt agreed at all three paces in rain and dry weather at millisecond cadence.\n";
     {
-        FieldSnowSession session;
-        RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
-        CalendarSettings settings;
-        settings.fixed_season=Season::winter;
-        const auto season=read_calendar(settings,field.day).value();
-        const auto active=read_steam_26776744_weather_layer(image,Frame::read,&f).value();
-        const auto xz=nas_water_authored_xz;
-        locate(xz[0],xz[1]);
-        const auto tick = [&](std::uint64_t wall, std::uint64_t revision=5) {
-            session.update(field,wall,revision,season,stock_words,build,image,Frame::read,&f,SnowPace::normal);
-        };
-        tick(0);
-        auto high=sample_climate_day_high(stock_words,xz[0],xz[1]).value();
-        check(apply_season_to_day_high(high,season,xz),"weather caption fixture temperature");
-        const auto mixed=session.nearby_weather(active,5,0);
-        check(mixed && mixed->precipitation==LocalPrecipitation{0.5f,1.0f}
-              && mixed->day_high==high && mixed->ground==SeasonalGroundSnow{0,0},
-              "weather caption did not pair local precipitation, temperature and ground");
-        auto retired=active;
-        ++retired.weather;
-        check(!session.nearby_weather(retired,5,0) && !session.nearby_weather(active,6,0)
-              && !session.nearby_weather(active,5,501),"weather caption retained a retired reading");
-        locate((140.f-255.5f)*80,(210.f-255.5f)*80);
-        f.put(weather+0x16c,std::array{0.0f,0.65f});
-        tick(250);
-        const auto rain=session.nearby_weather(active,5,250);
-        check(rain && rain->precipitation==LocalPrecipitation{0.65f,0.0f} && !rain->ground,
-              "weather caption depended on being inside the seasonal snow terrain");
-        f.put(weather+0x16c,std::array{0.0f,0.0f});
-        tick(500);
-        const auto dry=session.nearby_weather(active,5,500);
-        check(dry && dry->precipitation==LocalPrecipitation{0,0},"dry reading treated as unavailable");
-        f.put(weather+0x128,std::uint8_t{0});
-        tick(750);
-        check(!session.nearby_weather(active,5,750),"unavailable weather displayed as dry");
-        f.put(weather+0x128,std::uint8_t{1});
-        f.put(weather+0x16c,std::array{1.0f,0.5f});
-        tick(1000);
-        session.clear();
-        check(!session.nearby_weather(active,5,1000),"clearing the field kept a weather caption");
-        std::cout<<"Almanac weather replay passed inside and outside the seasonal snow terrain, including stale and retired readings.\n";
-    }
-    {
         // One 80-unit cell has a cold center and a warm eastern edge. Keep
         // the storm, field and calendar identical on all three approaches.
         const float cx = (128.0f - 255.5f) * 80;
@@ -614,7 +493,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             RegisteredFieldDay field{{1,2,3,4,5},6,3,91,0};
             for (unsigned minute=0; minute<=60; ++minute) {
                 field.millisecond_of_day=minute*60000;
-                session.update(field,minute*250,1,season,grid,build,image,Frame::read,&f,SnowPace::normal);
+                session.update(field,minute*250,1,season,grid,build,image,Frame::read,&f,SnowPace::normal, {});
             }
             return session;
         };
@@ -716,7 +595,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         std::uint64_t revision = 0;
         auto frame = [&](std::uint64_t wall, std::uint32_t ms, std::span<const std::uint32_t> words) {
             field.millisecond_of_day = ms;
-            session.update(field, wall, revision, season, words, build, image, Frame::read, &f, settings.snow_pace);
+            session.update(field, wall, revision, season, words, build, image, Frame::read, &f, settings.snow_pace, {});
         };
         locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
         settings.snow_pace = SnowPace::slow;
@@ -800,7 +679,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(session.history() && std::abs(layers().depth - 0.4f) < 1e-5f && layers().ground_cover == 1,
               "original Nas grid and fixed Winter did not accumulate two hours of snow");
         const auto covered = session.history()->prepare_transfer(*session.sample_time(), stock, original, regions,
-            caps, highs, true, thresholds);
+            caps, highs, thresholds);
         check(covered && covered->cpu_words[nas] != stock_words[nas], "registered time failed paired snow transfer");
         constexpr float cx = -10200.0f, cz = -4440.0f; // Center of Nas cell (128,200).
         constexpr std::uint64_t storage = 0x7b000000;
@@ -821,7 +700,11 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
                   && std::ranges::equal(patch.rgba[idx],rgba.subspan((file_row*512+col)*4,4)),
                   "render patch touched a neighbor, wrong row or climate channel");
         };
-        verify_pixel(texture(30250).value(),128,200,covered->rgba_rows);
+        const auto bank_rows = texture(30250).value();
+        verify_pixel(bank_rows,128,200,covered->rgba_rows);
+        const auto bank_pixel = (climate_side - 1 - 200 - bank_rows.top) * bank_rows.side + 128 - bank_rows.left;
+        check(bank_rows.player_cell == bank_pixel && bank_rows.covers_player_cell(),
+              "the same-bank sample must name the actual DDS-order player pixel");
         f.put(layer_table+0x20,weather+0x100);
         f.put(weather+0x100+0x128,std::uint8_t{1});
         f.put(weather+0x100+0x16c,std::array{1.0f,0.5f});
@@ -832,6 +715,48 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               "stale or foreign destination received snow rows");
         put(0x18,storage+8); f.put(map,object);
         check(!texture(30250),"reallocated CPU map received old terrain rows"); put(0x18,storage); f.put(map,object);
+        struct GridReplacement {
+            Frame& frame;
+            std::vector<std::uint8_t>& block;
+            std::vector<std::uint8_t> next;
+            std::uint64_t graphics;
+            unsigned reads;
+
+            static std::size_t read(void* ctx, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+                auto& change = *static_cast<GridReplacement*>(ctx);
+                // The first two graphics reads capture the destination. A
+                // third begins the final check after the weather was sampled.
+                if (address == change.graphics && ++change.reads == 3) change.block.swap(change.next);
+                return Frame::read(&change.frame,address,out);
+            }
+        };
+        const auto captured_rows = texture(30250).value();
+        check(captured_rows.stamp.grid_is_current(build,image,Frame::read,&f), "current snow upload has a qualified grid");
+        const auto verify_grid_replacement = [&](std::uint64_t address, const auto& replacement, const char* why) {
+            GridReplacement change{f,f.blocks.at(address),std::vector<std::uint8_t>(sizeof(replacement)),inner,0};
+            std::memcpy(change.next.data(),&replacement,sizeof(replacement));
+            const auto stale = session.texture_rows(resource,revision,30250,stock_words,
+                build,image,GridReplacement::read,&change);
+            check(change.reads >= 3,"the fixture did not replace the terrain during the final texture check");
+            check(!stale,why);
+            const auto same_texture = named();
+            check(same_texture == captured_rows.stamp.texture
+                  && captured_rows.stamp.matches(*same_texture,field,revision)
+                  && !captured_rows.stamp.grid_is_current(build,image,Frame::read,&f),
+                  "an acquired snow upload cannot reuse the same texture from a replaced grid");
+            change.block.swap(change.next);
+            check(captured_rows.stamp.grid_is_current(build,image,Frame::read,&f),
+                  "the same grid and backing requalify the acquired upload");
+            verify_pixel(texture(30250).value(),128,200,covered->rgba_rows);
+        };
+        constexpr auto replacement_map = map+0x100;
+        f.put(replacement_map,object);
+        verify_grid_replacement(manager+0xd8,replacement_map,
+            "terrain grid change during the final texture check admitted stale snow rows");
+        put(0x18,storage+8);
+        verify_grid_replacement(map,object,"terrain word storage change admitted stale snow rows");
+        put(0x18,storage);
+        std::cout<<"Terrain rows and queued upload stamps refuse late grid or backing replacement.\n";
         check(std::abs(query(cx,cz,30250,revision,storage,-10).value()-cooked-0.75f)<1e-4f,
               "cover or depth sample disagreed with the DDS texel at a zero-depth settlement");
         const auto halfway = sample_climate_day_high(covered->cpu_words,cx+40,cz).value();
@@ -884,7 +809,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             reference[cell] = sample_climate_day_high(stock_words,east,north).value();
             check(apply_season_to_day_high(reference[cell],*season,std::array{east,north}),"fringe Winter reference");
             const auto output = session.history()->prepare_transfer(*session.sample_time(),stock,original,regions,
-                caps,reference,true,thresholds);
+                caps,reference,thresholds);
             const auto red = output->rgba_rows[((511-row)*512+col)*4];
             verify_pixel(texture(90000).value(),col,row,output->rgba_rows);
             check(caps[cell]==cap && red<stock_words[cell]>>24 && red==(output->cpu_words[cell]>>24)
@@ -895,7 +820,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
                 check(cap ? encoded < thresholds.depth_start : encoded >= thresholds.depth_start,
                       "settlements must have shallow cover and cold countryside can accumulate depth");
             const auto effective = regional_snow_cover(session.history()->layers()[cell], RegionClimate::temperate,
-                true, reference[cell], static_cast<std::uint8_t>(cap)).value();
+                reference[cell], static_cast<std::uint8_t>(cap)).value();
             const SeasonalGroundSnow expected{static_cast<std::uint8_t>(effective.ground_cover*255+0.5f),
                                              static_cast<std::uint8_t>(effective.depth*255+0.5f)};
             auto other_world = world;
@@ -945,16 +870,31 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         season = read_calendar(settings,field.day);
         ++revision;
         frame(182750,731*60000,stock_words);
-        check(session.history()->layers()[country].ground_cover==1,"summer selection backdated a thaw");
+        const auto at_changeover = texture(182750).value();
+        check(at_changeover.covered==deep_country.covered && at_changeover.rgba==deep_country.rgba
+              && session.ground_at(world,map,storage,revision,182750,center(117),center(210))==SeasonalGroundSnow{255,255}
+              && session.nearby_ground(revision,182750)==SeasonalGroundSnow{255,0},
+              "Summer erased rural depth or changed the town cap before a warm interval");
+        auto repeated_sample = session;
+        repeated_sample.update(field,183000,revision,season,stock_words,build,image,Frame::read,&f,
+                               settings.snow_pace,{});
+        check(repeated_sample.owns_texture_rows(at_changeover.stamp),
+              "a byte-identical paused terrain sample must preserve the recorded rows");
         auto walking_session = session;
         for (unsigned m=732;m<=791;++m) {
             locate(center(123),center(207));
             frame(250*m,m*60000,stock_words);
             locate(center(117+m%2),center(210));
-            walking_session.update(field,250*m,revision,season,stock_words,build,image,Frame::read,&f,settings.snow_pace);
+            walking_session.update(field,250*m,revision,season,stock_words,build,image,Frame::read,&f,settings.snow_pace, {});
         }
         const auto thawing = session.history()->layers()[country];
         const auto partial_country = texture(197750).value();
+        check(at_changeover.stamp.revision == partial_country.stamp.revision
+              && partial_country.rgba != at_changeover.rgba
+              && session.owns_texture_rows(partial_country.stamp)
+              && !session.owns_texture_rows(at_changeover.stamp),
+              "a newer sample must revoke changed snow rows even at the same calendar revision");
+        std::cout<<"New terrain pixels revoke older snow rows within the same calendar revision.\n";
         const auto walking_rows = walking_session.texture_rows(resource,revision,197750,stock_words,build,image,Frame::read,&f).value();
         const auto country_pixel = (511-210-walking_rows.top)*walking_rows.side+117-walking_rows.left;
         const auto walking_thaw = walking_session.history()->layers()[country];
@@ -965,6 +905,11 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               "walking changed the rural snowpack, Almanac reading or terrain pixel during Summer thaw");
         check(thawing.ground_cover > 0 && thawing.ground_cover < 1 &&
               thawing.depth > 0 && thawing.depth < 1,"snow in the countryside did not melt while waiting in town");
+        const auto rural_thaw = session.ground_at(world,map,storage,revision,197750,center(117),center(210));
+        const auto town_thaw = session.nearby_ground(revision,197750);
+        check(rural_thaw && rural_thaw->depth > 0 && rural_thaw->depth < 255
+              && town_thaw && town_thaw->depth==0,
+              "partial thaw lost rural depth or introduced depth in town");
         locate(center(140),center(210));  // The field is active, but this area has no seasonal terrain mask.
         for (unsigned m=792;m<=1430;++m) frame(250*m,m*60000,stock_words);
         check(!session.nearby_ground(revision,357500)
@@ -976,7 +921,9 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
               && partial_country.rgba[country_pixel][0] < original_red && bare_country.covered[country_pixel]
               && bare_country.rgba[country_pixel][0]==original_red,"remote ground disagreed with terrain during thaw");
         if (renderer_replay)
-            write_terrain_replay(std::string(renderer_replay)+".remote-thaw",{&deep_country,&partial_country,&bare_country});
+            write_terrain_replay(std::string(renderer_replay)+".remote-thaw",
+                                 {&deep_country,&at_changeover,&partial_country,&bare_country});
+        std::cout<<"Displayed rural depth survived the season save, melted over time and restored stock terrain.\n";
         locate(center(117),center(210));
         frame(357750,1431*60000,stock_words);
         check(session.nearby_ground(revision,357750)==SeasonalGroundSnow{0,0},"returning resurrected melted snow");
@@ -985,6 +932,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         check(!session.nearby_ground(revision,182500)
               && !session.ground_at(world,map,storage,revision,182500,center(117),center(210)),
               "retired field retained local ground");
+        check(!session.owns_texture_rows(bare_country.stamp), "retired field kept the last terrain publication");
         std::cout<<"Local snow cover and depth passed: capped cells, field identity, camera travel and Summer thaw.\n";
         session = FieldSnowSession{};
         locate((132.0f-255.5f)*80,(210.0f-255.5f)*80);
@@ -1015,6 +963,34 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         std::cout<<"Registered field snow replay passed: stock to Winter accumulation, Summer melt, restart and reload.\n";
     }
     if (!elevations.empty()) {
+        {
+            // A dry Winter can have adjacent cold, marginal and warm texels.
+            std::vector temperatures(stock_words.begin(), stock_words.end());
+            constexpr unsigned row = 207, first = 123;
+            for (const auto [column, red] : std::array<std::pair<unsigned, unsigned>, 3>{{
+                     {first, 180}, {first+1, 192}, {first+2, 208}}}) {
+                auto& word = temperatures[row * climate_side + column];
+                word = (word & 0x00ffffffu) | (red << 24);
+            }
+            const auto center = [](unsigned cell) { return (static_cast<float>(cell) - 255.5f) * 80; };
+            locate(center(first),center(row));
+            f.put(weather+0x16c,std::array{0.0f,0.0f});
+            CalendarSettings fixed;
+            fixed.fixed_season = Season::winter;
+            FieldSnowSession patch;
+            const RegisteredFieldDay field{{1,2,3,4,5},6,3,1,0};
+            patch.update(field,250,1,read_calendar(fixed,field.day),temperatures,build,image,
+                         Frame::read,&f,SnowPace::normal,elevations);
+            const auto ground = [&](unsigned column) {
+                return patch.ground_at(world,map,0x7b000000,1,250,center(column),center(row));
+            };
+            const auto rows = patch.texture_rows(resource,1,250,temperatures,build,image,Frame::read,&f).value();
+            const auto pixel = (511-row-rows.top)*rows.side+first-rows.left;
+            check(ground(first)==SeasonalGroundSnow{255,0} && ground(first+1)==SeasonalGroundSnow{145,0}
+                  && !ground(first+2) && rows.covered[pixel] && rows.covered[pixel+1] && !rows.covered[pixel+2],
+                  "dry Winter did not fade from cold cover to the authored warm bank");
+            std::cout<<"Dry Winter temperature gradient passed: cold cover, marginal frost and stock warm ground.\n";
+        }
         FieldSnowSession session;
         RegisteredFieldDay field{{1,2,3,4,5},6,3,1,0};
         CalendarSettings calendar;
@@ -1043,27 +1019,34 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         };
         day(1);
         const auto early = day(2);
-        verify(early,123,207,0.10f);
-        verify(early,117,210,0.425f);
+        verify(early,123,207,0.0f);
+        verify(early,117,210,0.0f);
         verify(early,128,200,0.0f);
         const auto peak = day(4);
         check(peak.covered.count()==246,"dry Winter omitted eligible cells or changed excluded cells");
+        constexpr float marginal = 145.0f / 255;
+        verify(peak,123,207,marginal);
+        verify(peak,117,210,1.0f);
+        verify(peak,128,200,marginal);
         for (std::size_t i=0;i<peak.rgba.size();++i) {
             const auto x = static_cast<unsigned>(peak.left+i%peak.side);
             const auto z = static_cast<unsigned>(511-peak.top-i/peak.side);
             if (peak.covered[i]) {
-                verify(peak,x,z,1.0f);
                 const auto cx=(static_cast<float>(x)-255.5f)*80, cz=(static_cast<float>(z)-255.5f)*80;
                 const float base = sample_climate_day_high(stock_words,cx,cz).value();
-                const auto sampled = session.snow_sample(map,0x7b000000,revision,wall,stock_words,cx,cz,base,base-24);
-                check(session.ground_at(world,map,0x7b000000,revision,wall,cx,cz)==SeasonalGroundSnow{255,0},
+                const float high = base + winter_temperature_shift_c;
+                const float cover = std::clamp((3.0f - high) / 3.0f, 0.0f, 1.0f);
+                verify(peak,x,z,cover);
+                const auto sampled = session.snow_sample(map,0x7b000000,revision,wall,stock_words,cx,cz,base,high);
+                const auto expected = static_cast<std::uint8_t>(cover * 255 + 0.5f);
+                check(session.ground_at(world,map,0x7b000000,revision,wall,cx,cz)==SeasonalGroundSnow{expected,0},
                       "dry Winter cover acquired depth");
                 check(sampled && std::abs(*sampled-(peak.rgba[i][0]*(100.0f/255)-50))<1e-4f,
                       "dry Winter CPU/GPU snow mismatch");
             }
         }
         const auto late = day(6);
-        verify(late,123,207,0.2f);
+        verify(late,123,207,0.2f * marginal);
         verify(late,117,210,0.85f);
         verify(late,128,200,0);
         const auto spring = day(9);
@@ -1073,12 +1056,31 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
             const auto offset = ((spring.top+i/spring.side)*512+spring.left+i%spring.side)*4;
             check(std::ranges::equal(spring.rgba[i],stock.subspan(128+offset,4)),"Spring retained Winter cover");
         }
+        locate(nas_water_authored_xz[0],nas_water_authored_xz[1]);
         calendar.fixed_season = Season::winter;
         ++revision;
-        check(day(9).rgba==peak.rgba,"fixed dry Winter failed to cover the full area");
+        const auto frozen = day(9);
+        check(frozen.covered==peak.covered,"fixed dry Winter lost the qualified area");
+        verify(frozen,123,207,marginal);
+        verify(frozen,117,210,1.0f);
+        verify(frozen,128,200,1.0f);
         calendar.fixed_season = Season::summer;
         ++revision;
-        check(day(9).rgba==spring.rgba,"fixed Summer failed to withdraw blanket");
+        const auto thawed = day(9);
+        check(thawed.rgba==spring.rgba,"fixed Summer failed to withdraw blanket");
+        calendar.fixed_season = Season::winter;
+        ++revision;
+        const auto refrozen = day(9);
+        const auto target = read_resident_climate_texture(build,image,Frame::read,&f).value();
+        check(frozen.stamp.matches(target,field,revision-2) && thawed.stamp.matches(target,field,revision-1)
+            && refrozen.stamp.matches(target,field,revision) && !frozen.stamp.matches(target,field,revision),
+            "successive fixed-season saves must name their own revision on the same resident texture");
+        check(refrozen.rgba==frozen.rgba && refrozen.covered==frozen.covered,
+            "refreeze at the same camera and game time did not restore Winter");
+        if (renderer_replay) write_terrain_replay(std::string(renderer_replay)+".same-bank",{&frozen,&thawed,&refrozen});
+        std::cout<<"Same-bank terrain rows passed Winter to Summer to Winter without changing the field, position or game time.\n";
+        calendar.fixed_season = Season::summer;
+        ++revision;
         session.clear();
         locate((140.0f-255.5f)*80,(210.0f-255.5f)*80);
         check(day(9).covered==peak.covered && day(9).rgba==spring.rgba,
@@ -1087,10 +1089,18 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         calendar.season_days[3] = 1;
         ++revision;
         check(day(1).rgba==peak.rgba,"one-day Winter missed the lowlands");
+        calendar.season_days = {0,0,0,8};
+        ++revision;
+        for (const unsigned number : {1u, 4u, 8u, 9u}) {
+            const auto continuous = day(number);
+            check(continuous.covered==peak.covered && continuous.rgba==peak.rgba,
+                  "an uninterrupted Winter moved its snowline at the calendar wrap");
+        }
+        std::cout << "Winter-only calendar held its dry snowline from the first day through the wrap.\n";
         check(std::ranges::none_of(session.history()->layers(),[](auto v){return v.ground_cover || v.depth;}),
               "dry Winter produced precipitation history");
         if (renderer_replay) write_terrain_replay(renderer_replay,{&peak,&late,&spring});
-        std::cout<<"Dry Winter blanket passed at 246 cells: elevation changeover, fixed seasons, CPU/render agreement and stock thaw.\n";
+        std::cout<<"Dry Winter blanket passed at 246 cells: local temperature, elevation changeover, CPU/render agreement and stock thaw.\n";
     }
     if (!elevations.empty()) {
         // Late in this eight-day Winter the retreating snowline is above the Nas lowland.
@@ -1143,7 +1153,7 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
         std::cout<<"Precipitation-only Nas cover restored after field replacement away from the river, with and without elevation data.\n";
     }
     auto render = [&](unsigned minute) {
-        return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,true,thresholds).value();
+        return pack.prepare_transfer(time(minute),stock,original,regions,caps,highs,thresholds).value();
     };
     std::uint64_t tick=1;
     for (unsigned minute=0;minute<=120;++minute) {
@@ -1204,24 +1214,22 @@ void local_weather_route(Frame& f, std::span<const std::uint8_t> stock, const ch
 } // namespace
 
 int main(int argc,char** argv) try {
-    verify_particle_route();
+    verify_particle_route(retained_weather.build);
+    verify_particle_route(current_weather.build);
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
     check(argc>=8 && argc<=10,"expected snow fixtures, game root, scratch cache and optional terrain reference and replay path");
 #else
-    check(argc==6,"expected native default quartet, stock DDS, cap map, retained snow and reference DDS");
+    check(argc==6 || argc==7,"expected native default quartet, stock DDS, cap map, retained snow, reference DDS and optional fixed-season replay");
 #endif
-    Frame f;
-    const auto t=verify_settings(f,argv[1]);
-    const auto storm=verify_weather(f);
-    replay(argv+2,t,storm);
     const auto stock=file(argv[2]);
 #ifdef PYWEL_TEST_ARCHIVE_STARTUP
     auto inputs = load_nas_water_inputs(argv[6]);
     check(inputs && inputs->climate == stock, "current archive climate differs from fixture");
     const auto catalog = NasWaterResources::prepare(argv[7], inputs->pami, inputs->meshinfo, inputs->prefab,
         inputs->climate, nullptr, IceCover::thick, inputs->waterfall ? &*inputs->waterfall : nullptr,
-        inputs->shipyard, inputs->wardrobe, []() noexcept { return std::optional{Season::winter}; },
-        nullptr, {}, std::move(inputs->elevations));
+        inputs->shipyard, inputs->wardrobe,
+        {+[]() noexcept { return std::optional{Season::winter}; }, +[]() noexcept -> std::uint64_t { return 0; }},
+        {}, std::move(inputs->elevations));
     check(catalog && catalog->stock_climate_grid().size() == climate_texels, "missing clock-build stock grid");
     const auto elevations = catalog->terrain_elevations();
     check(elevations.size()==climate_texels,"missing current archive elevations");
@@ -1231,10 +1239,24 @@ int main(int argc,char** argv) try {
         for (std::size_t i=0;i<elevations.size();++i)
             check(elevations[i]==((raw[2*i] | raw[2*i+1]<<8)*5/2),"terrain elevation decode");
     }
-    local_weather_route(f, stock, argv[3], t, catalog->stock_climate_grid(), elevations, argc==10 ? argv[9] : nullptr);
-    std::cout << "Regional snow replay consumed the clock-build catalog from the private archive.\n";
+#endif
+    for (const auto& profile : {retained_weather, current_weather}) {
+        Frame f;
+        const auto t=verify_settings(f,argv[1],profile);
+        const auto storm=verify_weather(f,profile);
+        if (profile.build == retained_weather.build) replay(argv+2,t,storm);
+#ifdef PYWEL_TEST_ARCHIVE_STARTUP
+        const auto* renderer_replay = argc == 10 && profile.build == retained_weather.build ? argv[9] : nullptr;
+        local_weather_route(f, stock, argv[3], t, catalog->stock_climate_grid(), profile, elevations, renderer_replay);
 #else
-    local_weather_route(f,stock,argv[3],t,decode_climate_grid(stock).value());
+        local_weather_route(f,stock,argv[3],t,decode_climate_grid(stock).value(),profile,{},nullptr,
+            argc==7 ? argv[6] : nullptr);
+#endif
+        if (profile.build == current_weather.build)
+            std::cout << "2.06 resident terrain weather and stock texture ownership replay passed.\n";
+    }
+#ifdef PYWEL_TEST_ARCHIVE_STARTUP
+    std::cout << "Regional snow replay consumed the clock-build catalog from the private archive.\n";
 #endif
     std::cout<<"Native snow and precipitation checks passed.\n";
     return 0;

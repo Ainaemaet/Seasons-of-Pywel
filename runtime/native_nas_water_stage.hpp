@@ -6,6 +6,8 @@
 #include "native_water_fresh_mesh.hpp"
 #include "native_water_scene_walk.hpp"
 
+#include <string>
+
 namespace pywel {
 
 // One collection and a pristine keeper for the isolated ice and liquid graphs.
@@ -37,9 +39,16 @@ public:
         NativeNasWaterSceneTypes types = nas_water_retained_scene_types;
     };
 
+    struct Resident {
+        IceCover cover = IceCover::open;
+        std::string_view parent_path;
+        NativeNasWaterResourcePair resources;
+    };
+
     State prepare(const Api& api, const Phase& phase, const NativeNasWaterScene& source,
                   const water_scene_lease::Lease& lease, const water_pami::Owner& donor,
-                  const water_pami::Family& family, NativeRangeReader read, void* context);
+                  const water_pami::Family& family, NativeRangeReader read, void* context,
+                  const Resident* resident = nullptr);
     bool submit(const Phase& phase, const water_pami::Family& family, NativeRangeReader read, void* context);
     NativeNasWaterCollisionEvidence ice_readiness(
         const Phase& phase, const water_pami::Owner& donor, const water_pami::Family& family,
@@ -52,6 +61,12 @@ public:
         const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
         const water_pami::Owner& donor, const water_pami::Family& family, NativeRangeReader read, void* opaque);
     bool finish_original_retirement(const NativeNasWaterRetirement::Context& context);
+    // Promote the verified replacement to the next source. The caller owns the
+    // new lease and must release it on the native queue or at pre-World drain.
+    bool adopt_replacement(const NativeNasWaterRetirement::Context& context,
+        const water_pami::Owner& donor, const water_pami::Family& family,
+        water_scene_lease::Lease& destination, NativeNasWaterScene& adopted, Resident& identity,
+        NativeRangeReader read, void* opaque);
     bool prepare_liquid(const Phase& phase, NativeRangeReader read, void* context);
     bool submit_liquid(const Phase& phase, NativeRangeReader read, void* context);
     NativeNasWaterCollisionEvidence liquid_readiness(const Phase& phase, NativeRangeReader read, void* context) const;
@@ -69,6 +84,8 @@ public:
         const NativeNasWaterRetirement::Context& context, const water_scene_lease::Lease& source,
         NativeRangeReader read, void* opaque);
     bool finish_solid_retirement(const NativeNasWaterRetirement::Context& context);
+    bool rearm_resident_after_rollback(const NativeNasWaterRetirement::Context& context,
+        const water_scene_lease::Lease& source, NativeRangeReader read, void* opaque);
     NativeNasWaterRegistration& registration() noexcept { return registration_; }
     NativeNasWaterRegistration& liquid_registration() noexcept { return liquid_registration_; }
     NativeNasWaterRetirement& original_retirement() noexcept { return original_retirement_; }
@@ -77,6 +94,8 @@ public:
     water_scene_graph::Owner::Observation observe_collection(
         const Phase& phase, NativeRangeReader read, void* context) const noexcept;
     bool release(const Phase& phase, NativeRangeReader read, void* context);
+    bool release_unselected_graph(const Phase& phase, std::optional<IceCover> requested,
+                                  NativeRangeReader read, void* context);
     bool release_before_shutdown(
         const NativeNasWaterRetirement::Context& context, water_scene_graph::Current pre_world,
         NativeRangeReader read, void* opaque);
@@ -87,6 +106,7 @@ private:
     NativeNasWaterCollisionEvidence original_readiness(
         const Phase& phase, const water_scene_lease::Lease& source, NativeRangeReader read, void* opaque) const;
     bool release_graphs(NativeRangeReader read, void* context);
+    void clear_stage();
 
     Api api_{};
     Phase phase_{};
@@ -98,11 +118,12 @@ private:
     NativeNasWaterScene original_{};
     NativeNasWaterResourcePair original_binding_{};
     std::optional<NativeNasWaterBaselineEvidence> baseline_;
+    std::optional<IceCover> resident_cover_;
+    std::string resident_path_;
     water_scene_walk::Graph keeper_members_, solid_members_, liquid_members_;
     water_pami::Evidence solid_binding_{};
     std::uintptr_t solid_mesh_ = 0, liquid_mesh_ = 0;
     bool original_retired_ = false, liquid_prepare_attempted_ = false, liquid_prepared_ = false, solid_retired_ = false;
-    bool shutdown_released_ = false;
     State state_ = State::waiting;
     int ice_mode_ = -1;
 };

@@ -1,11 +1,12 @@
 #pragma once
+#include "native_water_scene_layout.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
 
-// Bounded inspection of native-owned Scene graphs. Layout: exact Scene ctor
-// 26D2060 and recursive cleanup26D2A10. Children230/238; components210/218.
+// Bounded inspection of native-owned Scene graphs. The owner selects the
+// component and child arrays from the admitted Scene layout.
 // A root lease owns its native child arrays. This never makes native calls and
 // is not a substitute for acquiring that lease/current world provenance.
 namespace pywel::water_scene_walk {
@@ -15,7 +16,7 @@ struct Mesh {uintptr_t scene=0,component=0;};
 struct Graph {std::vector<Node> nodes;std::vector<Mesh> meshes;};
 struct Limits {size_t nodes=512,components=4096,depth=32;};
 template<class Read> bool Inspect(uintptr_t root,uintptr_t rootType,uintptr_t meshType,
-    bool fresh,Read read,Graph& output,Limits limits={}){
+    bool fresh,Read read,Graph& output,Limits limits={},NativeWaterSceneLayout layout={}){
     Graph result;size_t componentCount=0;
     auto pointer=[](uintptr_t p){return p>=0x10000&&p<=0x00007FFFFFFEFFFFull;};
     auto walk=[&](auto&& self,uintptr_t scene,size_t parent,size_t depth)->bool{
@@ -29,8 +30,8 @@ template<class Read> bool Inspect(uintptr_t root,uintptr_t rootType,uintptr_t me
             if(!read(&owner,scene+0x78,8)||owner||!read(&container,scene+0x108,8)||container)return false;
         }
         uint32_t count=0;uintptr_t data=0;
-        if(!read(&count,scene+0x218,4)||count>limits.components-componentCount||
-           !read(&data,scene+0x210,8)||(count&&!pointer(data)))return false;
+        if(!read(&count,scene+layout.component_count,4)||count>limits.components-componentCount||
+           !read(&data,scene+layout.components,8)||(count&&!pointer(data)))return false;
         for(uint32_t i=0;i<count;++i){Component c;
             if(!read(&c.object,data+size_t(i)*8,8))return false;
             if(c.object&&(!pointer(c.object)||!read(&c.type,c.object,8)||!pointer(c.type)))return false;
@@ -43,8 +44,8 @@ template<class Read> bool Inspect(uintptr_t root,uintptr_t rootType,uintptr_t me
             }
         }
         const auto index=result.nodes.size();result.nodes.push_back(std::move(node));
-        if(!read(&count,scene+0x238,4)||count>limits.nodes-result.nodes.size()||
-           !read(&data,scene+0x230,8)||(count&&!pointer(data)))return false;
+        if(!read(&count,scene+layout.child_count,4)||count>limits.nodes-result.nodes.size()||
+           !read(&data,scene+layout.children,8)||(count&&!pointer(data)))return false;
         for(uint32_t i=0;i<count;++i){uintptr_t child=0;
             if(!read(&child,data+size_t(i)*8,8))return false;
             if(!child){if(result.nodes.size()>=limits.nodes)return false;Node empty;empty.parent=index;result.nodes.push_back(std::move(empty));continue;}

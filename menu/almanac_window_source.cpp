@@ -146,7 +146,8 @@ struct AlmanacWindowSource::State {
                 if (message == WM_INPUT && GET_RAWINPUT_CODE_WPARAM(word) == RIM_INPUT) {
                     return DefWindowProcW(window, message, word, long_word);
                 }
-                return message == WM_SETCURSOR ? TRUE : 0;
+                const bool side_button = message >= WM_XBUTTONDOWN && message <= WM_XBUTTONDBLCLK;
+                return message == WM_SETCURSOR || side_button ? TRUE : 0;
             }
         }
         return state->api->forward(copied);

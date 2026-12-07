@@ -2,6 +2,7 @@
 
 #include "almanac_game_build.hpp"
 #include "nas_water_assets.hpp"
+#include "nas_angler_schedule.hpp"
 #include "seasonal_policy.hpp"
 
 namespace pywel {
@@ -13,9 +14,9 @@ bool install_nas_water_donors(AlmanacGameBuild build, bool prepare_solid, bool l
 bool start_nas_fishing_schedule(AlmanacGameBuild build) noexcept;
 #endif
 const char* nas_water_profile_status() noexcept;
-std::optional<IceCover> current_nas_fishing_cover() noexcept;
-void request_nas_water_profile(const WaterPreferences& preferences) noexcept;
-bool nas_waterfall_freeze_requested(bool frozen_in_local_climate) noexcept;
+std::optional<IceCover> observed_nas_resident_river() noexcept;
+NasFishingConditions current_nas_fishing_conditions(std::optional<Season> season) noexcept;
 std::optional<NasWaterStartupIce> nas_river_profile_selection() noexcept;
+void request_nas_water_profile(const WaterPreferences& preferences) noexcept;
 
 }  // namespace pywel

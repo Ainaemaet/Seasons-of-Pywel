@@ -10,6 +10,7 @@ namespace {
 
 constexpr std::array<std::uint8_t, 8> magic{'S','N','O','W','M','A','P','1'};
 constexpr std::size_t header = 16;
+constexpr float storm_threshold = 0.05f;
 bool valid_time(double value) { return std::isfinite(value) && value >= 0; }
 bool unit(float value) { return value >= 0 && value <= 1; }
 bool high(float value) { return value >= -50 && value <= 50; }
@@ -45,7 +46,7 @@ struct SnowStep {
 };
 
 SnowStep for_interval(double hours, double dry, float precipitation, Rates speed) {
-    const bool storm = precipitation > 0.05f;
+    const bool storm = precipitation > storm_threshold;
     const double next_dry = storm ? 0 : dry + hours;
     return {hours, next_dry, storm ? 0 : std::clamp(next_dry - 5 * speed.keep, 0.0, hours),
             hours / speed.build * std::max(0.4f, precipitation), speed.melt, storm};
@@ -102,6 +103,11 @@ std::optional<RegionalSnow> RegionalSnow::restore(std::span<const std::uint8_t> 
     if (history) {
         history->hour_ = time.game_hour();
         history->field_time_ = time;
+        for (std::size_t i = 0; i < history->cells_.size(); ++i) {
+            const auto& snow = history->cells_[i];
+            if (snow.depth || snow.ground_cover)
+                history->local_snow_.emplace(i, PreciseLayers{snow.depth, snow.ground_cover});
+        }
     }
     return history;
 }
@@ -150,11 +156,26 @@ bool RegionalSnow::apply(double to, double hours, std::span<const float> highs, 
     if (hours == 0) return true;
     const auto step = for_interval(hours, dry_, precipitation, *speed);
     if (!valid_time(step.next_dry)) return false;
-    local_snow_.clear();
+    // A field-wide interval can leave snow outside the most recently visited
+    // cells. Carry those cells forward into subsequent local weather updates.
+    auto next = field_time_ ? cells_ : std::vector<SnowLayers>{};
+    auto cells = field_time_ ? std::span(next) : std::span(cells_);
+    decltype(local_snow_) local;
     for (std::size_t i = 0; i < highs.size(); ++i) {
-        double depth = cells_[i].depth, cover = cells_[i].ground_cover;
-        step.update(depth, cover, highs[i]);
-        cells_[i] = {static_cast<float>(depth), static_cast<float>(cover)};
+        PreciseLayers pack{cells[i].depth, cells[i].ground_cover};
+        if (field_time_) {
+            // The display layers round after each sample. Apply the next
+            // interval to the same precise pack used by local updates.
+            const auto previous = local_snow_.find(i);
+            if (previous != local_snow_.end()) pack = previous->second;
+        }
+        step.update(pack.depth, pack.cover, highs[i]);
+        cells[i] = {static_cast<float>(pack.depth), static_cast<float>(pack.cover)};
+        if (field_time_ && (pack.depth != 0 || pack.cover != 0)) local.emplace(i, pack);
+    }
+    if (field_time_) {
+        cells_.swap(next);
+        local_snow_.swap(local);
     }
     dry_ = step.next_dry;
     hour_ = to;
@@ -177,11 +198,21 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
         && reading->clock == last_local_->clock
         && reading->climate_map == last_local_->climate_map && reading->words == last_local_->words
         && reading->weather_layer == last_local_->weather_layer && pace == last_pace_;
-    const bool contiguous = continuous_field && reading->accumulate_here && last_local_->accumulate_here
-        && reading->cell == last_local_->cell
+    // Both observations imply melt throughout a dry interval above freezing,
+    // even if the temperature crosses the cutoff for accumulating snowfall.
+    const bool dry_thaw = continuous_field && reading->day_high > 0 && last_local_->day_high > 0
+        && reading->precipitation <= storm_threshold && last_local_->precipitation <= storm_threshold;
+    const bool warm_thaw = continuous_field && reading->day_high >= 3 && last_local_->day_high >= 3;
+    const bool same_snowfall_rules = continuous_field
         && (reading->day_high < 3) == (last_local_->day_high < 3)
         && (reading->day_high < 0) == (last_local_->day_high < 0)
-        && (reading->day_high >= 3 || (reading->precipitation > 0.05f) == (last_local_->precipitation > 0.05f));
+        && (reading->day_high >= 3
+            || (reading->precipitation > storm_threshold) == (last_local_->precipitation > storm_threshold));
+    // Both endpoints can establish local melt outside the snowfall area.
+    // Above the snowfall cutoff, rain and dry weather use the same melt rate.
+    const bool contiguous = continuous_field && reading->cell == last_local_->cell
+        && (dry_thaw || warm_thaw
+            || (reading->accumulate_here && last_local_->accumulate_here && same_snowfall_rules));
     const double hours = static_cast<double>(elapsed) / 3600000.0;
     if (continuous_field && elapsed && regional_high &&
         time.milliseconds()/86400000 == field_time_->milliseconds()/86400000) {
@@ -189,10 +220,10 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
         for (auto it = local_snow_.begin(); it != local_snow_.end();) {
             auto current = it++;
             const auto cell = current->first;
-            // On arrival the interval was spent between cells. A qualified regional
-            // high still melts existing warm snow there, just as it did before arrival.
-            // A stationary cell is advanced by the local interval below.
-            if (cell == reading->cell && (cell == last_local_->cell || !reading->accumulate_here)) continue;
+            // A complete local interval already handles this cell. Otherwise
+            // let the regional high melt existing snow where both endpoints
+            // permit it, even where local snowfall cannot accumulate.
+            if (contiguous && cell == reading->cell) continue;
             float temp = regional_high(cell);
             if (!high(temp) || temp < 3) continue;
             // A bank and its cell center can have different highs. Across a
@@ -231,10 +262,10 @@ bool RegionalSnow::observe_local(FieldClockInstant time, std::uint64_t ordinal,
 }
 
 std::optional<SnowLayers> regional_snow_cover(SnowLayers pack, RegionClimate region,
-    bool winter, float winter_reference_high_c, std::uint8_t cap) noexcept {
+    float winter_reference_high_c, std::uint8_t cap) noexcept {
     if (region != RegionClimate::temperate || !unit(pack.depth) || !unit(pack.ground_cover)
         || !high(winter_reference_high_c) || cap > 100) return {};
-    const float depth = winter && winter_reference_high_c < 6 * pack.depth
+    const float depth = winter_reference_high_c < 6 * pack.depth
         ? pack.depth * cap / 100.0f : 0.0f;
     return SnowLayers{depth, pack.ground_cover};
 }
@@ -262,13 +293,13 @@ std::uint8_t snow_display_channel(std::uint8_t stock, SnowLayers layers, SnowRen
 std::optional<std::vector<std::uint8_t>> regional_snow_texture(
     std::span<const std::uint8_t> stock, const RegionalSnow& history,
     std::span<const RegionClimate> regions, std::span<const std::uint8_t> limits,
-    std::span<const float> reference, bool winter, SnowRenderTemperatures t) {
+    std::span<const float> reference, SnowRenderTemperatures t) {
     if (history.layers().size() != climate_texels || regions.size() != climate_texels
         || limits.size() != climate_texels || reference.size() != climate_texels
         || !t.valid() || !valid_climate_dds(stock)) return {};
     std::vector<std::uint8_t> dds(stock.begin(), stock.end());
     for (std::size_t i = 0; i < climate_texels; ++i) {
-        const auto snow = regional_snow_cover(history.layers()[i], regions[i], winter, reference[i], limits[i]);
+        const auto snow = regional_snow_cover(history.layers()[i], regions[i], reference[i], limits[i]);
         if (!snow) continue;
         const std::size_t row = climate_side - 1 - i / climate_side;
         auto& display = dds[128 + 4 * (row * climate_side + i % climate_side)];
@@ -280,9 +311,9 @@ std::optional<std::vector<std::uint8_t>> regional_snow_texture(
 std::optional<ClimateTransfer> RegionalSnow::prepare_transfer(FieldClockInstant time,
     std::span<const std::uint8_t> stock, const ClimateUploadObservation& original,
     std::span<const RegionClimate> regions, std::span<const std::uint8_t> limits,
-    std::span<const float> reference, bool winter, SnowRenderTemperatures thresholds) const {
+    std::span<const float> reference, SnowRenderTemperatures thresholds) const {
     if (field_time_ != time) return {};
-    const auto dds = regional_snow_texture(stock, *this, regions, limits, reference, winter, thresholds);
+    const auto dds = regional_snow_texture(stock, *this, regions, limits, reference, thresholds);
     if (!dds) return {};
     return prepare_climate_transfer(stock, *dds, original);
 }

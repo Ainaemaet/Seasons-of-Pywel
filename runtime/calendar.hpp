@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -9,15 +8,10 @@ namespace pywel {
 
 enum class Season : std::uint8_t { spring, summer, autumn, winter };
 enum class SnowPace : std::uint8_t { slow, normal, fast };
-enum class WindRegion : std::uint8_t {
-    everywhere, hernand, pailune, demeniss, delesyia, crimson_desert, mountains, desert, settlements, count
-};
-
-using RegionalWind = std::array<std::optional<unsigned>, static_cast<std::size_t>(WindRegion::count)>;
 
 inline constexpr unsigned max_calendar_season_days = 365;
-inline constexpr unsigned max_wind_percent = 400;
 inline constexpr float summer_temperature_shift_c = 4.0f;
+inline constexpr float winter_temperature_shift_c = -24.0f;
 
 struct CalendarSettings {
     // Indexed in the order of Season. Zero skips that season in day mode.
@@ -26,7 +20,6 @@ struct CalendarSettings {
     unsigned changeover_days = 4;
     std::optional<Season> fixed_season;
     SnowPace snow_pace = SnowPace::normal;
-    RegionalWind wind_percent{};
 
     bool operator==(const CalendarSettings&) const = default;
 };

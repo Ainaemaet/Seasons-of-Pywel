@@ -1,4 +1,5 @@
 #include "native_nas_water_queue.hpp"
+#include "nas_river_cover.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -89,6 +90,45 @@ void verify_lineage(const NativeNasWaterLayout& layout)
     need(!inspect(thread + 1), "game main thread required");
     need(inspect_nas_water_default_lineage(image, Memory::read, &memory, layout) == first.lineage,
          "typed default world is independently observable by the Scene initializer");
+    struct LateReplacement {
+        Memory& memory;
+        std::uint64_t site, next;
+    };
+    const auto swap_during_type_read = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept {
+        auto& swap = *static_cast<LateReplacement*>(context);
+        const auto copied = Memory::read(&swap.memory, at, out);
+        if (copied && at == world + 0x18) {
+            auto& slot = swap.memory.fields.at(swap.site);
+            std::memcpy(slot.data(), &swap.next, slot.size());
+        }
+        return copied;
+    };
+    for (const auto& [site, previous] : std::array{
+             std::pair{image + layout.owner_global, physics}, std::pair{physics + 0x10750, queue},
+             std::pair{image + layout.context_global, physics_context}, std::pair{physics_context + 0x60, world},
+             std::pair{image + layout.fallback_global, world}}) {
+        LateReplacement swap{memory, site, previous + 0x1000};
+        need(!inspect_nas_water_observer_lineage(image, tls, swap_during_type_read, &swap, layout),
+             "reject World lineage retired during the native interface read");
+        memory.put(site, previous);
+        need(inspect(thread) == first.lineage, "restoring an unchanged typed World admits it");
+    }
+    const auto selection = tls + layout.tls_context + 0x98;
+    const auto scope_depth = tls + layout.tls_context + 0xd4;
+    memory.put(scope_depth, std::uint32_t{1});
+    memory.put(selection, world + 0x1000);
+    LateReplacement switched_to_default{memory, selection, world};
+    need(!inspect_nas_water_observer_lineage(image, tls, swap_during_type_read, &switched_to_default, layout),
+         "a different initial thread selection cannot borrow the newly observed default World");
+    need(inspect(thread) == first.lineage, "stable selected World admitted on next read");
+    LateReplacement switched_to_foreign{memory, selection, world + 0x1000};
+    need(!inspect_nas_water_observer_lineage(image, tls, swap_during_type_read, &switched_to_foreign, layout),
+         "a selected World must remain current throughout the observation");
+    memory.put(scope_depth, std::uint32_t{0});
+    LateReplacement entered_scope{memory, scope_depth, 1};
+    need(!inspect_nas_water_observer_lineage(image, tls, swap_during_type_read, &entered_scope, layout),
+         "entering another thread scope invalidates a default World observation");
+    memory.put(scope_depth, std::uint32_t{0});
     const auto& other = layout.owner_global == nas_water_retained_layout.owner_global
         ? nas_water_26776744_layout : nas_water_retained_layout;
     need(!inspect_nas_water_lineage(image, thread, tls, Memory::read, &memory, other),
@@ -242,7 +282,8 @@ void verify_donors(const Family& ice)
     need(!donors.enter_guarded(first, stale) && !donors.enter_guarded(next, initial),
          "guarded interval requires the observed queue generation and owner");
     need(donors.enter_guarded(first, initial) && !donors.enter_guarded(first, initial)
-         && donors.ice_donor(initial, ice.mode) && !donors.ice_donor(initial, 0) && donors.admits(Action::Inspect, initial, first),
+         && donors.surface_donor(initial, ice.mode) && donors.surface_donor(initial, 0)
+         && !donors.surface_donor(initial, -1) && donors.admits(Action::Inspect, initial, first),
          "guarded interval admits donor inspection only");
     need(!donors.admits(Action::Release, initial, first) && !donors.admits(Action::Load, initial, first),
          "guarded readiness cannot prepare or release donors");
@@ -292,8 +333,8 @@ void verify_both_firm_donors()
     donors.prepare(api, liquid, thick);
     donors.prepare(api, liquid, solid);
     need(state.ctors == 3 && state.loads == 3, "one liquid and two distinct Firm loads");
-    const auto* solid_owner = donors.ice_donor(*phase, solid.mode);
-    const auto* thick_owner = donors.ice_donor(*phase, thick.mode);
+    const auto* solid_owner = donors.surface_donor(*phase, solid.mode);
+    const auto* thick_owner = donors.surface_donor(*phase, thick.mode);
     need(solid_owner && thick_owner && solid_owner != thick_owner
         && solid_owner->Requested() && thick_owner->Requested(),
         "changing the request cannot overwrite the prior donor");
@@ -302,37 +343,105 @@ void verify_both_firm_donors()
         "all retained variants release in the original drain");
 }
 
+void verify_resident_cover_phase()
+{
+    const Phase departing{first.manager,1,thread,true};
+    const Phase replacement{next.manager,2,thread,true};
+    NasResidentRiverCover cover;
+    const auto before_queue = cover.observation();
+    cover.set_phase(departing);
+    const auto loading = cover.observation();
+    need(!loading.cover && loading.revision > before_queue.revision,
+         "a newly qualified queue must revoke a fallback captured with no queue");
+    cover.set_phase(departing);
+    cover.publish(departing, std::nullopt);
+    need(cover.observation() == loading, "repeated unknown samples on the same queue remain usable");
+    cover.publish(departing, IceCover::thick);
+    const auto original = cover.observation();
+    need(original.cover == IceCover::thick, "the qualified river publishes its real cover");
+    cover.set_phase(departing);
+    need(cover.observation() == original, "the same queue retains its qualified cover");
+    cover.set_phase(std::nullopt);
+    const auto lost = cover.observation();
+    need(!lost.cover && lost.revision > original.revision, "a closed queue must revoke the last resident cover");
+    cover.publish(departing, IceCover::solid);
+    need(cover.observation() == lost, "a late old queue cannot republish after closure");
+    cover.set_phase(std::nullopt);
+    need(cover.observation() == lost, "closing an already absent queue does not revoke twice");
+    cover.set_phase(replacement);
+    const auto replacing = cover.observation();
+    need(!replacing.cover && replacing.revision > lost.revision, "travel changes the snapshot before cover is known");
+    cover.publish(departing, IceCover::open);
+    need(cover.observation() == replacing, "the replacement queue rejects the old generation");
+    cover.set_phase(departing);
+    need(!cover.observation().cover && cover.observation().revision > replacing.revision,
+         "changing queues while neither has established cover revokes the preceding fallback");
+    cover.set_phase(replacement);
+    cover.publish(replacement, IceCover::thick);
+    const auto current = cover.observation();
+    need(current.cover == IceCover::thick && current.revision > lost.revision,
+         "the replacement queue must qualify even an unchanged cover from scratch");
+    cover.set_phase(departing);
+    need(!cover.observation().cover, "a different phase cannot inherit the last cover");
+    std::puts("Resident ice cover replay revoked stale fallbacks on World queue changes, including unknown cover.");
+}
+
 void verify_disk(const char* name, const NativeNasWaterLayout& layout)
 {
-    std::ifstream file(name, std::ios::binary);
+    struct DiskFixture {
+        std::ifstream file;
+        std::uint64_t corrupt = 0;
+    } disk_fixture{std::ifstream(name, std::ios::binary)};
     auto read = [](void* context, std::uint64_t address, std::span<std::uint8_t> out) noexcept -> std::size_t {
-        auto& image_file = *static_cast<std::ifstream*>(context);
+        auto& disk = *static_cast<DiskFixture*>(context);
+        auto& image_file = disk.file;
         image_file.clear();
         image_file.seekg(static_cast<std::streamoff>(address - image - 0xc00));
-        return image_file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))
-            ? out.size() : 0;
+        if (!image_file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) return 0;
+        if (disk.corrupt == address) out[2] ^= 1;
+        return out.size();
     };
-    need(matches_nas_water_queue_image(image, read, &file, layout), "exact pinned queue and shutdown instructions");
-    const auto& other = layout.owner_global == nas_water_retained_layout.owner_global
-        ? nas_water_26776744_layout : nas_water_retained_layout;
-    need(!matches_nas_water_queue_image(image, read, &file, other), "different build's code sites are refused");
-
+    need(matches_nas_water_queue_image(image, read, &disk_fixture, layout), "exact pinned queue and shutdown instructions");
+    for (const auto* other : {&nas_water_retained_layout, &nas_water_26776744_layout, &nas_water_27031466_layout}) {
+        if (other != &layout) {
+            need(!matches_nas_water_queue_image(image, read, &disk_fixture, *other), "different build's code sites are refused");
+        }
+    }
+    if (&layout == &nas_water_27031466_layout) {
+        auto wrong_thread = layout;
+        wrong_thread.main_thread_global = 0x70d3f74;
+        need(!matches_nas_water_queue_image(image, read, &disk_fixture, wrong_thread), "adjacent thread slot is refused");
+        disk_fixture.corrupt = image + 0x402748b;
+        need(!matches_nas_water_queue_image(image, read, &disk_fixture, layout), "altered thread compare is refused");
+        std::puts("2.06 World and queue use the verified game-thread slot. Adjacent and altered references refused.");
+    }
 }
 
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 && (argc != 3 || std::string_view(argv[2]) != "26776744")) {
+    const auto build = argc == 3 ? std::string_view(argv[2]) : std::string_view{};
+    if (argc != 2 && build != "26776744" && build != "27031466") {
         return 2;
     }
     verify_lineage(nas_water_retained_layout);
     verify_lineage(nas_water_26776744_layout);
+    verify_lineage(nas_water_27031466_layout);
+    std::puts("World lineage refuses late owner, queue, context, fallback and thread selection changes.");
     verify_unconfirmed_world_change();
     verify_donors(solid);
     verify_donors(thick);
     verify_donors(thin);
+    {
+        NativeNasWaterDonors donors;
+        // No native load or donor access outside a qualified main queue.
+        need(!donors.surface_donor({}, 0), "open donor requires a queue generation");
+    }
     verify_both_firm_donors();
-    verify_disk(argv[1], argc == 3 ? nas_water_26776744_layout : nas_water_retained_layout);
+    verify_resident_cover_phase();
+    const auto& layout = build == "27031466" ? nas_water_27031466_layout
+        : build == "26776744" ? nas_water_26776744_layout : nas_water_retained_layout;
+    verify_disk(argv[1], layout);
     std::puts("Verified native queue and drain code, typed World lineage, paired donors and teardown.");
 }

@@ -4,6 +4,8 @@
 #include "native_nas_water_registration.hpp"
 #include "native_nas_water_retirement.hpp"
 
+#include <algorithm>
+
 namespace pywel {
 
 struct NativeNasWaterEntry {
@@ -87,11 +89,57 @@ inline constexpr NativeNasWaterProfile nas_water_26776744_profile{
     nas_water_relocated(nas_water_retained_profile.mesh_bind, 0x376af60),
 };
 
+// Pinned stock 2.06 Scene and river resource lifecycle. The ASI keeps this
+// profile offline until its startup and combined resident update are qualified.
+inline constexpr NativeNasWaterProfile nas_water_27031466_profile{
+    nas_water_27031466_layout, nas_water_27031466_scene_types, nas_water_27031466_registration,
+    nas_water_27031466_retirement, nas_water_27031466_removal, 0x6172068, 0x2a8afb0,
+    nas_water_relocated(nas_water_retained_profile.pami_ctor, 0x3c14af0),
+    nas_water_relocated(nas_water_retained_profile.path_ctor, 0x156f570),
+    nas_water_relocated(nas_water_retained_profile.path_dtor, 0x3f20c0),
+    nas_water_relocated(nas_water_retained_profile.path_assign, 0x1656d50),
+    nas_water_relocated(nas_water_retained_profile.pami_load, 0x3c14b70),
+    {0x30ca2e0, {0xe9,0xdb,0xd8,0xda,0xb,0x8e,0x21,0x26,0x31,0xf2,0x16,0x69,0x95,0x9f,0xf,0x82}},
+    nas_water_relocated(nas_water_retained_profile.scene_copy, 0x3470af0),
+    {0x3ac27e0, {0xe9,0x6b,0x9a,0x30,0xd,0x87,0xe5,0x91,0xf,0x85,0x39,0x14,0x24,0x0,0x2e,0x4f}},
+    nas_water_relocated(nas_water_retained_profile.scene_init, 0x3ac2af0),
+    nas_water_relocated(nas_water_retained_profile.owner_set, 0x3ac4d60),
+    nas_water_relocated(nas_water_retained_profile.owner_remove, 0x3fca0e0),
+    nas_water_relocated(nas_water_retained_profile.scene_metadata, 0x5688a0),
+    nas_water_relocated(nas_water_retained_profile.scene_clone, 0x3e58a0),
+    nas_water_relocated(nas_water_retained_profile.quiescent_scene, 0x2a8b3a0),
+    nas_water_relocated(nas_water_retained_profile.mesh_begin, 0x3f0f60),
+    nas_water_relocated(nas_water_retained_profile.mesh_end, 0x3f0f70),
+    nas_water_relocated(nas_water_retained_profile.mesh_bind, 0x38c2460),
+};
+
 inline bool matches_nas_water_entry(
     std::uintptr_t image, const NativeNasWaterEntry& entry, NativeRangeReader read, void* context) noexcept
 {
     std::array<std::uint8_t, 16> observed{};
     return read(context, image + entry.rva, observed) == observed.size() && observed == entry.bytes;
+}
+
+// Primary type identity comes from construction. A method's position inside
+// a table cannot establish the table start from an older build's slot number.
+inline bool matches_nas_water_206_mesh_primary(
+    std::uintptr_t image, const NativeNasWaterSceneTypes& types, NativeRangeReader read, void* context) noexcept
+{
+    if (!read || !image) return false;
+    constexpr std::uintptr_t publication = 0x38b3398;
+    constexpr std::array<std::uint8_t, 3> lea{0x48,0x8d,0x05}, store{0x48,0x89,0x03};
+    std::array<std::uint8_t, 10> code{};
+    if (read(context, image + publication, code) != code.size()
+        || !std::equal(lea.begin(), lea.end(), code.begin())
+        || !std::equal(store.begin(), store.end(), code.begin() + 7)
+        || static_cast<std::int64_t>(publication + 7) + native_bytes::value_at<std::int32_t>(code, 3)
+            != static_cast<std::int64_t>(types.mesh)) return false;
+    const auto slot = [&](std::uintptr_t offset, std::uintptr_t expected) {
+        std::array<std::uint8_t, sizeof(std::uintptr_t)> bytes{};
+        return read(context, image + types.mesh + offset, bytes) == bytes.size()
+            && native_bytes::value_at<std::uintptr_t>(bytes, 0) == image + expected;
+    };
+    return slot(0x298, 0x38bbdb0) && slot(0x4e0, 0x38b56c0);
 }
 
 inline bool matches_nas_water_scene_image(
@@ -109,16 +157,23 @@ inline bool matches_nas_water_scene_image(
             return false;
         }
     }
-    if (profile.transform == nas_water_26776744_profile.transform) {
+    if (profile.transform == nas_water_26776744_profile.transform
+        || profile.transform == nas_water_27031466_profile.transform) {
         // The unparented accessor copies the complete tiled placement from the Scene.
         constexpr std::array<std::uint8_t, 22> loads{
             0x8b,0x81,0xf8,0x01,0,0,
             0xc5,0xfc,0x10,0x81,0xd0,0x01,0,0,
             0xc5,0xfb,0x10,0x89,0xf0,0x01,0,0,
         };
+        constexpr std::array<std::uint8_t, 22> current_loads{
+            0x8b,0x81,0xe8,0x01,0,0,
+            0xc5,0xfc,0x10,0x81,0xc0,0x01,0,0,
+            0xc5,0xfb,0x10,0x89,0xe0,0x01,0,0,
+        };
+        const auto& expected = profile.transform == nas_water_27031466_profile.transform ? current_loads : loads;
         std::array<std::uint8_t, loads.size()> observed{};
-        if (profile.types.transform_offset != native_bytes::value_at<std::uint32_t>(loads, 10)
-            || read(context, image + profile.transform + 0x95, observed) != observed.size() || observed != loads) {
+        if (profile.types.layout.transform != native_bytes::value_at<std::uint32_t>(expected, 10)
+            || read(context, image + profile.transform + 0x95, observed) != observed.size() || observed != expected) {
             return false;
         }
     }
@@ -127,6 +182,50 @@ inline bool matches_nas_water_scene_image(
         return read(context, image + table + offset, bytes) == bytes.size()
             && native_bytes::value_at<std::uintptr_t>(bytes, 0) == image + entry;
     };
+    if (profile.transform == nas_water_27031466_profile.transform) {
+        if (!matches_nas_water_206_mesh_primary(image, profile.types, read, context)) return false;
+        // The retained Bind API takes a direct typed PAMI reference. The adjacent
+        // reflected-value setter dereferences RDX first and has the same prologue;
+        // a prologue match alone cannot qualify this ABI.
+        constexpr std::array<std::uint8_t, 24> typed_bind{0x48,0x8d,0xb1,0x38,0x1,0x0,0x0,0x48,0x3b,0xd6,0xf,0x84,0xef,0x0,0x0,0x0,0x48,0x8b,0xce,0xe8,0x46,0x2f,0x35,0x0};
+        constexpr std::array<std::uint8_t, 18> rebind{
+            0x48,0x8b,0x06,0x45,0x33,0xc0,0x48,0x8b,0xd7,0x48,0x8b,0xce,
+            0xff,0x90,0x98,0x01,0,0,
+        };
+        std::array<std::uint8_t, typed_bind.size()> observed_bind{};
+        std::array<std::uint8_t, rebind.size()> observed_rebind{};
+        if (profile.mesh_bind.rva != 0x38c2460
+            || read(context, image + 0x38c2472, observed_bind) != observed_bind.size()
+            || observed_bind != typed_bind
+            || read(context, image + 0x38c248a, observed_rebind) != observed_rebind.size()
+            || observed_rebind != rebind) return false;
+        const auto field = [&]<std::size_t N>(std::uintptr_t rva, const std::array<std::uint8_t, N>& instruction,
+                                               std::size_t displacement, std::size_t expected) {
+            std::array<std::uint8_t, N> observed{};
+            return read(context, image + rva, observed) == observed.size()
+                && observed == instruction && native_bytes::value_at<std::uint32_t>(observed, displacement) == expected;
+        };
+        const auto& layout = profile.types.layout;
+        std::array<std::uint8_t, 4> owner_cell{}, owner_interface{}, retiring{};
+        constexpr std::array<std::uint8_t, 4> cell_bytes{0x48,0x8d,0x59,0x78};
+        constexpr std::array<std::uint8_t, 4> interface_bytes{0x4c,0x8d,0x72,0x28};
+        constexpr std::array<std::uint8_t, 4> retiring_bytes{0x45,0x38,0x7e,0x15};
+        if (!field(0x3ac2b72, std::array<std::uint8_t, 6>{0x8b,0x87,0x08,0x02,0,0}, 2, layout.component_count)
+            || !field(0x3ac2b81, std::array<std::uint8_t, 7>{0x48,0x8b,0x87,0x00,0x02,0,0}, 3, layout.components)
+            || !field(0x3ac2cb1, std::array<std::uint8_t, 6>{0x8b,0x9f,0x28,0x02,0,0}, 2, layout.child_count)
+            || !field(0x3ac2d70, std::array<std::uint8_t, 7>{0x48,0x8b,0x87,0x20,0x02,0,0}, 3, layout.children)
+            || !field(0x401192a, std::array<std::uint8_t, 8>{0xc5,0xf8,0x10,0x82,0xf0,0x01,0,0}, 4, layout.uuid)
+            || read(context, image + profile.owner_set.rva + 0xf, owner_cell) != owner_cell.size()
+            || owner_cell != cell_bytes
+            || read(context, image + profile.owner_remove.rva + 0x27, owner_interface) != owner_interface.size()
+            || owner_interface != interface_bytes
+            || read(context, image + profile.owner_remove.rva + 0x45, retiring) != retiring.size()
+            || retiring != retiring_bytes
+            || !slot(profile.types.reference, 0x1b8, profile.mesh_begin.rva)
+            || !slot(profile.types.reference, 0x1c0, profile.mesh_end.rva)) {
+            return false;
+        }
+    }
     return slot(profile.types.scene, 0x2a8, profile.scene_init.rva)
         && slot(profile.types.scene, 0x400, profile.owner_set.rva)
         && slot(profile.types.scene, 8, profile.scene_metadata.rva)

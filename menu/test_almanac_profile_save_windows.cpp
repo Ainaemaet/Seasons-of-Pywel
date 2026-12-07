@@ -1,9 +1,30 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+namespace {
+bool defer_next_profile_save = false;
+PTP_SIMPLE_CALLBACK deferred_profile_callback = nullptr;
+void* deferred_profile_context = nullptr;
+
+BOOL WINAPI submit_profile_work(PTP_SIMPLE_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+{
+    if (!defer_next_profile_save) return TrySubmitThreadpoolCallback(callback, context, environment);
+    defer_next_profile_save = false;
+    if (deferred_profile_callback || environment) return FALSE;
+    deferred_profile_callback = callback;
+    deferred_profile_context = context;
+    return TRUE;
+}
+}  // namespace
+
+#define TrySubmitThreadpoolCallback submit_profile_work
 #include "almanac_profile_save_windows.hpp"
+#undef TrySubmitThreadpoolCallback
 
 #include <chrono>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -11,9 +32,16 @@
 namespace pywel {
 std::atomic<unsigned> water_requests{0};
 WaterPreferences requested_water;
+std::mutex water_requests_mutex;
+std::atomic<bool> pause_solid_publication, waiting_to_publish_solid;
 
 void request_nas_water_profile(const WaterPreferences& preferences) noexcept
 {
+    if (preferences.fixed_ice == IceCover::solid && pause_solid_publication.load(std::memory_order_acquire)) {
+        waiting_to_publish_solid.store(true, std::memory_order_release);
+        pause_solid_publication.wait(true, std::memory_order_acquire);
+    }
+    const std::lock_guard lock(water_requests_mutex);
     requested_water = preferences;
     water_requests.fetch_add(1, std::memory_order_release);
 }
@@ -33,9 +61,17 @@ void require(bool pass, const char* message)
     }
 }
 
-SaveStatus wait_for_save(const AlmanacProfileSave& save)
+void release_deferred_save()
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto callback = std::exchange(deferred_profile_callback, nullptr);
+    auto* context = std::exchange(deferred_profile_context, nullptr);
+    require(callback && TrySubmitThreadpoolCallback(callback, context, nullptr), "could not release the deferred save");
+}
+
+SaveStatus wait_for_save(const AlmanacProfileSave& save,
+                         std::chrono::milliseconds timeout = std::chrono::seconds(5))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     auto status = save.status();
     while (status == SaveStatus::pending && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -136,15 +172,72 @@ try {
     AlmanacProfileSave competing;
     auto autumn = winter;
     autumn.fixed_season = Season::autumn;
+    defer_next_profile_save = true;
     calendar.save(module, winter);
     competing.save(module, autumn);
-    require(wait_for_save(calendar) == SaveStatus::saved && wait_for_save(competing) == SaveStatus::saved,
-            "overlapping calendar saves failed");
+    require(wait_for_save(competing) == SaveStatus::saved && calendar.status() == SaveStatus::pending,
+            "the later calendar save could not overtake the older queued callback");
+    release_deferred_save();
+    require(wait_for_save(calendar) == SaveStatus::superseded, "older calendar callback did not report superseded");
     const auto latest = calendar_profile_saves().try_read_after(saved_spring->revision);
-    require(latest && latest->revision == saved_spring->revision + 2
-        && read_calendar_profile_file(directory).profile.settings == latest->settings,
-        "the last delivered calendar differed from the file");
+    require(latest && latest->revision == saved_spring->revision + 1 && latest->settings == autumn
+        && read_calendar_profile_file(directory).profile.settings == autumn,
+        "an older queued calendar save overwrote a newer committed selection");
 
+#if defined(PYWEL_NAS_WATER_DONORS) && defined(PYWEL_NAS_WATER_LIVE)
+    {
+        struct PauseSolid {
+            PauseSolid() { pause_solid_publication.store(true, std::memory_order_release); }
+            ~PauseSolid() {
+                pause_solid_publication.store(false, std::memory_order_release);
+                pause_solid_publication.notify_all();
+            }
+        } pause;
+        water.save(module, solid);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!waiting_to_publish_solid.load(std::memory_order_acquire)
+               && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(waiting_to_publish_solid.load(std::memory_order_acquire),
+                "Solid save did not reach its publication step");
+        competing.save(module, off);
+        // Give the second worker time to replace and publish before Solid resumes.
+        wait_for_save(competing, std::chrono::seconds(2));
+    }
+    require(wait_for_save(water) == SaveStatus::saved && wait_for_save(competing) == SaveStatus::saved,
+            "overlapping water saves failed");
+    require(read_water_profile_file(directory).preferences == off && requested_water == off
+        && water_requests.load(std::memory_order_acquire) == 6,
+        "overlapping water saves left a different live choice than the file");
+    std::cout << "Overlapping water saves kept the live choice equal to the profile on disk.\n";
+
+    defer_next_profile_save = true;
+    water.save(module, solid);
+    competing.save(module, off);
+    require(wait_for_save(competing) == SaveStatus::saved && water.status() == SaveStatus::pending,
+            "the later water save could not overtake the older queued callback");
+    release_deferred_save();
+    require(wait_for_save(water) == SaveStatus::superseded, "older water callback did not report superseded");
+    require(read_water_profile_file(directory).preferences == off && requested_water == off
+        && water_requests.load(std::memory_order_acquire) == 7,
+        "an older queued water save overwrote a newer committed selection");
+#endif
+    // A later request that cannot replace the file leaves the older queued
+    // request eligible to become the newest successful commit.
+    defer_next_profile_save = true;
+    calendar.save(module, spring);
+    const auto locked = CreateFileW(calendar_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(locked != INVALID_HANDLE_VALUE, "could not lock the calendar for the failed-newer fixture");
+    competing.save(module, winter);
+    const auto blocked = wait_for_save(competing);
+    CloseHandle(locked);
+    require(blocked == SaveStatus::failed, "the fixture failed to reject the newer calendar replacement");
+    release_deferred_save();
+    require(wait_for_save(calendar) == SaveStatus::saved && read_calendar_profile_file(directory).profile.settings == spring,
+            "a failed newer save discarded an older still-eligible request");
+    std::cout << "Later successful calendar and water saves survived delayed older callbacks. A failed later save left the older request eligible.\n";
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         require(entry.path().extension() != L".tmp", "a save left a temporary file");
     }

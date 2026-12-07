@@ -1,16 +1,14 @@
-// Private build inputs prepared by waterfall_placement.py from local game assets.
-321 RCDATA "nas-waterfall-level.bin"
-322 RCDATA "nas-waterfall-prefab.bin"
+// The retained stationary-curtain recipe applied to the current stock effect.
 323 RCDATA "nas-waterfall-effect.bin"
+340 RCDATA "nas-flowing-prefab.bin"
+341 RCDATA "nas-flowing-effect.bin"
+342 RCDATA "nas-frozen-prefab.bin"
 #ifdef PYWEL_PRIVATE_WARDROBE
 324 RCDATA "wardrobe.bin"
 #endif
-#ifdef PYWEL_PRIVATE_REGIONAL_WIND
-329 RCDATA "wind-regions.bin"
-#endif
-#ifdef PYWEL_PRIVATE_SNOW_FOOTPRINTS
-325 RCDATA "snow-track-parent.bin"
-326 RCDATA "snow-track-animal.bin"
-327 RCDATA "snow-track-human_left.bin"
-328 RCDATA "snow-track-human_right.bin"
-#endif
+
+// Exact current/retained Nas surface for bounded water-movement coverage.
+343 RCDATA "nas-ice-surface.pam"
+344 RCDATA "regional-water-inputs.bin"
+345 RCDATA "regional-water-bounds.bin"
+346 RCDATA "regional-water-companions.bin"

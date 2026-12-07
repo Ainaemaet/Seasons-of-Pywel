@@ -835,7 +835,7 @@ struct GeometryDouble : GraphicsDouble {
     unsigned draw_count = 0;
     int fail_map = -1;
     static constexpr UINT64 address = 0x10000000;
-    static constexpr UINT64 stride = 0x01000000;
+    static constexpr UINT64 stride = 0x1000000;
     static constexpr UINT64 font_1 = 0x500;
     static constexpr UINT64 font_2 = 0x600;
 
@@ -1251,7 +1251,7 @@ struct ComposedEvents {
         const auto device = reinterpret_cast<std::uint64_t>(&d.identity.api);
         constexpr std::uint64_t factory = 0x5500;
         constexpr std::uint64_t chain1 = 0x6600;
-        write(wrapper, 0x08, window);
+        write(wrapper, 0x8, window);
         write(wrapper, 0x38, 0x2200);
         write(wrapper, 0x40, 0x3300);
         write(wrapper, 0xa8, chain);
@@ -2056,6 +2056,9 @@ AlmanacNativeHookState install_almanac_native_hooks(
 }
 
 AlmanacNativeHookState almanac_native_hook_state() noexcept { return AlmanacNativeHookState::installed; }
+bool install_almanac_chain_publication_hook(AlmanacChainPublication, AlmanacGameBuild) noexcept { return false; }
+AlmanacChainPublication almanac_chain_publication_original() noexcept { return {}; }
+
 AlmanacNativeEntries almanac_native_originals() noexcept
 {
     return {replay_create, replay_present, replay_resize, replay_teardown};

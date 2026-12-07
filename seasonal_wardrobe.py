@@ -10,7 +10,6 @@ LOOK = re.compile(r"character/appearance/3_npc/cd_npc_(north|south|desert)/"
                   r"cd_(nhm|nhw)_\1/(cd_\2_\1_[a-z0-9_]+\.app_xml)")
 NAME = re.compile(r"[a-z0-9_]+", re.ASCII | re.IGNORECASE)
 ARMOR_ITEM = re.compile(rb'\s*<Prefab\s+Name="([a-zA-Z0-9_]+)"\s*/>')
-PREVIEW_ARMOR_ITEM = re.compile(rb'\s*<Prefab\s+Name="([a-zA-Z0-9_]+)"(?:\s+Preview="true")?\s*/>')
 CHILD_BODIES = {"cd_phm_00_nude_40_6001", "phm_00_nude_40_6001"}
 
 
@@ -28,7 +27,7 @@ class Look:
     after: bytes
 
     @classmethod
-    def read(cls, data, *, allow_preview=False):
+    def read(cls, data):
         """Accept unambiguous appearance and armor blocks. Keep the rest byte exact."""
         try:
             root = ET.fromstring(data)
@@ -45,8 +44,7 @@ class Look:
         block, _, after = rest.partition(b"</Armor>")
         names = []
         pos = 0
-        item = PREVIEW_ARMOR_ITEM if allow_preview else ARMOR_ITEM
-        while match := item.match(block, pos):
+        while match := ARMOR_ITEM.match(block, pos):
             names.append(match[1].decode("ascii"))
             pos = match.end()
         if block[pos:].strip() or not names:
@@ -57,12 +55,6 @@ class Look:
         # read() verified every byte in the block and accepted at least one tag.
         prefix, _, last = self.armor_block.rpartition(b"<Prefab")
         return self.before + prefix.rstrip() + last.partition(b"/>")[2] + self.after
-
-    def with_cloak(self, name):
-        garments = self.armor_block.rstrip()
-        newline = b"\r\n" if b"\r\n" in self.before + self.armor_block else b"\n"
-        tag = b'\t\t<Prefab Name="' + name.encode("ascii") + b'"/>'
-        return self.before + garments + newline + tag + self.armor_block[len(garments):] + self.after
 
 
 def read_learning(shown, excluded):
@@ -137,7 +129,12 @@ class Wardrobe:
         if (not rigs or not rigs.issubset({("1_pc", "01_phm"), ("3_npc", "01_nhm")})
                 or _accessory(cloak) != "cloak" or any(_accessory(n.lower()) == "cloak" for n in base.armor)):
             return None
-        return base.with_cloak(previous.armor[-1])
+        stock = self.stock[path]
+        end = len(stock) - len(base.after)
+        insertion = len(stock[:end].rstrip())
+        newline = b"\r\n" if b"\r\n" in stock[:end] else b"\n"
+        tag = b'\t\t<Prefab Name="' + previous.armor[-1].encode("ascii") + b'"/>'
+        return stock[:insertion] + newline + tag + stock[insertion:]
 
     def qualify(self, season, path, source, candidate, *, accepted_child=None):
         identity = LOOK.fullmatch(path)
@@ -150,15 +147,6 @@ class Wardrobe:
             if repaired is not None:
                 candidate = repaired
         outfit = Look.read(candidate)
-        if (not base and outfit and path in self.stock and source == "cloak"
-                and season in ("spring", "autumn")):
-            # Retained cloak lists omit native Preview attributes. Only append to
-            # the current list when all original parts, in order, still match.
-            stock = Look.read(self.stock[path], allow_preview=True)
-            if (stock and stock.body not in CHILD_BODIES and stock.armor == outfit.armor[:-1]
-                    and not any(_accessory(n.lower()) == "cloak" for n in stock.armor)):
-                base = stock
-                candidate = stock.with_cloak(outfit.armor[-1])
         if not base or not outfit or (base.before, base.after) != (outfit.before, outfit.after):
             return "changed or unsupported stock appearance"
         old = tuple(n.lower() for n in base.armor)
@@ -166,12 +154,6 @@ class Wardrobe:
         sex = identity[2]
         child = sex == "nhm" and base.body in CHILD_BODIES
         cloaks = self.cloaks.get((sex, _shape(base.body)), ())
-        # Some retained layered records emitted the entire native garment list
-        # twice before appending a fitted cloak. Preserve each original slot.
-        if (season == "winter" and source == "layered" and not child and new[:-1] == old + old
-                and new[-1] in cloaks and not any(_accessory(part) == "cloak" for part in old)):
-            candidate = base.with_cloak(outfit.armor[-1])
-            new = old + (new[-1],)
         donor = self.donors.get(source)
         donor_parts = tuple(n.lower() for n in donor[1].armor) if donor else ()
         # Retained Winter outfits may append a cloak after the selected clothes.

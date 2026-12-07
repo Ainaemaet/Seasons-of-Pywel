@@ -13,7 +13,7 @@ public:
     void release() noexcept;
 private:
 #ifdef PYWEL_ALMANAC_BOOK_REPLAY
-    friend int replay_almanac_book(const wchar_t* path, bool calendar_preview, bool wind_preview);
+    friend int replay_almanac_book(const wchar_t* path, bool calendar_preview);
 #endif
     struct View;
     struct Resources;

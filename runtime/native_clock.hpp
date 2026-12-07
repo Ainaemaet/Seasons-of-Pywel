@@ -195,9 +195,62 @@ struct RegisteredFieldDay {
     bool operator==(const RegisteredFieldDay&) const = default;
 };
 
+struct ActiveClientField {
+    ClientFieldOwnerRoute route;
+    std::uint16_t index;
+
+    bool operator==(const ActiveClientField&) const = default;
+};
+
 inline constexpr std::uint32_t steam_26776744_field_clock_producer = 0xb783a0;
 inline constexpr std::uint32_t steam_26776744_field_clock_producer_return = 0xa6030d;
+// Native finalization advances0x18 to0x19 before steady gameplay on this image.
+inline constexpr std::uint8_t steam_27031466_terminal_phase = 0x19;
+inline constexpr std::uint32_t steam_27031466_field_clock_producer = 0xbc2150;
+inline constexpr std::uint32_t steam_27031466_field_clock_producer_return = 0xa9fe60;
+inline constexpr std::uint32_t steam_27031466_field_clock_owner_return = 0xc6af02;
 bool matches_steam_26776744_registered_clock(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+
+// Steam 2.06 uses a different registry and record layout. These readers
+// require the caller to supply the index from an admitted field selection.
+struct RegisteredClockRecord {
+    std::uint64_t registration;
+    NativeClockReading time;
+};
+
+// Diagnostic output only. A refused read still supplies no field or clock.
+enum class NativeFieldClockGate {
+    input, owner_route, terminal_phase, field_index, active_producer, registry,
+    time_record, registered, time_confirmation, slot_confirmation, time_decode,
+    owner_confirmation, producer_confirmation, ready
+};
+
+struct NativeFieldClockDetail {
+    ClientFieldOwnerRoute route{};
+    std::uint16_t previous_index = 0xffff, index = 0xffff;
+    std::uint8_t phase = 255, registered = 255, accepts_other_threads = 255;
+    std::uint32_t producer_flags = UINT32_MAX, registry_count = 0, service_thread = 0;
+    std::uint32_t day = 0, millisecond_of_day = 0, read_mask = 0;
+    std::uint64_t registry = 0, service = 0, slots = 0, entry = 0, fallback = 0;
+};
+
+bool matches_steam_27031466_registered_clock(std::uint64_t image, NativeRangeReader read, void* context) noexcept;
+std::optional<RegisteredClockRecord> copy_steam_27031466_registered_clock(
+    std::uint64_t image, std::uint16_t field_index, std::uint32_t frame_thread,
+    NativeRangeReader read, void* context, NativeFieldClockGate* gate = nullptr,
+    NativeFieldClockDetail* detail = nullptr) noexcept;
+// Caller must qualify the frame owner and callback thread at the producer site.
+std::optional<RegisteredFieldDay> copy_steam_27031466_registered_field_day(
+    std::uint64_t image, std::uint64_t frame_owner, std::uint32_t frame_thread,
+    NativeRangeReader read, void* context, NativeFieldClockGate* gate = nullptr,
+    NativeFieldClockDetail* detail = nullptr) noexcept;
+bool is_current_steam_27031466_field(
+    std::uint64_t image, const RegisteredFieldDay& day, std::uint32_t frame_thread,
+    NativeRangeReader read, void* context) noexcept;
+// Supplies ownership for a manual presentation request, without a clock or
+// elapsed-time reading. Only use after qualifying the natural frame callback.
+std::optional<ActiveClientField> copy_steam_27031466_active_field(
+    std::uint64_t image, std::uint64_t frame_owner, NativeRangeReader read, void* context) noexcept;
 
 // Read the registered clock from the current ordinary-terminal field during
 // the qualified client frame update. This reader never triggers lazy loading.

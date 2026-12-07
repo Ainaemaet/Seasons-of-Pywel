@@ -1,14 +1,22 @@
 #define CINTERFACE
 #include "almanac_host_windows.hpp"
+#include "almanac_runtime_log_windows.hpp"
+#include "nas_diagnostics.hpp"
 
 #include "almanac_window_sink.hpp"
 #include "image_dispatch_slots_windows.hpp"
+#include "nas_resident_witness.hpp"
+#ifdef PYWEL_LIVE_SEASONS
+#include "native_season_sampler.hpp"
+#endif
 #ifdef PYWEL_REGIONAL_SNOW
 #include "nas_snow_upload_windows.hpp"
 #endif
 #ifdef PYWEL_NAS_WATER_LIVE
+#include "nas_water_donors_windows.hpp"
 #include "nas_water_reader_windows.hpp"
 #include "nas_water_resources_windows.hpp"
+#include "native_nas_water_collision.hpp"
 #endif
 
 #include <Xinput.h>
@@ -17,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -53,6 +62,24 @@ struct Host {
     std::unique_ptr<WindowsImageDispatchSlots> controller_dispatch{};
     std::unique_ptr<WindowsImageDispatchSlots> window_dispatch{};
     std::atomic<std::uint64_t> logged{};
+    std::atomic<std::uint32_t> logged_resident_witnesses{};
+    std::atomic<const char*> logged_field_status{nullptr}, logged_collision_status{nullptr};
+    std::atomic<unsigned> field_status_reports{0}, collision_status_reports{0};
+    AlmanacRuntimeLogBudget runtime_log_budget;
+    std::atomic<std::uint64_t> logged_diagnostic_drops{0};
+    std::atomic_flag draining_diagnostics{};
+    std::uint64_t diagnostic_written=0, diagnostic_failed=0, diagnostic_health_tick=0;
+    std::uint64_t water_diagnostic_written=0,water_diagnostic_failed=0,water_health_tick=0;
+    std::uint64_t logged_water_produced=~std::uint64_t{},logged_water_dropped=~std::uint64_t{};
+#ifdef PYWEL_REGIONAL_SNOW
+    std::atomic<std::uint64_t> logged_terrain_revision{UINT64_MAX};
+    std::atomic<std::uint64_t> logged_player_terrain_revision{UINT64_MAX};
+#endif
+#ifdef PYWEL_NAS_WATER_LIVE
+    std::atomic<int> logged_river{-1}, logged_curtain{-1};
+    std::atomic<bool> logged_spray_meshes{false}, logged_west_contact_meshes{false};
+    std::atomic<std::uint64_t> logged_ice_shader_opens{0};
+#endif
 };
 using ControllerPoll = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
 std::atomic<ControllerPoll> previous_controller_poll{nullptr};
@@ -71,48 +98,134 @@ enum class RuntimeEvent : unsigned {
     visible_present, frame_submitted, frame_stopped, resize_retired, draw_failure, windows_gamepad_sample, controller_unavailable, window_capture, window_capture_refused, steam_capture, steam_captured,
     river_wait, river_surface, river_mesh, river_collision, river_surface_file, river_stock_collision,
     terrain_snow_copy, terrain_shader_refresh, terrain_window_first, terrain_window_last = terrain_window_first + 7,
-    resident_rod, resident_veto, placement_rod, placement_veto, resident_route_veto, resident_rod_only_veto
+    waterfall_effect, waterfall_file, scene_init, curtain_placement, curtain_original, curtain_owned,
+    curtain_flowing_ready, curtain_frozen_ready, early_color_observed, early_color_refused,
+    seasonal_precipitation_ready, seasonal_snow_effect_sampled, curtain_ripples_owned,
+    wardrobe_winter_request, wardrobe_summer_stock, wardrobe_filename,
+    curtain_ripples_inactive, curtain_ripple_412_resumed, curtain_ripple_465_resumed,
+    angler_bank_veto, angler_route_veto, angler_placement_veto
 };
-static_assert(static_cast<unsigned>(RuntimeEvent::resident_rod_only_veto) < 64);
+static_assert(static_cast<unsigned>(RuntimeEvent::angler_placement_veto) < 64);
 
-void log_runtime(RuntimeEvent event, const char* message) noexcept
+bool write_runtime_log(const char* message,bool terrain_result=false,bool water_transition=false,bool health=false) noexcept
 {
 #ifndef PYWEL_ALMANAC_HOST_REPLAY
-    const auto bit = std::uint64_t{1} << static_cast<unsigned>(event);
-    if (!host || (host->logged.load(std::memory_order_relaxed) & bit)
-        || (host->logged.fetch_or(bit, std::memory_order_relaxed) & bit)) {
-        return;
-    }
+    if (!host) return false;
     std::array<wchar_t, 1024> path{};
     const auto count = GetModuleFileNameW(host->module, path.data(), static_cast<DWORD>(path.size()));
     constexpr wchar_t filename[] = L"PywelClimate.almanac.log";
     const auto slash = count && count < path.size() ? std::wcsrchr(path.data(), L'\\') : nullptr;
     if (!slash || static_cast<std::size_t>(slash + 1 - path.data()) > path.size() - std::size(filename)) {
-        return;
+        return false;
     }
     std::ranges::copy(filename, slash + 1);
-    const auto log = CreateFileW(path.data(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (log == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    char line[180]{};
-    const auto size = std::snprintf(line, sizeof(line), "Pywel Almanac pid=%lu %s\r\n", GetCurrentProcessId(), message);
-    LARGE_INTEGER bytes{};
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (size > 0 && static_cast<std::size_t>(size) < sizeof(line) && GetFileSizeEx(log, &bytes)
-        && GetFileInformationByHandle(log, &info)
-        && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-        && bytes.QuadPart <= 64 * 1024 - size) {
-        DWORD written = 0;
-        WriteFile(log, line, static_cast<DWORD>(size), &written, nullptr);
-    }
-    CloseHandle(log);
+    return append_almanac_runtime_log(path.data(), GetCurrentProcessId(), message, host->runtime_log_budget,terrain_result,water_transition,health);
 #else
-    (void)event;
-    (void)message;
+    (void)message;(void)terrain_result;(void)water_transition;(void)health;
+    return false;
 #endif
 }
+
+void log_runtime(RuntimeEvent event, const char* message) noexcept
+{
+    const auto bit = std::uint64_t{1} << static_cast<unsigned>(event);
+    if (host && !(host->logged.load(std::memory_order_relaxed) & bit)
+        && !(host->logged.fetch_or(bit, std::memory_order_relaxed) & bit)) {
+        write_runtime_log(message);
+    }
+}
+
+std::uint64_t diagnostic_tick() noexcept { return GetTickCount64(); }
+std::uint32_t diagnostic_thread() noexcept { return GetCurrentThreadId(); }
+void drain_diagnostics() noexcept
+{
+    if (!host) return;
+    if (host->draining_diagnostics.test_and_set(std::memory_order_acquire)) return;
+    struct UnlockDrain {
+        std::atomic_flag& flag;
+        ~UnlockDrain() { flag.clear(std::memory_order_release); }
+    } unlock{host->draining_diagnostics};
+    const auto error = GetLastError();
+    nas_diagnostics::Record record;
+    for (unsigned row = 0; row < 8 && nas_diagnostics::history.pop(record); ++row) {
+        std::array<char, 896> line{};
+        const bool terrain_result = record.kind == nas_diagnostics::Kind::terrain_route
+            && ((record.code >= 7 && record.code <= 9) || (record.code >= 12 && record.code < 40));
+        const bool water=nas_diagnostics::is_water_transition(record.kind,record.code);
+        if (nas_diagnostics::format(record,line) && write_runtime_log(line.data(), terrain_result,water)) {
+            ++host->diagnostic_written;
+            if(water)++host->water_diagnostic_written;
+        } else {
+            ++host->diagnostic_failed;
+            if(water)++host->water_diagnostic_failed;
+        }
+    }
+    const auto dropped = nas_diagnostics::history.dropped();
+    if (dropped != host->logged_diagnostic_drops) {
+        char line[96]{};
+        std::snprintf(line, sizeof(line), "Nas trace health dropped=%llu", static_cast<unsigned long long>(dropped));
+        write_runtime_log(line,false,false,true); host->logged_diagnostic_drops = dropped;
+    }
+    const auto now=GetTickCount64();
+    if (!host->water_health_tick || now-host->water_health_tick>=5000) {
+        nas_diagnostics::History::Stats health;
+        if (nas_diagnostics::history.stats(health)) {
+            char line[224]{};
+            const bool periodic=!host->diagnostic_health_tick || now-host->diagnostic_health_tick>=60000;
+            if(periodic) {
+                std::snprintf(line,sizeof(line),"Nas trace health produced=%llu pending=%llu dropped=%llu written=%llu failed=%llu",
+                    static_cast<unsigned long long>(health.produced),static_cast<unsigned long long>(health.pending),
+                    static_cast<unsigned long long>(health.dropped),static_cast<unsigned long long>(host->diagnostic_written),
+                    static_cast<unsigned long long>(host->diagnostic_failed));
+                write_runtime_log(line,false,false,true);host->diagnostic_health_tick=now;
+            }
+            if(periodic || health.water_produced!=host->logged_water_produced || health.water_dropped!=host->logged_water_dropped) {
+                std::snprintf(line,sizeof(line),"Nas water trace health produced=%llu pending=%llu dropped=%llu written=%llu failed=%llu",
+                    static_cast<unsigned long long>(health.water_produced),static_cast<unsigned long long>(health.water_pending),
+                    static_cast<unsigned long long>(health.water_dropped),static_cast<unsigned long long>(host->water_diagnostic_written),
+                    static_cast<unsigned long long>(host->water_diagnostic_failed));
+                write_runtime_log(line,false,false,true);
+                // Retry a pending drain's health until the written count catches up.
+                if(!health.water_pending){host->logged_water_produced=health.water_produced;host->logged_water_dropped=health.water_dropped;}
+            }
+            host->water_health_tick=now;
+        }
+    }
+    SetLastError(error);
+}
+
+constexpr std::uint32_t window_association_return(AlmanacGameBuild build) noexcept
+{
+    return build == AlmanacGameBuild::steam_27031466 ? 0x42e6160u : 0x40f6460u;
+}
+
+constexpr std::uint32_t qualified_call_rva(AlmanacGameBuild build, std::uint32_t rva) noexcept
+{
+    if (build == AlmanacGameBuild::steam_26480954) {
+        return rva;
+    }
+    // Build 27031466 places the stock association call in a different function
+    // from the shifted render callbacks.
+    if (build == AlmanacGameBuild::steam_27031466 && rva == window_association_return(build)) {
+        return rva;
+    }
+    if (const auto publication = almanac_chain_publication_return(build); publication && rva == publication)
+        return rva;
+    constexpr std::array render_returns{resize_return, 0x40f6460u, 0x40f6b0eu};
+    for (const auto known : render_returns) {
+        if (rva == known + almanac_render_shift(build)) {
+            return known;
+        }
+    }
+    return 0;
+}
+
+static_assert(qualified_call_rva(AlmanacGameBuild::steam_27031466, 0x42e6160u) == 0x42e6160u);
+static_assert(qualified_call_rva(AlmanacGameBuild::steam_27031466, 0x42e6161u) == 0);
+static_assert(qualified_call_rva(AlmanacGameBuild::steam_26776744, 0x42e6160u) == 0);
+static_assert(qualified_call_rva(AlmanacGameBuild::steam_26776744, 0x4177dc0u) == 0x40f6460u);
+static_assert(qualified_call_rva(AlmanacGameBuild::steam_27031466,
+                                0x40f6b0eu + almanac_render_shift(AlmanacGameBuild::steam_27031466)) == 0x40f6b0eu);
 
 std::uint32_t call_return(const void* address) noexcept
 {
@@ -125,17 +238,7 @@ std::uint32_t call_return(const void* address) noexcept
     if (!host || value < host->image || value - host->image > UINT32_MAX) {
         return 0;
     }
-    const auto rva = static_cast<std::uint32_t>(value - host->image);
-    if (host->build == AlmanacGameBuild::steam_26480954) {
-        return rva;
-    }
-    constexpr std::array render_returns{resize_return, 0x40f6460u, 0x40f6b0eu};
-    for (const auto known : render_returns) {
-        if (rva == known + almanac_render_shift(host->build)) {
-            return known;
-        }
-    }
-    return 0;
+    return qualified_call_rva(host->build, static_cast<std::uint32_t>(value - host->image));
 }
 
 std::size_t read_current(void*, std::uint64_t address, std::span<std::uint8_t> bytes) noexcept
@@ -173,12 +276,12 @@ AlmanacNativeInterface game_streamline_native_interface() noexcept
     }
     const auto address = reinterpret_cast<std::uintptr_t>(GetProcAddress(module, "slGetNativeInterface"));
     constexpr std::array<std::uint8_t, 17> entry{
-        0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x70,0x48,0x8b,
+        0x48,0x89,0x5c,0x24,0x8,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xec,0x70,0x48,0x8b,
     };
     // The device branch takes the inner interface from the proxy and AddRefs
     // it before reporting success. Keep that exact ownership contract pinned.
     constexpr std::array<std::uint8_t, 15> retain{
-        0x48,0x8b,0x41,0x10,0x48,0x89,0x07,0x48,0x8b,0x49,0x10,0x48,0x8b,0x01,0xff,
+        0x48,0x8b,0x41,0x10,0x48,0x89,0x7,0x48,0x8b,0x49,0x10,0x48,0x8b,0x1,0xff,
     };
     std::array<std::uint8_t, entry.size()> actual_entry{};
     std::array<std::uint8_t, retain.size()+2> actual_retain{};
@@ -186,7 +289,7 @@ AlmanacNativeInterface game_streamline_native_interface() noexcept
         || read_current(nullptr, address, actual_entry) != actual_entry.size() || actual_entry != entry
         || read_current(nullptr, address + 0x6e, actual_retain) != actual_retain.size()
         || !std::ranges::equal(retain, std::span(actual_retain).first(retain.size()))
-        || actual_retain[retain.size()] != 0x50 || actual_retain.back() != 0x08) {
+        || actual_retain[retain.size()] != 0x50 || actual_retain.back() != 0x8) {
         return nullptr;
     }
     return reinterpret_cast<AlmanacNativeInterface>(address);
@@ -256,6 +359,8 @@ struct Owner {
     DWORD controller_user = XUSER_MAX_COUNT;
     ULONGLONG poll_windows_gamepad_after = 0;
     bool windows_gamepad = false;
+    bool keyboard_sampler_reported = false;
+    bool keyboard_press_reported = false;
     bool cursor_requested = false;
     ULONGLONG steam_retry_after = 0;
 };
@@ -331,7 +436,7 @@ void attach_input(Owner& owner) noexcept
             owner.window, std::shared_ptr<AlmanacWindowInput>(owner.menu, &owner.menu->input()),
             native_almanac_window_focus_api(), []() noexcept {
                 log_runtime(RuntimeEvent::keyboard_opened, "keyboard opened the Almanac");
-            });
+            }, host->build != AlmanacGameBuild::steam_27031466);
         owner.input = AlmanacWindowSource::attach(owner.window, std::move(sink), native_almanac_window_api());
         if (owner.input && owner.input->attached()) {
             log_runtime(RuntimeEvent::keyboard_attached, "keyboard attached to game window");
@@ -418,24 +523,66 @@ thread_local Owner* color_creation = nullptr;
 constexpr AlmanacDxgiEntries sdk_callbacks{nullptr, nullptr, sdk_present, sdk_resize, sdk_color_space,
                                            sdk_associate_window};
 
+constexpr bool observes_native_chain_publication(AlmanacGameBuild build) noexcept
+{
+#ifdef PYWEL_ALMANAC_ASSOCIATION_ONLY
+    if (build == AlmanacGameBuild::steam_27031466) return false;
+#endif
+    return almanac_chain_publication_return(build) != 0;
+}
+
+static_assert(observes_native_chain_publication(AlmanacGameBuild::steam_26776744));
+static_assert(window_association_return(AlmanacGameBuild::steam_27031466) == 0x42e6160u);
+#ifdef PYWEL_ALMANAC_ASSOCIATION_ONLY
+static_assert(!observes_native_chain_publication(AlmanacGameBuild::steam_27031466));
+#endif
+
+bool observe_creating_color_chain(Owner& owner) noexcept
+{
+    auto* const chain = read_member<IDXGISwapChain4*>(owner.wrapper, 0xa8);
+    if (!chain) return false;
+    if (owner.creating_color_chain == chain) return true;
+    if (!install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, chain, sdk_callbacks)) {
+        log_runtime(RuntimeEvent::color_observer_refused, "swap-chain color setter observation refused");
+        return false;
+    }
+    owner.creating_color_chain = chain;
+    owner.creating_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    return true;
+}
+
+bool WINAPI native_chain_published(void* wrapper, void* buffers, void* graphics, UINT format, UINT count)
+{
+    const auto caller = call_return(_ReturnAddress());
+    const auto result = almanac_chain_publication_original()(wrapper, buffers, graphics, format, count);
+    const auto error = GetLastError();
+    const auto address = reinterpret_cast<std::uintptr_t>(wrapper);
+    auto* const owner = color_creation;
+    const auto publication = almanac_chain_publication_return(host->build);
+    if (result && owner && publication && caller == publication
+        && address == owner->wrapper && buffers == reinterpret_cast<void*>(address + 0x28)
+        && graphics && graphics == read_member<void*>(address, 0x40)
+        && owner->window == read_member<HWND>(address, 0x8)
+        && observe_creating_color_chain(*owner)) {
+        log_runtime(RuntimeEvent::early_color_observed, "published swap chain reached color observation before window association");
+    }
+    SetLastError(error);
+    return result;
+}
+
 HRESULT STDMETHODCALLTYPE sdk_associate_window(IDXGIFactory2* factory, HWND window, UINT flags)
 {
     const auto caller = call_return(_ReturnAddress());
     const auto result = almanac_dxgi_originals().associate_window(factory, window, flags);
     const auto error = GetLastError();
-    if (auto* owner = color_creation; owner && owner->window == window && caller == 0x40f6460
+    if (auto* owner = color_creation; owner && owner->window == window && caller == window_association_return(host->build)
         && flags == DXGI_MWA_NO_WINDOW_CHANGES && SUCCEEDED(result)) {
         const auto graphics = read_member<std::uint64_t>(owner->wrapper, 0x40);
         if (read_member<IDXGIFactory2*>(graphics, 0x950) == factory) {
             // Every creation branch publishes wrapper+0xa8 before associating
             // the window. The game applies its HDR color space after this call.
             log_runtime(RuntimeEvent::window_observed, "published swap chain reached window association");
-            auto* const chain = read_member<IDXGISwapChain4*>(owner->wrapper, 0xa8);
-            if (chain && install_almanac_dxgi_hook(AlmanacDxgiMethod::set_color_space, chain, sdk_callbacks)) {
-                owner->creating_color_chain = chain;
-            } else {
-                log_runtime(RuntimeEvent::color_observer_refused, "swap-chain color setter observation refused");
-            }
+            observe_creating_color_chain(*owner);
         }
     }
     SetLastError(error);
@@ -495,7 +642,7 @@ bool WINAPI native_create(void* wrapper)
         ~ClearCreation() { host->creating.clear(); }
     } clear;
     const auto address = reinterpret_cast<std::uint64_t>(wrapper);
-    const auto window = read_member<HWND>(address, 0x08);
+    const auto window = read_member<HWND>(address, 0x8);
     const auto window_thread = qualified_window_thread(window);
     const auto prior = host->active.load();
     if (!window_thread || !host->next_ticket || (prior && prior->window != window)) {
@@ -547,6 +694,31 @@ bool WINAPI native_create(void* wrapper)
             ? result.binding_failure : "native creation returned success but chain binding was refused");
     }
     return result.native_result;
+}
+
+void poll_keyboard_shortcut(Owner& owner) noexcept
+{
+    if (host->build != AlmanacGameBuild::steam_27031466 || !owner.input || !owner.input->attached()) return;
+    const auto error = GetLastError();
+    const auto key_down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+    bool foreground = GetForegroundWindow() == owner.window;
+    bool letter = false, modifiers = false, alt = false;
+    if (foreground) {
+        letter = key_down('L');
+        modifiers = key_down(VK_CONTROL) && key_down(VK_SHIFT);
+        alt = key_down(VK_MENU);
+        foreground = GetForegroundWindow() == owner.window;
+    }
+    const auto event = owner.menu->input().sample_keyboard_shortcut(
+        reinterpret_cast<std::uint64_t>(owner.window), foreground, letter, modifiers, alt);
+    if (event == AlmanacShortcutEvent::armed && !std::exchange(owner.keyboard_sampler_reported, true)) {
+        write_runtime_log("keyboard shortcut sampler armed for the foreground game window");
+    } else if (event == AlmanacShortcutEvent::pressed && !std::exchange(owner.keyboard_press_reported, true)) {
+        write_runtime_log("keyboard shortcut sampler observed Ctrl+Shift+L press");
+    } else if (event == AlmanacShortcutEvent::opened) {
+        log_runtime(RuntimeEvent::keyboard_opened, "keyboard opened the Almanac");
+    }
+    SetLastError(error);
 }
 
 void poll_controller(Owner& owner) noexcept
@@ -630,6 +802,7 @@ void WINAPI native_present(void* wrapper, const void* fence)
     if (lock.owns_lock() && !owner->retired) {
         if (owner->menu->input().renderer_ready()) {
             request_input(*owner);
+            poll_keyboard_shortcut(*owner);
             poll_controller(*owner);
             const auto now = GetTickCount64();
             if (now >= owner->steam_retry_after) {
@@ -724,11 +897,77 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
     if (scope && scope->kind == WrapperCall::present && receiver == scope->owner.chain) {
         auto& owner = scope->owner;
         const bool visible = owner.menu->input().visible();
+        if (host->build == AlmanacGameBuild::steam_27031466) {
+            const auto status_error = GetLastError();
+            drain_diagnostics();
+#ifdef PYWEL_LIVE_SEASONS
+            const auto field_status = native_field_clock_status();
+            if (host->logged_field_status.exchange(field_status, std::memory_order_relaxed) != field_status
+                && host->field_status_reports.fetch_add(1, std::memory_order_relaxed) < 64)
+                write_runtime_log(field_status);
+#endif
+#ifdef PYWEL_NAS_WATER_LIVE
+            const auto collision_status = nas_water_collision_status();
+            if (host->logged_collision_status.exchange(collision_status, std::memory_order_relaxed) != collision_status
+                && host->collision_status_reports.fetch_add(1, std::memory_order_relaxed) < 64)
+                write_runtime_log(collision_status);
+#endif
+            SetLastError(status_error);
+            const auto witnessed = nas_resident_witnesses.load(std::memory_order_relaxed);
+            const auto logged = host->logged_resident_witnesses.load(std::memory_order_relaxed);
+            if (witnessed & ~logged) {
+                const auto saved_error = GetLastError();
+                auto pending = witnessed & ~host->logged_resident_witnesses.fetch_or(witnessed, std::memory_order_relaxed);
+                for (; pending; pending &= pending - 1) {
+                    write_runtime_log(nas_resident_witness_messages[static_cast<std::size_t>(std::countr_zero(pending))]);
+                }
+                SetLastError(saved_error);
+            }
+        }
+#ifdef PYWEL_SEASONAL_PRECIPITATION
+        if (seasonal_precipitation_active())
+            log_runtime(RuntimeEvent::seasonal_precipitation_ready, "Seasonal rain and snow effect routes active");
+        if (seasonal_snow_effect_sampled())
+            log_runtime(RuntimeEvent::seasonal_snow_effect_sampled, "Stock snow effect sampled climate-cooled precipitation");
+#endif
 #ifdef PYWEL_REGIONAL_SNOW
+#ifdef PYWEL_TERRAIN_ROUTE
+        if (host->build == AlmanacGameBuild::steam_27031466 && rva == 0x40f6b0e
+            && !(flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT))) {
+            const auto error = GetLastError();
+            const std::unique_lock lock(owner.lifetime, std::try_to_lock);
+            FrameCopy current;
+            if (lock.owns_lock() && !owner.retired && current.refresh(owner.wrapper)
+                && value_at<IDXGISwapChain4*>(current.wrapper, 0xa8) == receiver
+                && value_at<HWND>(current.wrapper, 0x8) == owner.window
+                && current.queue_owner == owner.binding.queue_owner) {
+                auto* queue = value_at<ID3D12CommandQueue*>(current.queue, 0x3e8);
+                if (queue == value_at<ID3D12CommandQueue*>(owner.binding.queue, 0x3e8))
+                    advance_nas_refresh_at_present(queue);
+            }
+            SetLastError(error);
+        }
+#endif
         if (nas_snow_copy_recorded())
             log_runtime(RuntimeEvent::terrain_snow_copy, "Nas terrain snow copy recorded on game command list");
         if (nas_snow_shader_refresh_recorded())
             log_runtime(RuntimeEvent::terrain_shader_refresh, "Nas terrain snow recorded before transition to shader read");
+        const auto reported_revision = host->logged_terrain_revision.load(std::memory_order_relaxed);
+        if (const auto copy = current_nas_snow_copy(reported_revision); copy
+            && host->logged_terrain_revision.exchange(copy->revision, std::memory_order_relaxed) != copy->revision) {
+            char detail[108]{};
+            std::snprintf(detail, sizeof(detail), "Nas resident terrain copy recorded for calendar revision %llu",
+                static_cast<unsigned long long>(copy->revision));
+            write_runtime_log(detail);
+        }
+        const auto reported_player_revision = host->logged_player_terrain_revision.load(std::memory_order_relaxed);
+        if (const auto copy = current_nas_player_snow_copy(reported_player_revision); copy
+            && host->logged_player_terrain_revision.exchange(copy->revision, std::memory_order_relaxed) != copy->revision) {
+            char detail[108]{};
+            std::snprintf(detail, sizeof(detail), "Nas player-cell terrain copy recorded for calendar revision %llu",
+                static_cast<unsigned long long>(copy->revision));
+            write_runtime_log(detail);
+        }
         constexpr auto first = static_cast<unsigned>(RuntimeEvent::terrain_window_first);
         const unsigned logged = host ? static_cast<unsigned>(host->logged.load(std::memory_order_relaxed) >> first) : ~0u;
         const auto pending = nas_snow_cadence_reports() & ~logged;
@@ -743,27 +982,36 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
         }
 #endif
 #ifdef PYWEL_NAS_WATER_LIVE
-        const auto* resources = published_climate_catalog();
-#ifdef PYWEL_NAS_FISHING
-        if (resources) {
-            const auto events = resources->fishing_events();
-            if (events & NasWaterResources::resident_rod)
-                log_runtime(RuntimeEvent::resident_rod, "Shipyard resident rod candidate observed during winter ice");
-            if (events & NasWaterResources::resident_veto)
-                log_runtime(RuntimeEvent::resident_veto, "Nas ice declined a resident rod candidate");
-            if (events & NasWaterResources::resident_route_veto)
-                log_runtime(RuntimeEvent::resident_route_veto, "Nas ice declined a resident rod candidate on the inland route");
-            if (events & NasWaterResources::resident_rod_only_veto)
-                log_runtime(RuntimeEvent::resident_rod_only_veto, "Nas ice declined a resident rod candidate on a schedule with only a rod point");
-            if (events & NasWaterResources::placement_rod)
-                log_runtime(RuntimeEvent::placement_rod, "Shipyard row containing a rod considered for placement during winter ice");
-            if (events & NasWaterResources::placement_veto)
-                log_runtime(RuntimeEvent::placement_veto, "Nas ice declined a new fishing placement");
-        }
-#endif
-        if (resources && resources->startup_ice_mode()) {
+        if (const auto* resources = published_climate_catalog()) {
+            const auto river = observed_nas_resident_river();
+            if (river) {
+                const auto cover = static_cast<int>(*river);
+                if (host->logged_river.exchange(cover, std::memory_order_relaxed) != cover) {
+                    constexpr std::array names{"Off", "Thin", "Thick", "Solid"};
+                    char detail[88]{};
+                    std::snprintf(detail, sizeof(detail), "Nas resident river observed %s at authored height", names[static_cast<std::size_t>(cover)]);
+                    write_runtime_log(detail);
+                }
+            }
+            const auto curtain = resources->observed_curtain_state();
+            if (curtain > 0 && host->logged_curtain.exchange(curtain, std::memory_order_relaxed) != curtain)
+                write_runtime_log(curtain == 2 ? "Nas resident waterfall selected the frozen curtain"
+                                              : "Nas resident waterfall selected the flowing curtain");
+            const auto shader_opens = resources->ice_shader_opens();
+            if (shader_opens != host->logged_ice_shader_opens.load(std::memory_order_relaxed)) {
+                auto unlogged_shaders = shader_opens & ~host->logged_ice_shader_opens.fetch_or(shader_opens, std::memory_order_relaxed);
+                while (unlogged_shaders) {
+                    const auto& shader = nas_ice_shader_paths[static_cast<std::size_t>(std::countr_zero(unlogged_shaders))];
+                    char detail[144]{};
+                    std::snprintf(detail, sizeof(detail), "Ice shader archive request 0763a267_ae02ac2c_%.*s (%s)",
+                        static_cast<int>(shader.suffix.size()), shader.suffix.data(),
+                        shader.retained ? "retained path" : "other stock permutation");
+                    write_runtime_log(detail);
+                    unlogged_shaders &= unlogged_shaders - 1;
+                }
+            }
             const auto requests = resources->startup_requests();
-            log_runtime(RuntimeEvent::river_wait, "Nas authored ice route active");
+            if (resources->startup_ice_mode()) log_runtime(RuntimeEvent::river_wait, "Nas authored ice route active");
             if (requests & NasWaterResources::authored_surface)
                 log_runtime(RuntimeEvent::river_surface, "Nas authored river surface requested");
             if (requests & NasWaterResources::geometry)
@@ -774,6 +1022,50 @@ HRESULT STDMETHODCALLTYPE sdk_present(IDXGISwapChain4* receiver, UINT interval, 
                 log_runtime(RuntimeEvent::river_surface_file, "Nas ice surface physical filename resolved");
             if (requests & NasWaterResources::stock_collision)
                 log_runtime(RuntimeEvent::river_stock_collision, "Nas stock collision metadata requested and forwarded");
+            if (requests & NasWaterResources::waterfall_effect)
+                log_runtime(RuntimeEvent::waterfall_effect, "Nas stock waterfall effect routed to frozen variant");
+            if (requests & NasWaterResources::waterfall_file)
+                log_runtime(RuntimeEvent::waterfall_file, "Nas frozen waterfall physical filename resolved");
+            if (requests & NasWaterResources::scene_init)
+                log_runtime(RuntimeEvent::scene_init, "Native scene initializer observed with the Nas catalog active");
+            if (requests & NasWaterResources::curtain_placement)
+                log_runtime(RuntimeEvent::curtain_placement, "Nas 20 m waterfall placement observed at its authored height");
+            if (requests & NasWaterResources::curtain_original)
+                log_runtime(RuntimeEvent::curtain_original, "Nas waterfall scene contained the original typed curtain effect");
+            if (requests & NasWaterResources::curtain_owned)
+                log_runtime(RuntimeEvent::curtain_owned, "Nas waterfall scene and collection verified on the native update");
+            if (requests & NasWaterResources::curtain_flowing_ready)
+                log_runtime(RuntimeEvent::curtain_flowing_ready, "Nas flowing waterfall prefab is ready");
+            if (requests & NasWaterResources::curtain_frozen_ready)
+                log_runtime(RuntimeEvent::curtain_frozen_ready, "Nas frozen waterfall prefab is ready");
+            if (requests & NasWaterResources::curtain_ripples_owned)
+                log_runtime(RuntimeEvent::curtain_ripples_owned, "Nas waterfall owns both authored lip ripple placements");
+            if ((requests & NasWaterResources::curtain_spray_meshes_observed)
+                && !host->logged_spray_meshes.exchange(true, std::memory_order_relaxed)) {
+                write_runtime_log("Nas waterfall observed its two placed spray trigger meshes below the lip Effects");
+            }
+            if ((requests & NasWaterResources::curtain_west_contact_observed)
+                && !host->logged_west_contact_meshes.exchange(true, std::memory_order_relaxed)) {
+                write_runtime_log("Nas west waterfall observed its two placed main contact meshes at UID 411");
+            }
+            if (requests & NasWaterResources::curtain_ripples_inactive)
+                log_runtime(RuntimeEvent::curtain_ripples_inactive, "Both authored Nas waterfall lip Effects are inactive in frozen mode");
+            if (requests & NasWaterResources::curtain_ripple_412_resumed)
+                log_runtime(RuntimeEvent::curtain_ripple_412_resumed, "Nas waterfall lip Effect UID 412 is ready after an owned thaw Start");
+            if (requests & NasWaterResources::curtain_ripple_465_resumed)
+                log_runtime(RuntimeEvent::curtain_ripple_465_resumed, "Nas waterfall lip Effect UID 465 is ready after an owned thaw Start");
+            if (requests & NasWaterResources::wardrobe_winter_request)
+                log_runtime(RuntimeEvent::wardrobe_winter_request, "An NPC appearance request selected a private Winter outfit");
+            if (requests & NasWaterResources::wardrobe_summer_stock)
+                log_runtime(RuntimeEvent::wardrobe_summer_stock, "A known NPC appearance request forwarded stock clothing in Summer");
+            if (requests & NasWaterResources::wardrobe_filename)
+                log_runtime(RuntimeEvent::wardrobe_filename, "The reader returned a private seasonal NPC appearance filename");
+            if (requests & NasWaterResources::angler_bank_veto)
+                log_runtime(RuntimeEvent::angler_bank_veto, "Winter ice blocked a qualified Nas bank fishing assignment");
+            if (requests & NasWaterResources::angler_route_veto)
+                log_runtime(RuntimeEvent::angler_route_veto, "Winter ice blocked a Nas fishing assignment on the qualified inland route");
+            if (requests & NasWaterResources::angler_placement_veto)
+                log_runtime(RuntimeEvent::angler_placement_veto, "Winter ice blocked a new Nas fishing placement");
         }
 #endif
         if (visible) {
@@ -1076,6 +1368,23 @@ std::span<const std::byte> shader(HMODULE plugin, WORD id) noexcept
 
 }  // namespace
 
+void report_almanac_status(AlmanacStatusArea area, std::wstring_view text) noexcept
+{
+    constexpr std::array names{"calendar", "waterfall", "river"};
+    const auto index = static_cast<std::size_t>(area);
+    if (index >= names.size() || text.empty() || text.size() > 256) return;
+    const auto saved_error = GetLastError();
+    std::array<char, 768> encoded{};
+    const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), encoded.data(), static_cast<int>(encoded.size()), nullptr, nullptr);
+    if (length > 0) {
+        char detail[832]{};
+        std::snprintf(detail, sizeof(detail), "Almanac status [%s]: %.*s", names[index], length, encoded.data());
+        write_runtime_log(detail);
+    }
+    SetLastError(saved_error);
+}
+
 void report_almanac_draw_failure(const char* step, std::int32_t result) noexcept
 {
     char line[112]{};
@@ -1102,6 +1411,14 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin, AlmanacGameBuild bui
         return AlmanacNativeHookState::refused;
     }
     host = new (std::nothrow) Host{plugin, base, code, attach_message, build};
+    if (host) {
+        nas_diagnostics::clock(diagnostic_tick, diagnostic_thread);
+        char trace_start[160]{};
+        std::snprintf(trace_start,sizeof(trace_start),
+            "Nas trace schema=1 capacity=512 periodic_ms=5000 image=%llx health=started",
+            static_cast<unsigned long long>(base));
+        write_runtime_log(trace_start);
+    }
     if (!host) {
         return AlmanacNativeHookState::refused;
     }
@@ -1111,6 +1428,17 @@ AlmanacNativeHookState start_native_almanac(HMODULE plugin, AlmanacGameBuild bui
         delete host;
         host = nullptr;
     } else if (state == AlmanacNativeHookState::installed) {
+#ifdef PYWEL_ALMANAC_DIRECT2D
+        if (observes_native_chain_publication(build)
+            && !install_almanac_chain_publication_hook(native_chain_published, build)) {
+            log_runtime(RuntimeEvent::early_color_refused, "pre-association color observation entry refused");
+        }
+#ifdef PYWEL_ALMANAC_ASSOCIATION_ONLY
+        if (build == AlmanacGameBuild::steam_27031466) {
+            write_runtime_log("color observation waits for stock window association");
+        }
+#endif
+#endif
         if (install_window_capture()) {
             log_runtime(RuntimeEvent::window_capture, "game keyboard polling and cursor imports attached");
         } else {

@@ -307,6 +307,31 @@ constexpr DiskDigest current_almanac_profile{
     0x97, 0x56, 0x96, 0x67, 0x15, 0x13, 0x0c, 0xcd, 0x8d, 0x90, 0x95, 0x54, 0xc8, 0xb7, 0x74, 0x14,
 };
 
+constexpr std::array patch_206_almanac_windows{
+    DiskWindow{0x632f968, 152, 0x6330568},
+    DiskWindow{0x62cc9f0, 64, 0x62cd5f0},
+    DiskWindow{0x3d8a100, 38, 0x3d8ad00},
+    DiskWindow{0x3d8a130, 37, 0x3d8ad30},
+    DiskWindow{0x3d5dcc0, 116, 0x3d5e8c0},
+    DiskWindow{0x42e4bd0, 608, 0x42e57d0},
+    DiskWindow{0x42e50b0, 979, 0x42e5cb0},
+    DiskWindow{0x42e5483, 1017, 0x42e6083},
+    DiskWindow{0x632fd48, 16, 0x6330948},
+    DiskWindow{0x42e49b0, 36, 0x42e55b0},
+    DiskWindow{0x42e5880, 588, 0x42e6480},
+    DiskWindow{0x3db302c, 25, 0x3db3c2c},
+    DiskWindow{0x42e5ad0, 607, 0x42e66d0},
+    DiskWindow{0x3295747, 72, 0x3296347},
+    DiskWindow{0x3d8a160, 15, 0x3d8ad60},
+
+};
+constexpr DiskDigest patch_206_almanac_header{
+    0xb2,0x40,0xff,0xd2,0x9b,0x69,0x8f,0x53,0x44,0x6e,0x68,0xb7,0x9b,0x54,0x71,0x59,0x37,0x79,0xe,0xb9,0x2e,0xae,0xbb,0x30,0xbf,0xa9,0xf9,0x76,0x33,0x5d,0x7,0x82
+};
+constexpr DiskDigest patch_206_almanac_profile{
+    0xe5,0xc4,0xcf,0x55,0x7f,0x52,0x69,0x37,0xb6,0x78,0x39,0x2,0xd,0x6f,0x3b,0xf0,0x37,0x4,0xf6,0x45,0xc7,0x47,0x2,0xb3,0x9c,0xfe,0x66,0xef,0x29,0xa6,0xb8,0xcb
+};
+
 struct AlmanacImageProfile {
     AlmanacGameBuild build;
     std::streamoff disk_size;
@@ -324,6 +349,10 @@ constexpr std::array updated_almanac_profiles{
     AlmanacImageProfile{AlmanacGameBuild::steam_26776744, 326610840,
         current_almanac_windows, current_almanac_header, current_almanac_profile,
         0x7acb000, 0x137da7fc, "Steam 26776744 Almanac disk profile matched"},
+    // Natural deferred-loader continuation witnessed on this exact private image.
+    AlmanacImageProfile{AlmanacGameBuild::steam_27031466, 333369752,
+        patch_206_almanac_windows, patch_206_almanac_header, patch_206_almanac_profile,
+        0xcc96357, 0xcc96358, "Steam 27031466 Almanac disk profile matched"},
 };
 
 // Relocation-free code and name windows from the locally audited 9.7.4 proxy.
@@ -822,6 +851,20 @@ bool matches_almanac_startup(const StartupLoaderRoute& route, std::span<void* co
     return caller == game_base + 0x87e48e1;
 }
 
+bool matches_27031466_startup_site(std::uint64_t game_base, NativeRangeReader read, void* context) noexcept
+{
+    // This admits only the witnessed deferred-loader call for installing guarded
+    // callbacks. Game operations still require their own natural phase and owners.
+    constexpr std::uint32_t site = 0xcc96326;
+    constexpr std::array<std::uint8_t, 48> expected{0x48,0x8d,0xa4,0x24,0xf8,0xff,0xff,0xff,0x48,0x83,0xc4,0xf8,0x48,0x89,0x34,0x24,0x48,0x31,0xf6,0x48,0xb,0x35,0x17,0x0,0x1a,0xfb,0x48,0x81,0xc6,0xa4,0x9d,0x13,0xfb,0x48,0x89,0xb4,0x24,0x8,0x0,0x0,0x0,0x5e,0xff,0x25,0x1a,0xd,0x37,0x7};
+    std::array<std::uint8_t, expected.size()> actual{};
+    std::array<std::uint8_t, 8> operand{};
+    return game_base == pinned_image_base && read
+        && read(context, game_base + site, actual) == actual.size() && actual == expected
+        && read(context, game_base + 0x7e36357, operand) == operand.size()
+        && native_bytes::value_at<std::uint64_t>(operand, 0) == game_base + 0xcc96357 + 82600540;
+}
+
 std::string describe_current_startup_witness(std::span<void* const> frames, const void* direct_caller,
                                              bool* qualified_almanac_startup, AlmanacGameBuild build)
 {
@@ -852,6 +895,10 @@ std::string describe_current_startup_witness(std::span<void* const> frames, cons
                 == sizeof(origin) && origin.AllocationBase == game && origin.State == MEM_COMMIT
                 && origin.Type == MEM_IMAGE && !(origin.Protect & PAGE_GUARD)
                 && (origin.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+        }
+        if (*qualified_almanac_startup && build == AlmanacGameBuild::steam_27031466) {
+            *qualified_almanac_startup = matches_27031466_startup_site(
+                reinterpret_cast<std::uint64_t>(game), read_current_image, game);
         }
     }
     const auto append_frame = [&](const void* frame) {

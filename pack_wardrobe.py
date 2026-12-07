@@ -3,7 +3,6 @@ from collections import defaultdict
 from hashlib import sha256
 import argparse
 import json
-import re
 from pathlib import Path
 import struct
 from zipfile import ZipFile
@@ -21,29 +20,21 @@ def pack_wardrobe(archive):
             identity = LOOK.fullmatch(path)
             if not identity or identity[1] == "north" or season in outfits[path]:
                 raise ValueError(f"Invalid or duplicate wardrobe assignment for {path}")
-            origin = row.get("source", "")
-            donor = b""
-            if origin not in ("", "cloak", "layered", "protected child cloak"):
-                if season != 8 or not re.fullmatch(rf"cd_{identity[2]}_north_[a-z0-9_]+\.app_xml", origin):
-                    raise ValueError(f"Invalid northern wardrobe source for {path}")
-                donor = origin.encode("ascii")
-                if len(donor) > 255:
-                    raise ValueError("Wardrobe source name too long")
-            outfits[path][season] = (row["variant_sha256"], donor)
+            outfits[path][season] = row["variant_sha256"]
         records = []
         for path, variants in sorted(outfits.items()):
             masks = defaultdict(int)
-            for bit, key in variants.items():
-                masks[key] |= bit
+            for bit, digest in variants.items():
+                masks[digest] |= bit
             name = path.encode("ascii")
-            for (digest, donor), mask in sorted(masks.items()):
+            for digest, mask in sorted(masks.items()):
                 if len(digest) != 64:
                     raise ValueError("Invalid outfit identity")
                 xml = source.read("outfits/" + digest)
                 if not xml or sha256(xml).hexdigest() != digest:
                     raise ValueError(f"Invalid outfit contents for {path}")
-                records.append(struct.pack("<HBIB", len(name), mask, len(xml), len(donor)) + name + donor + xml)
-    return b"PWGAR002" + struct.pack("<I", len(records)) + b"".join(records)
+                records.append(struct.pack("<HBI", len(name), mask, len(xml)) + name + xml)
+    return b"PWGAR001" + struct.pack("<I", len(records)) + b"".join(records)
 
 
 if __name__ == "__main__":

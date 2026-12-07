@@ -20,6 +20,8 @@ struct NativeNasWaterRemovalSites {
     std::uint32_t scene_table, collection_table, core_table;
     std::uint32_t guard, enter, leave, enter_import, leave_import;
     const NativeNasWaterLayout& queue;
+    std::uint32_t manager_offset = 0xf40;
+    std::uint32_t context_offset = 0xf50;
 };
 
 inline constexpr NativeNasWaterRemovalSites nas_water_retained_removal{
@@ -32,6 +34,14 @@ inline constexpr NativeNasWaterRemovalSites nas_water_26776744_removal{
     0x3e78ec0, 0x3e71aeb, 0x422000, 0x396aa90, 0x3ec6940,
     0x598e650, 0x616c730, 0x616eeb0,
     0x7227b48, 0x1595220, 0x1595230, 0x5618218, 0x5618220, nas_water_26776744_layout,
+};
+// The stock consumer still uses Collection +0x58 and Context +0x38.
+// Build 27031466 moved the manager and context fields in their Core.
+inline constexpr NativeNasWaterRemovalSites nas_water_27031466_removal{
+    0x3fdb7b0, 0x3fd42cb, 0x431220, 0x3ac76e0, 0x4029b60,
+    0x5b1c038, 0x62f94f0, 0x62fbcf8,
+    0x73cd0a8, 0x161d0a0, 0x161d0b0, 0x57a5218, 0x57a5220, nas_water_27031466_layout,
+    0xf18, 0xf28,
 };
 
 bool matches_nas_water_removal_image(
@@ -82,6 +92,10 @@ public:
     bool quarantined() const noexcept { return quarantined_; }
 
 private:
+    friend class NativeNasWaterRetirement;
+    bool reset_completed(const Phase& phase) noexcept;
+    bool reset_released(const Phase& phase) noexcept;
+
     bool matches(const Phase& phase, const water_scene_lease::Lease& source,
                  const water_scene_graph::Owner& collection, NativeRangeReader read, void* context) const;
 

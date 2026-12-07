@@ -56,7 +56,10 @@ bool matches_nas_water_retirement_image(
     constexpr std::array<std::uint8_t, 16> destroy{
         0x44,0x89,0x4c,0x24,0x20,0x44,0x89,0x44,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,
     };
-    constexpr std::array<std::uint8_t, 6> cleanup_call{0xff,0x90,0xb8,3,0,0};
+    const std::array<std::uint8_t, 6> cleanup_call{
+        0xff, 0x90, static_cast<std::uint8_t>(sites.cleanup_slot),
+        static_cast<std::uint8_t>(sites.cleanup_slot >> 8), 0, 0,
+    };
     const auto jump = [](std::uintptr_t entry, std::uintptr_t body) {
         const auto relative = static_cast<std::uint32_t>(body - entry - 5);
         return std::array<std::uint8_t, 5>{0xe9, static_cast<std::uint8_t>(relative),
@@ -70,8 +73,8 @@ bool matches_nas_water_retirement_image(
         && read.matches(image + sites.cold_body, sites.cold_prefix)
         && read.matches(image + sites.summer_body, sites.summer_prefix)
         && read.matches(image + sites.cleanup_return - cleanup_call.size(), cleanup_call)
-        && read.matches(image + sites.cold_table + 0x3b8, image + sites.cold_entry)
-        && read.matches(image + sites.summer_table + 0x3b8, image + sites.summer_entry)
+        && read.matches(image + sites.cold_table + sites.cleanup_slot, image + sites.cold_entry)
+        && read.matches(image + sites.summer_table + sites.cleanup_slot, image + sites.summer_entry)
         && read.matches(image + sites.cold_entry, jump(sites.cold_entry, sites.cold_body))
         && read.matches(image + sites.summer_entry, jump(sites.summer_entry, sites.summer_body));
 }
@@ -98,8 +101,8 @@ bool NativeNasWaterRetirement::prepare(
     const Api& api, const Context& context, const water_scene_lease::Lease& source,
     const water_scene_graph::Owner& collection, NativeRangeReader provider, void* opaque)
 {
-    const auto& sites = api.journal.cleanupCallerRva == nas_water_26776744_retirement.cleanup_return
-        ? nas_water_26776744_retirement : nas_water_retained_retirement;
+    if (!api.sites) return false;
+    const auto& sites = *api.sites;
     if (origin() != Origin::none || removal_.attempted() || !context.phase.Same(context.phase)
         || context.observerThread != context.phase.thread || context.epoch != context.phase.generation
         || api.journal.coldLayout != water_cold_tokens::Layout::SingleToken20405
@@ -123,7 +126,8 @@ bool NativeNasWaterRetirement::prepare(
         constexpr water_retirement::Limits limits{nas_water_retirement_token_limit, nas_water_retirement_token_limit, 1024, {}};
         water_scene_walk::Graph graph;
         if (!api.journal.current(lineage, context)
-            || !water_scene_walk::Inspect(scene, api.journal.sceneVt, api.journal.meshVt, false, read, graph, limits.graph)
+            || !water_scene_walk::Inspect(scene, api.journal.sceneVt, api.journal.meshVt, false, read, graph,
+                                         limits.graph, api.journal.sceneLayout)
             || !journal_.Arm(api.journal, lineage, graph, limits)) {
             return false;
         }
@@ -209,6 +213,18 @@ bool NativeNasWaterRetirement::finish(const Context& context)
     return true;
 }
 
+bool NativeNasWaterRetirement::reset_requested_completion(const Context& context)
+{
+    const auto status = journal_.Status();
+    if (tracking() || status.armed || status.inOwner || origin() != Origin::requested
+        || !removal_.reset_completed(context.phase)) {
+        return false;
+    }
+    cleanup_return_.store(0, std::memory_order_relaxed);
+    origin_.store(Origin::none, std::memory_order_release);
+    return true;
+}
+
 bool NativeNasWaterRetirement::release_before_shutdown(const Context& context)
 {
     // The host has closed publication and drained all plugin observers.
@@ -216,10 +232,10 @@ bool NativeNasWaterRetirement::release_before_shutdown(const Context& context)
     if (removal_.quarantined() || (removal_.owned() && !removal_.release(context.phase))) {
         return false;
     }
-    if (tracking()) {
-        journal_.Abort(context.world, context.epoch);
-        tracked_scene_.store(0, std::memory_order_release);
-    }
+    if (!journal_.DiscardDrained(context) || !removal_.reset_released(context.phase)) return false;
+    tracked_scene_.store(0, std::memory_order_release);
+    cleanup_return_.store(0, std::memory_order_relaxed);
+    origin_.store(Origin::none, std::memory_order_release);
     return true;
 }
 

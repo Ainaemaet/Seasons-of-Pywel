@@ -1,7 +1,12 @@
 #include "bootstrap_windows.hpp"
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -456,7 +461,8 @@ void verify_mapped_almanac(const std::filesystem::path& file,
         fixture.reads = 0;
         return pywel::inspect_almanac_image(pinned_base, read_mapped_fixture, &fixture, build);
     };
-    require(fixture.ranges.size() == (updated ? 15u : 14u) && verify() == LoadedImageStatus::matching_profile
+    const auto expected_ranges = build == pywel::AlmanacGameBuild::steam_27031466 ? 16u : updated ? 15u : 14u;
+    require(fixture.ranges.size() == expected_ranges && verify() == LoadedImageStatus::matching_profile
             && fixture.reads == fixture.ranges.size(), "exact Almanac route was refused");
     const auto other = updated ? pywel::AlmanacGameBuild::steam_26480954 : pywel::AlmanacGameBuild::steam_26636972;
     require(pywel::inspect_almanac_image(pinned_base, read_mapped_fixture, &fixture, other)
@@ -481,6 +487,40 @@ void verify_mapped_almanac(const std::filesystem::path& file,
     require(pywel::inspect_current_almanac_image(build) != LoadedImageStatus::matching_profile,
             "test executable was admitted as the loaded Almanac host");
     std::cout << "Mapped Almanac route verified with " << fixture.ranges.size() << " copied ranges and per-range refusal\n";
+}
+
+// Check the actual Windows RVA view without starting the game or its loader.
+void verify_nonexecuting_almanac_map(const wchar_t* path, pywel::AlmanacGameBuild build)
+{
+    const auto file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    require(file != INVALID_HANDLE_VALUE, "could not open the 2.06 executable");
+    const auto mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr);
+    CloseHandle(file);
+    require(mapping != nullptr, "could not create a nonexecuting 2.06 image map");
+    auto* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mapping);
+    require(view != nullptr, "could not read the mapped 2.06 image");
+
+    const auto read = +[](void* image, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
+        if (address < pinned_base) return std::size_t{0};
+        const auto* bytes = static_cast<const std::uint8_t*>(image) + (address - pinned_base);
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(bytes, &info, sizeof(info)) != sizeof(info) || info.AllocationBase != image
+            || info.State != MEM_COMMIT || info.Protect != PAGE_READONLY) {
+            return std::size_t{0};
+        }
+        const auto start = reinterpret_cast<std::uintptr_t>(bytes);
+        const auto base = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+        if (start < base || start - base > info.RegionSize || out.size() > info.RegionSize - (start - base)) {
+            return std::size_t{0};
+        }
+        std::memcpy(out.data(), bytes, out.size());
+        return out.size();
+    };
+    const auto status = pywel::inspect_almanac_image(pinned_base, read, view, build);
+    UnmapViewOfFile(view);
+    require(status == pywel::LoadedImageStatus::matching_profile, "2.06 Windows image view differed from its profile");
+    std::cout << "2.06 exact Windows image view passed without execution\n";
 }
 
 }  // namespace
@@ -510,8 +550,55 @@ try {
         verify_mapped_almanac(argv[3], expected);
         return 0;
     }
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--206-almanac") {
+        constexpr auto build = pywel::AlmanacGameBuild::steam_27031466;
+        require(pywel::inspect_updated_almanac_file(argv[2]) == build, "2.06 Almanac disk profile was refused");
+        require(pywel::inspect_game_file(argv[2]) != pywel::HostStatus::matching_disk_profile,
+                "2.06 was admitted to the legacy native world routes");
+        const pywel::StartupLoaderRoute route{"GetCommandLineW", 1};
+        const std::array frames{static_cast<void*>(nullptr), reinterpret_cast<void*>(pinned_base + 0xf34cc4c)};
+        const std::array disk_candidate{
+            static_cast<void*>(nullptr), reinterpret_cast<void*>(pinned_base + 0x12add4d1)
+        };
+        require(!pywel::matches_almanac_startup(route, frames, pinned_base, build),
+                "2.06 startup admitted the old build's caller");
+        const std::array witnessed{
+            static_cast<void*>(nullptr), reinterpret_cast<void*>(pinned_base + 0xaaa7745)
+        };
+        require(pywel::matches_almanac_startup(route, witnessed, pinned_base, build),
+                "2.06 startup refused the actual witnessed caller");
+        for (const auto neighbor : {0xaaa7744, 0xaaa7746}) {
+            auto wrong = witnessed;
+            wrong.back() = reinterpret_cast<void*>(pinned_base + neighbor);
+            require(!pywel::matches_almanac_startup(route, wrong, pinned_base, build),
+                    "2.06 startup accepted a neighbor of the witnessed caller");
+        }
+        auto fixture = load_mapped_fixture(argv[4]);
+        const auto verify_site = [&] {
+            return pywel::matches_27031466_startup_site(pinned_base, read_mapped_fixture, &fixture);
+        };
+        auto entry = std::ranges::find(fixture.ranges, 0xaaa772bu, &MappedRange::rva);
+        require(entry != fixture.ranges.end() && verify_site(), "2.06 mapped caller bytes refused");
+        for (auto& byte : entry->bytes) {
+            byte ^= std::uint8_t{1};
+            require(!verify_site(), "2.06 startup admitted changed caller bytes");
+            byte ^= std::uint8_t{1};
+        }
+        fixture.ranges.erase(entry);
+        require(!verify_site(), "2.06 startup admitted missing caller bytes");
+        std::cout << "Exact witnessed 2.06 startup and changed caller refusals passed.\n";
+        require(!pywel::matches_almanac_startup(route, disk_candidate, pinned_base, build),
+                "static 2.06 caller candidate admitted writable features");
+        verify_mapped_almanac(argv[3], build);
+        verify_nonexecuting_almanac_map(argv[2], build);
+        return 0;
+    }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--previous-almanac-mapped") {
         verify_mapped_almanac(argv[2], pywel::AlmanacGameBuild::steam_26636972);
+        return 0;
+    }
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--26776744-almanac-mapped") {
+        verify_mapped_almanac(argv[2], pywel::AlmanacGameBuild::steam_26776744);
         return 0;
     }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--loader-mapped") {
@@ -547,6 +634,7 @@ try {
                      "   or: test_bootstrap --almanac-mapped <copied Almanac image fixture>\n"
                      "   or: test_bootstrap --updated-almanac <game executable> <copied updated Almanac fixture>\n"
                      "   or: test_bootstrap --current-almanac <game executable> <copied current Almanac fixture>\n"
+                     "   or: test_bootstrap --206-almanac <game executable> <copied patch fixture>\n"
                      "   or: test_bootstrap --previous-almanac-mapped <copied updated Almanac fixture>\n"
                      "   or: test_bootstrap --loader-mapped <copied proxy image fixture>\n"
                      "   or: test_bootstrap --updated-loader <copied updated proxy image fixture>\n"

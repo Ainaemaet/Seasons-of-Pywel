@@ -46,7 +46,7 @@ struct FrameFixture {
 
     FrameFixture()
     {
-        put(wrapper, 0x08, window);
+        put(wrapper, 0x8, window);
         put(wrapper, 0x38, queue_owner_address);
         put(wrapper, 0x40, graphics_owner_address);
         put(wrapper, 0xa8, chain4);
@@ -122,9 +122,9 @@ void check_frame_owner()
     wrong_present = present;
     wrong_present.frame.chain.generation++;
     require(!owner.matches_present(wrong_present), "uncaptured generation admitted");
-    put(wrapper, 0x08, window + 1);
+    put(wrapper, 0x8, window + 1);
     require(!owner.matches_present(present), "window replacement admitted");
-    put(wrapper, 0x08, window);
+    put(wrapper, 0x8, window);
     put(wrapper, 0xa8, chain1);
     require(!owner.matches_present(present), "swap-chain replacement admitted");
     put(wrapper, 0xa8, chain4);

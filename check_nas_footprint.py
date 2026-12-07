@@ -1,19 +1,18 @@
 """Offline topology check for one pinned Nas River placement.
 
-Pass the locally extracted PAM, PAMI and sector, and optionally the HKX and actor positions.
+Pass the locally extracted PAM, PAMI and sector, and optionally the HKX.
 The executable is never loaded. No extracted assets or generated geometry are written.
 """
 from collections import Counter
 from hashlib import sha256
 from itertools import product
-from math import frexp, hypot, isfinite, ldexp, sqrt
+from math import hypot, isfinite, sqrt
 from struct import unpack_from
 from xml.etree import ElementTree
 
 PAM_SHA256 = "d4de291a0a2ce87fbce2e6d3e6c89e63c37b45483dcc5bbd9795ad024eb03241"
 PAMI_SHA256 = "39bad53e5d89c1787637ae474d908392d2d3dcec538dbe0154ec2d56e9e124f3"
 SECTOR_SHA256 = "81222c0db61008f9e5e6756b2a09a35d166ef6a2044bb0dd4d4a91a39819e19a"
-SHIPYARD_SECTOR_SHA256 = "86f33d43f6a285a17d15f22dc779e438642f190f1e2790ab285d0ee8bb576f37"
 HKX_SHA256 = "6aee30542d887527f704cab18b257cccfca80e2a0a7047c8f0ae6cd177276ba6"
 PLACEMENT_UUID = "8b87a35554006f7a0400000000000000"
 PAM_PATH = "leveldata/hda/hda_55a3878b7a6f005440.pam"
@@ -79,8 +78,8 @@ def winding_and_clearance(rings, x, z):
     return winding, clearance
 
 
-def audit_nas_footprint(pam, pami, sector, *, actor_positions=()):
-    require(sha256(sector).hexdigest() in (SECTOR_SHA256, SHIPYARD_SECTOR_SHA256), "unrecognized Nas River input")
+def audit_nas_footprint(pam, pami, sector):
+    require(sha256(sector).hexdigest() == SECTOR_SHA256, "unrecognized Nas River input")
     placement = sector[0x845a0:0x845b0].hex()
     uid = unpack_from("<I", sector, 0x8459c)[0]
     scale_rotation = unpack_from("<7f", sector, 0x84548)
@@ -88,22 +87,7 @@ def audit_nas_footprint(pam, pami, sector, *, actor_positions=()):
     require(placement == PLACEMENT_UUID and uid == 395523 and scale_rotation == (1, 1, 1, 0, 0, 0, 1),
             "unsupported placement transform")
     require(sector.count((PAM_PATH + "i").encode("ascii")) == 1, "ambiguous sector path")
-    actor_positions = tuple(actor_positions)
-    report = audit_nas_surface(pam, pami, origin, shore_samples=actor_positions)
-    if actor_positions:
-        level = report["surface_plane_y"]
-        actors = report.pop("shore_samples")
-        for sample, xyz in zip(actors, actor_positions):
-            x, y, z = xyz
-            # At this placement half a binary32 coordinate step on each axis
-            # is enough to cross the tiny interior shoreline. Preserve exact
-            # winding separately from the more conservative gait qualifier.
-            radius = hypot(ldexp(1.0, frexp(x)[1] - 25), ldexp(1.0, frexp(z)[1] - 25))
-            sample.update(xyz=xyz, shore_rounding_radius=radius, inside_shore_and_height_band=(
-                sample["over_surface"] and sample["shore_distance"] > radius
-                and level - 0.5 <= y <= level + 4.0))  # retained IceStandableAt height limits
-        report["actor_samples"] = actors
-    return {"uid": uid, "uuid": placement, **report}
+    return {"uid": uid, "uuid": placement, **audit_nas_surface(pam, pami, origin)}
 
 
 def audit_nas_surface(pam, pami, origin, *, shore_samples=()):
@@ -188,21 +172,6 @@ def audit_nas_surface(pam, pami, origin, *, shore_samples=()):
     return report
 
 
-def hull_vertical_span(planes, x, z, low, high):
-    """Intersect a vertical line with a convex child's local half-spaces."""
-    for a, b, c, d in planes:
-        fixed = a * x + c * z + d
-        if b > 0:
-            high = min(high, -fixed / b)
-        elif b < 0:
-            low = max(low, -fixed / b)
-        elif fixed > 0:
-            return None
-        if low > high:
-            return None
-    return low, high
-
-
 def audit_nas_collision(hkx, render):
     require(sha256(hkx).hexdigest() == HKX_SHA256, "unrecognized Nas River physics asset")
 
@@ -251,8 +220,6 @@ def audit_nas_collision(hkx, render):
     x, z = render["authored_witness_xz"]
     half_width = render["witness_cell_half_width"]
     covered = []
-    samples = render.get("actor_samples", ())
-    columns = [[] for _ in samples]
     for child in range(children):
         instance = instances + child * 64
         shape = relative_item(instance + 0x30, 0x10000009, 1, 0x48, "<q")
@@ -275,11 +242,6 @@ def audit_nas_collision(hkx, render):
         low, high = min(p[1] for p in points), max(p[1] for p in points)
         require((0, 1, 0, -high) in planes and (0, -1, 0, low) in planes,
                 "vertical planes disagree with stored point extrema")
-        for sample, column in zip(samples, columns):
-            actor_x, _, actor_z = sample["xyz"]
-            span = hull_vertical_span(planes, actor_x - ox, actor_z - oz, low, high)
-            if span is not None:
-                column.append({"child": child, "bottom_y": oy + span[0], "top_y": oy + span[1]})
 
         # The serialized child transform is identity. Use the authored
         # scene origin for this projection. The live body pose may differ.
@@ -294,7 +256,7 @@ def audit_nas_collision(hkx, render):
 
     require(len(covered) == 1, "expected one child covering the offline witness square")
     child, low, high, clearance = covered[0]
-    report = {
+    return {
         "shape_instances": children,
         "covering_child": child,
         "stored_local_y": (low, high),
@@ -304,12 +266,6 @@ def audit_nas_collision(hkx, render):
         "render_plane_minus_projected_shape_top": render["surface_plane_y"] - (oy + high),
         "scope": "Serialized shape and authored scene pose. The live body pose, loaded shape and fluid height are unverified.",
     }
-    if samples:
-        report["actor_columns"] = [
-            {"xyz": sample["xyz"], "hulls": column,
-             "projected_top_y": max((hit["top_y"] for hit in column), default=None)}
-            for sample, column in zip(samples, columns)]
-    return report
 
 
 if __name__ == "__main__":
@@ -321,11 +277,8 @@ if __name__ == "__main__":
     for argument in ("pam", "pami", "sector"):
         parser.add_argument(argument, type=Path)
     parser.add_argument("--hkx", type=Path)
-    parser.add_argument("--actor", nargs=3, action="append", type=float, metavar=("X", "Y", "Z"),
-                        help="sample the authored surface and optional collision column at this actor position")
     inputs = parser.parse_args()
-    result = audit_nas_footprint(*(p.read_bytes() for p in (inputs.pam, inputs.pami, inputs.sector)),
-                                 actor_positions=inputs.actor or ())
+    result = audit_nas_footprint(*(p.read_bytes() for p in (inputs.pam, inputs.pami, inputs.sector)))
     if inputs.hkx:
         result["source_collision"] = audit_nas_collision(inputs.hkx.read_bytes(), result)
     print(dumps(result, indent=2))

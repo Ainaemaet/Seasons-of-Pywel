@@ -27,16 +27,24 @@ bool requested_winter() noexcept { return winter; }
 // the separate base/DLC archive replay below.
 struct FishingScheduleFixture {
     static constexpr std::uint64_t image = 0x140000000, row = 0x80, point = 0x100;
-    static constexpr std::uint64_t manager = 0x240, entries = 0x300, cached = 0x600;
+    static constexpr std::uint64_t manager = 0x240, entries = 0x300, cached = 0x7d0;
+    const bool current;
+    const std::uint64_t manager_slot, actor_table, transform_table;
     std::array<std::uint8_t, 0x8600> bytes{};
     unsigned directory_reads = 0;
     bool unload_on_second = false;
     std::uint64_t unavailable = 0, interrupt_route = 0;
     bool placement_returned = false, read_released_record = false;
+    std::uint64_t resident_pair = 0, transition_on_read = 0;
+    bool transitioned = false;
     template<class T> void put(std::size_t offset, T value) {
         std::memcpy(bytes.data() + offset, &value, sizeof(value));
     }
-    FishingScheduleFixture() {
+    explicit FishingScheduleFixture(pywel::NasShipyardArchive archive)
+        : current(pywel::nas_shipyard_archive_206(archive)),
+          manager_slot(current ? 0x7410f68 : 0x726b278),
+          actor_table(current ? 0x5b241f0 : 0x5996708),
+          transform_table(current ? 0x5b5f308 : 0x59d0b40) {
         put(row, std::array<std::uint32_t,3>{0x97669a74,224,55});
         put(row+0x30,std::uint64_t{0x200});
         put(row+0x38,std::array<std::uint32_t,2>{2,2});
@@ -44,17 +52,36 @@ struct FishingScheduleFixture {
         put(point+0x10,std::uint32_t{0xec28f231});
         put(point+0xa8,std::uint64_t{0x210});
         put(point+0xb0,std::array<std::uint32_t,2>{1,1});
-        put(manager+0x20,entries);
-        put(manager+0x28,std::array<std::uint32_t,2>{25,25});
+        const auto directory = manager + (current ? 0x18 : 0x20);
+        put(directory,entries);
+        put(directory+8,std::array<std::uint32_t,2>{25,25});
+    }
+    std::uint64_t entry(std::uint32_t index) const {
+        return entries + (current ? 48ull : 24ull) * index;
+    }
+    std::uint64_t offset_address(std::uint32_t index) const {
+        return entry(index) + (current ? 0x10 : 4);
+    }
+    void category(std::uint32_t index, std::uint32_t key, std::uint32_t offset) {
+        put(entry(index),key);
+        put(offset_address(index),offset);
+        if (current) put(entry(index)+0x14,std::uint32_t{70});
+    }
+    void cache(std::uint32_t index, std::uint64_t address, std::uint32_t loaded_key = 0) {
+        put(entry(index)+(current ? 0x20 : 8),address);
+        if (address) put(address+(current ? 0 : 8),loaded_key);
     }
     static std::size_t read(void* ctx, std::uint64_t address, std::span<std::uint8_t> out) noexcept {
         auto& f = *static_cast<FishingScheduleFixture*>(ctx);
-        if (f.placement_returned && (address < 0x8000 || address >= f.bytes.size())) {
+        if (f.placement_returned && f.transition_on_read && address == f.transition_on_read)
+            f.transitioned = true;
+        if (f.placement_returned && address != f.resident_pair
+            && (address < 0x8000 || address >= f.bytes.size())) {
             f.read_released_record = true;
             return 0;
         }
         if (address == f.unavailable || (address == f.interrupt_route && f.directory_reads >= 2)) return 0;
-        if (address == image+0x726b278 && out.size() == sizeof(manager)) {
+        if (address == image+f.manager_slot && out.size() == sizeof(manager)) {
             if (++f.directory_reads == 2 && f.unload_on_second) return 0;
             std::memcpy(out.data(), &manager, sizeof(manager));
         } else {
@@ -65,10 +92,11 @@ struct FishingScheduleFixture {
     }
 };
 
-bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::filesystem::path& rows_file)
+bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::filesystem::path& rows_file,
+                            pywel::NasShipyardArchive archive)
 {
     using namespace pywel;
-    FishingScheduleFixture f;
+    FishingScheduleFixture f{archive};
     constexpr std::uint64_t record = 0x680, table = 0x700, directory = 0x900, rows = 0x1000;
     constexpr std::uint32_t key = 0x97669a74u;
     constexpr std::array<float,3> bank{-10076.f,515.86969f,-4408.0786f};
@@ -80,7 +108,7 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
     f.put(table+0x58,std::array<std::uint32_t,2>{60,60});
     f.put(table+0xd0,directory);
     f.put(table+0xd8,std::array<std::uint32_t,2>{60,60});
-    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0x75cc7cceu,356});
+    f.category(4,0x75cc7cceu,nas_shipyard_rod_offset(archive));
     f.put(0x210,std::uint32_t{4});
     f.put(frame.activity,std::uint8_t{1});
     f.put(frame.transform+0x1c,bank);
@@ -97,26 +125,25 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
         f.put(location+0x38,std::array{r.count,r.count});
     }
     const auto check = [&](const NasAnglerPlacementFrame& outputs, std::uint64_t original,
-                           NasFishingConditions before, NasFishingConditions after, std::uint64_t expected) {
+                           NasFishingConditions before, NasFishingConditions after, std::uint64_t expected,
+                           std::uint64_t transition = 0) {
         unsigned calls = 0;
+        f.transition_on_read=transition;
+        f.transitioned=false;
         f.directory_reads=0;
         f.placement_returned=false;
         f.read_released_record=false;
         const auto value = catalog.evaluate_angler_placement(f.image,record,outputs,f.read,&f,
             [&] { ++calls; f.placement_returned=true; return original; },
-            [&] { return f.placement_returned ? after : before; });
-        return calls==1 && !f.read_released_record && value==expected;
+            [&] { return f.placement_returned && (!transition || f.transitioned) ? after : before; });
+        return calls==1 && !f.read_released_record && (!transition || f.transitioned) && value==expected;
     };
     auto cold = [&](std::uint64_t expected) { return check(frame,success,frozen,frozen,expected); };
-    const auto prior = catalog.fishing_events();
-    if (prior & (NasWaterResources::placement_rod | NasWaterResources::placement_veto)) return false;
     f.put(record,std::array{key,225u,55u});
     f.put(f.point+0x10,std::uint32_t{0xec28f231});
-    if (!check(frame,success,thaw,frozen,success) || catalog.fishing_events()!=prior) return false;
-    const auto observed = prior | NasWaterResources::placement_rod;
-    if (!check(frame,blocked,frozen,frozen,blocked) || catalog.fishing_events()!=observed
-        || !check(frame,success,frozen,thaw,success) || catalog.fishing_events()!=observed
-        || !cold(blocked) || catalog.fishing_events()!=(observed | NasWaterResources::placement_veto)) return false;
+    if (!check(frame,success,frozen,thaw,success) || !check(frame,success,thaw,thaw,success)
+        || !check(frame,success+1,frozen,frozen,success+1)
+        || (catalog.startup_requests() & NasWaterResources::angler_placement_veto)) return false;
     for (const auto& r : source) {
         f.put(f.point+0x10,r.rod);
         for (std::uint32_t flag=0; flag<4; ++flag) {
@@ -124,10 +151,36 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
             if (!cold(r.rod ? blocked : success)) return false;
         }
     }
+    if (!(catalog.startup_requests() & NasWaterResources::angler_placement_veto)) {
+        std::fputs("A qualified Nas angler placement veto was not recorded.\n",stderr);
+        return false;
+    }
+    std::puts("Qualified Nas angler placement veto recorded independently of native failure or thaw.");
     f.put(record,std::array{key,225u,55u}); // Directory slot 56 resolves row 55.
     f.put(f.point+0x10,std::uint32_t{0xec28f231});
     if (!cold(blocked) || !check(frame,success,frozen,thaw,success) || !check(frame,success,thaw,frozen,success)
         || !check(frame,success+1,frozen,frozen,success+1)) return false;
+    if (!check(frame,success,frozen,thaw,success,frame.transform+0x1c)
+        || !check(frame,success,frozen,{Season::summer,IceCover::thick},success,frame.placed) || !cold(blocked)) {
+        std::fputs("New Nas angler placement vetoed the stock result after thaw or Summer during output copy.\n",stderr);
+        return false;
+    }
+    std::puts("Nas angler placement preserves the stock result after thaw or Summer during output copy.");
+    constexpr NasFishingConditions winter_after_save{Season::winter,IceCover::thick,1};
+    if (!check(frame,success,frozen,winter_after_save,success)
+        || !check(frame,success,frozen,winter_after_save,success,frame.transform+0x1c)
+        || !check(frame,success,winter_after_save,winter_after_save,blocked)) {
+        std::fputs("Nas angler placement reused a decision across a same-season calendar save.\n",stderr);
+        return false;
+    }
+    std::puts("Nas angler placement preserves its stock verdict across same-season calendar saves.");
+    constexpr NasFishingConditions refrozen{Season::winter,IceCover::thick,0,2,0};
+    constexpr NasFishingConditions restreamed{Season::winter,IceCover::thick,0,0,2};
+    if (!check(frame,success,frozen,refrozen,success,frame.transform+0x1c) || !check(frame,success,frozen,restreamed,success)) {
+        std::fputs("Nas angler placement reused a decision across thaw and refreeze.\n",stderr);
+        return false;
+    }
+    std::puts("Nas angler placement preserves its stock verdict across thaw and refreeze.");
     f.put(record+8,std::uint32_t{56});
     if (!cold(success)) return false;
     f.put(record+8,std::uint32_t{55});
@@ -166,10 +219,10 @@ bool check_placement_routes(const pywel::NasWaterResources& catalog, const std::
     return cold(blocked) && check(invalid,success,frozen,frozen,success);
 }
 
-bool check_resident_fishing(const pywel::NasWaterResources& catalog)
+bool check_resident_fishing(const pywel::NasWaterResources& catalog, pywel::NasShipyardArchive archive)
 {
     using namespace pywel;
-    FishingScheduleFixture f;
+    FishingScheduleFixture f{archive};
     constexpr std::uint64_t actor=0x1000, owner=0x1400, transform=0x1800, pair=0x2000;
     constexpr std::array<float,3> local{-76.f,515.86969f,-408.0786f};
     constexpr std::array<std::int16_t,2> tiles{-10,-4};
@@ -177,33 +230,67 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
     constexpr NasFishingConditions frozen{Season::winter,IceCover::thick};
     constexpr NasFishingConditions open{Season::winter,IceCover::open};
     constexpr std::uint64_t accept=0xcd12345600ull, decline=accept+1;
-    f.put(actor,f.image+0x5996708);
+    f.resident_pair=pair;
+    f.put(actor,f.image+f.actor_table);
     f.put(actor+0x68,owner);
     f.put(owner+0x1a0,transform);
-    f.put(transform,f.image+0x59d0b40);
+    f.put(transform,f.image+f.transform_table);
     f.put(transform+8,actor);
     f.put(transform+0xb4,local);
     f.put(transform+0xc0,tiles);
     f.put(transform+0xd0,identity);
-    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0x75cc7cceu,356});
+    f.category(4,0x75cc7cceu,nas_shipyard_rod_offset(archive));
     f.put(0x210,std::uint32_t{4});
     const auto check = [&](NasFishingConditions before, NasFishingConditions after,
-                           std::uint64_t original, std::uint64_t expected) {
+                           std::uint64_t original, std::uint64_t expected,
+                           bool change_selection = false, bool thaw_at_selection = false) {
         unsigned calls=0;
+        f.transition_on_read=thaw_at_selection ? pair : 0;
+        f.transitioned=false;
         f.directory_reads=0;
         f.placement_returned=false;
         f.read_released_record=false;
         const auto result = catalog.evaluate_resident_angler(f.image,f.row,actor,pair,f.read,&f,
-            [&] { ++calls; f.placement_returned=true; return original; },
-            [&] { return f.placement_returned ? after : before; });
-        return result==expected && calls==1 && !f.read_released_record;
+            [&] {
+                ++calls;
+                f.placement_returned=true;
+                if (change_selection) f.put(pair,std::array<std::uint8_t,2>{1,0});
+                return original;
+            },
+            [&] { return f.placement_returned && (!thaw_at_selection || f.transitioned) ? after : before; });
+        if (change_selection) f.put(pair,std::uint16_t{0});
+        return result==expected && calls==1 && !f.read_released_record && (!thaw_at_selection || f.transitioned);
     };
     const auto cold=[&](std::uint64_t expected) { return check(frozen,frozen,accept,expected); };
-    if (!check(open,open,accept,accept) || catalog.fishing_events()!=0
-        || !check(frozen,frozen,decline,decline) || catalog.fishing_events()!=NasWaterResources::resident_rod
-        || !check(frozen,open,accept,accept) || catalog.fishing_events()!=NasWaterResources::resident_rod
-        || !cold(decline) || catalog.fishing_events()!=(NasWaterResources::resident_rod | NasWaterResources::resident_veto)
-        || !check(open,frozen,accept,accept) || !check(frozen,frozen,accept+2,accept+2)) return false;
+    constexpr unsigned resident_markers = NasWaterResources::angler_bank_veto | NasWaterResources::angler_route_veto;
+    if (!check(open,open,accept,accept) || !check(frozen,open,accept,accept)
+        || !check(open,frozen,accept,accept) || !check(frozen,frozen,accept+2,accept+2)
+        || !check(frozen,frozen,accept,accept,true) || (catalog.startup_requests() & resident_markers))
+        return false;
+    if (!cold(decline) || (catalog.startup_requests() & resident_markers) != NasWaterResources::angler_bank_veto) {
+        std::fputs("A qualified resident Nas bank veto was not recorded by itself.\n",stderr);
+        return false;
+    }
+    if (!check(frozen,frozen,accept,accept,true) || !check(frozen,open,accept,accept,false,true) || !cold(decline)) {
+        std::fputs("Resident Nas angler vetoed the stock result after selection change or late thaw.\n",stderr);
+        return false;
+    }
+    std::puts("Resident Nas angler preserves a changed selection and rechecks thaw after the caller copy.");
+    constexpr NasFishingConditions winter_after_save{Season::winter,IceCover::thick,1};
+    if (!check(frozen,winter_after_save,accept,accept)
+        || !check(frozen,winter_after_save,accept,accept,false,true)
+        || !check(winter_after_save,winter_after_save,accept,decline)) {
+        std::fputs("Resident Nas angler reused a decision across a same-season calendar save.\n",stderr);
+        return false;
+    }
+    std::puts("Resident Nas angler preserves its stock verdict across same-season calendar saves.");
+    constexpr NasFishingConditions refrozen{Season::winter,IceCover::thick,0,2,0};
+    constexpr NasFishingConditions restreamed{Season::winter,IceCover::thick,0,0,2};
+    if (!check(frozen,refrozen,accept,accept,false,true) || !check(frozen,restreamed,accept,accept)) {
+        std::fputs("Resident Nas angler reused a decision across thaw and refreeze.\n",stderr);
+        return false;
+    }
+    std::puts("Resident Nas angler preserves its stock verdict across thaw and refreeze.");
     f.put(pair,std::array<std::uint8_t,2>{1,0}); // The next activity on this row.
     if (!cold(accept)) return false;
     f.put(pair,std::array<std::uint8_t,2>{0,1});
@@ -218,37 +305,29 @@ bool check_resident_fishing(const pywel::NasWaterResources& catalog)
     f.put(transform+0xc0,std::array<std::int16_t,2>{-4,-10});
     if (!cold(accept)) return false;
     f.put(transform+0xc0,tiles);
-    f.put(transform+0xb4,std::array<float,3>{-102.173828125f,521.5f,-349.38427734375f});
-    constexpr unsigned bank_events = NasWaterResources::resident_rod | NasWaterResources::resident_veto;
-    constexpr unsigned route_events = bank_events | NasWaterResources::resident_route_veto;
-    if (!check(frozen,open,accept,accept) || catalog.fishing_events()!=bank_events
-        || !check(frozen,frozen,decline,decline) || catalog.fishing_events()!=bank_events
-        || !cold(decline) || catalog.fishing_events()!=route_events || !check(open,open,accept,accept)) return false;
-    f.put(pair,std::array<std::uint8_t,2>{1,0});
+    f.put(actor,f.image+(f.current ? 0x5996708 : 0x5915278)); // The pre-update actor table.
     if (!cold(accept)) return false;
-    f.put(pair,std::uint16_t{0});
-    f.put(transform+0xb4,std::array<float,3>{-102.173828125f,524.5f,-349.38427734375f});
-    if (!cold(accept)) return false;
-    f.put(transform+0xb4,local);
-    f.put(actor,f.image+0x5915278); // The pre-update actor table.
-    if (!cold(accept)) return false;
-    f.put(actor,f.image+0x5996708);
+    f.put(actor,f.image+f.actor_table);
     f.interrupt_route=owner+0x1a0; // Component disappears during the native row lookup.
     if (!cold(accept)) return false;
     f.interrupt_route=0;
-    if (!cold(decline) || catalog.fishing_events()!=route_events) return false;
-    f.put(f.row,std::array<std::uint32_t,3>{0x97669a74,28,7});
-    f.put(f.row+0x38,std::array<std::uint32_t,2>{1,1});
-    f.put(f.point+0x10,std::uint32_t{0x4d4ff8dc});
-    return check(frozen,frozen,decline,decline) && catalog.fishing_events()==route_events
-        && cold(decline) && catalog.fishing_events()==(route_events | NasWaterResources::resident_rod_only_veto);
+    if (!cold(decline)) return false;
+    f.put(f.row,std::array<std::uint32_t,3>{0x97669a74,32,8});
+    f.put(f.point+0x10,std::uint32_t{111908202});
+    const std::array<float,3> walking{-99.7998046875f,516.8665771484375f,-385.13525390625f};
+    f.put(transform+0xb4,walking);
+    if (!check(frozen,open,accept,accept) || (catalog.startup_requests() & resident_markers) != NasWaterResources::angler_bank_veto
+        || !cold(decline) || (catalog.startup_requests() & resident_markers) != resident_markers) return false;
+    std::puts("Resident Nas bank and inland route vetoes recorded separately from forwarded stock decisions.");
+    f.put(transform+0xb4,std::array<float,3>{walking[0],walking[1]+20.f,walking[2]});
+    return cold(accept);
 }
 
 bool check_loaded_categories(const pywel::NasWaterResources& catalog,
-                             const std::filesystem::path& directory)
+                             const std::filesystem::path& directory, pywel::NasShipyardArchive archive)
 {
     using namespace pywel;
-    FishingScheduleFixture f;
+    FishingScheduleFixture f{archive};
     const auto agrees = [&](bool exclude) {
         const auto assignment = catalog.capture_loaded_angler_assignment(f.image,f.row,f.read,&f);
         constexpr NasFishingConditions cold{Season::winter,IceCover::thick};
@@ -261,34 +340,40 @@ bool check_loaded_categories(const pywel::NasWaterResources& catalog,
     std::uint32_t index, key, offset, total=0, rods=0;
     while (file >> index >> key >> offset) {
         if (index!=total || index>=25) return false;
-        const auto entry = f.entries+24*index;
-        f.put(entry,std::array{key,offset});
+        f.category(index,key,offset);
         f.put(0x210,index);
         if (!agrees(key==fish)) return false;
-        f.put(entry+8,f.cached);
-        f.put(f.cached+8,key);
+        f.cache(index,f.cached,key);
         if (!agrees(key==fish)) return false;
         if (key==fish) {
             ++rods;
-            f.put(f.cached+8,std::uint32_t{0});
+            f.cache(index,f.cached);
             if (!agrees(false)) return false;
-            f.put(f.cached+8,key);
-            f.put(entry+4,std::uint32_t{302}); // Previous build's rod offset.
+            f.cache(index,f.cached,key);
+            f.put(f.offset_address(index),f.current ? std::uint32_t{356} : std::uint32_t{302});
             if (!agrees(false)) return false;
-            f.put(entry+4,offset);
+            f.put(f.offset_address(index),offset);
+            if (f.current) {
+                f.put(f.entry(index)+0x18,std::uint8_t{1});
+                if (!agrees(false)) return false;
+                f.put(f.entry(index)+0x18,std::uint8_t{0});
+                f.put(f.entry(index)+0x14,std::uint32_t{69});
+                if (!agrees(false)) return false;
+                f.category(index,key,offset);
+            }
             f.directory_reads=0;
             f.unload_on_second=true;
             if (!agrees(false)) return false;
             f.unload_on_second=false;
         }
-        f.put(entry+8,std::uint64_t{0});
+        f.cache(index,0);
         ++total;
     }
     if (!file.eof() || total!=25 || rods!=1) return false;
     f.put(0x210,total);
     if (!agrees(false)) return false;
-    f.put(f.entries+24*9,std::array<std::uint32_t,2>{fish,356});
-    f.put(f.entries+24*4,std::array<std::uint32_t,2>{0,0});
+    f.category(9,fish,nas_shipyard_rod_offset(archive));
+    f.category(4,0,0);
     f.put(0x210,std::uint32_t{9});
     if (!agrees(true)) return false;
     f.put(f.point+0xb0,std::uint32_t{2});
@@ -352,26 +437,6 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
         const auto points = available.angler_points(row);
         if (!fallback.angler_points(row).empty() || points.size() != (action ? 1u : 0u)) return false;
         AnglerSchedulePoint loaded{row.schedule_key,0,action,rod};
-        constexpr std::array<float,3> inland{-10102.173828125f,521.5f,-4349.38427734375f};
-        constexpr NasFishingConditions ice{Season::winter,IceCover::thick}, thaw{Season::winter,IceCover::open};
-        const auto route = available.capture_angler_assignment(row,loaded);
-        const NasShipyardAssignment original_schedule{NasShipyardArchive::build_26776744,row,loaded};
-        constexpr std::array<unsigned,7> returning{8,11,12,13,15,16,55};
-        const bool local = std::ranges::find(returning,row.index) != returning.end();
-        if (route.resident_result(0,0,inland,ice,ice) != (local ? 1u : 0u)
-            || route.resident_result(0,1,inland,ice,ice) != 0
-            || route.resident_result(0,0,inland,ice,thaw) != 0
-            || route.placement_result(1,{1,{0,0},{0,0}},inland,ice) != 1
-            || original_schedule.resident_result(0,0,inland,ice,ice) != 0) return false;
-        if (row.index == 8) {
-            constexpr std::array<float,3> walking{-10099.7998046875f,516.8665771484375f,-4385.13525390625f};
-            constexpr std::array<float,3> above{walking[0],walking[1] + 20.0f,walking[2]};
-            if (route.resident_result(0,0,walking,ice,ice) != 1
-                || route.resident_result(0,1,walking,ice,ice) != 0
-                || route.resident_result(0,0,walking,ice,thaw) != 0
-                || route.resident_result(0,0,above,ice,ice) != 0
-                || original_schedule.resident_result(0,0,walking,ice,ice) != 0) return false;
-        }
         if (!check_fishing_verdicts(available,row,loaded,action != 0)
             || !check_fishing_verdicts(fallback,row,loaded,false)) return false;
         if (action) {
@@ -402,83 +467,6 @@ bool check_shipyard(const pywel::NasWaterResources& available, const pywel::NasW
         && available.angler_points({0,224,55,2}).empty();
 }
 
-bool check_river_restream(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
-{
-    using namespace pywel;
-    static std::optional<NasWaterStartupIce> selected;
-    selected = IceCover::thick;
-    const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab,
-        inputs.climate, nullptr, IceCover::thick, nullptr, NasShipyardArchive::unavailable,
-        {}, nullptr, nullptr, {}, {}, []() noexcept { return selected; });
-    const auto files = prepare_nas_water_resource_families(inputs.pami, inputs.meshinfo, inputs.prefab);
-    if (!files || !catalog || !catalog->selects_river_on_request() || catalog->authored_fishing_cover()) return false;
-    const auto requested = [&](IceCover expected) {
-        const auto* root = catalog->resolve("\\LEVELDATA\\HDA\\HDA_55A3878B7A6F005440.PAMI");
-        if (catalog->authored_fishing_cover() != expected) return false;
-        if (expected == IceCover::open) return root == nullptr;
-        const auto& family = (*files)[static_cast<unsigned>(expected)];
-        const auto* collision = catalog->resolve(family.meshinfo.path);
-        return root && root == catalog->resolve(family.pami.path) && read(root->path) == family.pami.bytes
-            && collision && read(collision->path) == family.meshinfo.bytes;
-    };
-    if (!requested(IceCover::thick)) return false;
-    const auto& thick = (*files)[2];
-    const auto saved_root = catalog->resolve_index(thick.pami.path);
-    if (!saved_root) return false;
-    for (auto cover : {IceCover::open, IceCover::thin, IceCover::solid, IceCover::thick}) {
-        const auto previous = catalog->authored_fishing_cover();
-        selected = cover;
-        if (catalog->authored_fishing_cover() != previous
-            || !std::string_view(catalog->river_status()).starts_with("Waiting")
-            || !requested(cover) || !std::string_view(catalog->river_status()).starts_with("The last")) return false;
-        // Complete an older Thick read and its delayed dependencies after each new selection.
-        const auto* geometry = catalog->resolve(thick.geometry[0].path);
-        const auto* info = catalog->resolve(thick.meshinfo.path);
-        if (read(catalog->reader_resource(*saved_root).path) != thick.pami.bytes || !info
-            || read(info->path) != thick.meshinfo.bytes || !geometry || geometry->path != thick.geometry[0].source
-            || catalog->resolve("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")
-            || catalog->authored_fishing_cover() != cover) return false;
-    }
-    CalendarSettings settings;
-    settings.first_season = Season::winter;
-    settings.changeover_days = 0;
-    // The original cell is warm enough to remain liquid in calendar Winter.
-    const auto winter_day = read_calendar(settings, 1);
-    const auto summer_day = read_calendar(settings, 61);
-    if (!winter_day || !summer_day) return false;
-    selected = *winter_day;
-    if (!requested(IceCover::open)) return false;
-    settings.fixed_season = Season::winter;
-    selected = read_calendar(settings, {});
-    if (!requested(IceCover::thick)) return false;
-    selected = *summer_day;
-    if (!requested(IceCover::open)) return false;
-    auto cold = inputs.climate;
-    const auto footprint = climate_sample_footprint(nas_water_authored_xz[0], nas_water_authored_xz[1]);
-    if (!footprint) return false;
-    for (const auto row : footprint->rows) {
-        const auto dds_cell = (climate_side - 1 - row / climate_side) * climate_side + row % climate_side;
-        cold.at(128 + dds_cell * 4) = 144;
-        cold.at(128 + (dds_cell + 1) * 4) = 144;
-    }
-    const auto cold_river = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab,
-        cold, nullptr, IceCover::open, nullptr, NasShipyardArchive::unavailable,
-        {}, nullptr, nullptr, {}, {}, []() noexcept { return selected; });
-    selected = *winter_day;
-    if (!cold_river || !cold_river->resolve(nas_water_original_path)
-        || cold_river->authored_fishing_cover() != IceCover::thick) return false;
-    selected = *summer_day;
-    if (cold_river->resolve(nas_water_original_path) || cold_river->authored_fishing_cover() != IceCover::open) return false;
-    selected = IceCover::solid;
-    if (!requested(IceCover::solid)) return false;
-    selected.reset(); // Missing day or unsupported profile: forward the original.
-    if (catalog->resolve("dlc/dlc_01/leveldata/hda/hda_55a3878b7a6f005440.pami")
-        || catalog->resolve("leveldata/hda/hda_55a3878b7a6f005440.pami.bak")
-        || catalog->authored_fishing_cover() != IceCover::solid || !requested(IceCover::open)) return false;
-    std::puts("Nas root replay passed all four ice modes, automatic Winter and Summer, missing day, late Thick dependencies and angler selection.");
-    return true;
-}
-
 bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
 {
     using namespace pywel;
@@ -487,7 +475,7 @@ bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem
     };
     const auto matches = [](const NasWaterResources& catalog, IceCover expected) {
         if (catalog.startup_ice_mode() != static_cast<int>(expected)) return false;
-        const auto authored = catalog.authored_fishing_cover();
+        const auto authored = catalog.authored_fishing_cover().cover;
         if (expected != IceCover::open || catalog.startup_ice_from_climate()) {
             if (authored != expected) return false;
         } else if (authored) return false;
@@ -530,49 +518,182 @@ bool check_ice(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem
     return true;
 }
 
+bool check_live_water(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache)
+{
+    using namespace pywel;
+    using Lookup = NasWaterResources::Lookup;
+    static std::optional<NasWaterStartupIce> profile;
+    static void (*while_selecting)() = nullptr;
+    const auto select = +[]() noexcept {
+        const auto selected = profile;
+        if (while_selecting) while_selecting();
+        return selected;
+    };
+    if (!inputs.waterfall) return false;
+    auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab, inputs.climate,
+        nullptr, IceCover::open, &*inputs.waterfall, inputs.shipyard, {}, {}, {}, {}, select, inputs.resident_curtains);
+    if (!catalog || !catalog->selects_river_on_request() || !catalog->has_resident_curtains()) return false;
+    if (inputs.resident_curtains.size() != nas_curtain_assets.size()) return false;
+    const auto incomplete = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab, inputs.climate,
+        nullptr, IceCover::open, &*inputs.waterfall, inputs.shipyard, {}, {}, {}, {}, select,
+        std::span{inputs.resident_curtains}.first(3));
+    auto wrong_last = inputs.resident_curtains;
+    wrong_last.back().path += ".unrelated";
+    const auto partial = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo, inputs.prefab, inputs.climate,
+        nullptr, IceCover::open, &*inputs.waterfall, inputs.shipyard, {}, {}, {}, {}, select, wrong_last);
+    if (!incomplete || incomplete->has_resident_curtains() || !partial
+        || partial->has_resident_curtains() || !partial->selects_river_on_request()) return false;
+    std::array<const NasWaterResolvedResource*, nas_curtain_assets.size()> paired{};
+    for (std::size_t i = 0; i < paired.size(); ++i) {
+        const auto key = nas_curtain_assets[i].path;
+        paired[i] = catalog->resolve(key);
+        if (!paired[i] || paired[i]->native_alias || incomplete->resolve(key) || partial->resolve(key)
+            || read(paired[i]->path) != inputs.resident_curtains[i].bytes
+            || catalog->resolve_index(key, Lookup::request, +[]() noexcept { return false; })) return false;
+    }
+    if (paired[1]->path == paired[3]->path) return false;
+    const auto* cold_file = static_cast<const NasWaterResolvedResource*>(nullptr);
+    for (const auto mode : {IceCover::thick, IceCover::open, IceCover::thin, IceCover::solid, IceCover::open}) {
+        profile = mode;
+        for (std::size_t i = 0; i < paired.size(); ++i) {
+            if (catalog->resolve(nas_curtain_assets[i].path) != paired[i]) return false;
+        }
+        const auto previous = catalog->authored_fishing_cover();
+        const auto probe = catalog->resolve_index(nas_water_original_path, Lookup::metadata);
+        if (previous != catalog->authored_fishing_cover() || probe.has_value() != (mode != IceCover::open)) return false;
+        const auto opened = catalog->resolve_index(nas_water_original_path);
+        if (opened != probe || catalog->authored_fishing_cover().cover != mode) return false;
+        if (opened && &catalog->reader_resource(*opened) != catalog->resolve(catalog->pami_family(static_cast<int>(mode))->parent))
+            return false;
+        const auto* curtain = catalog->resolve(nas_waterfall_effect_path);
+        if (bool(curtain) != (mode == IceCover::thick || mode == IceCover::solid)) return false;
+        if (curtain) cold_file = curtain;
+        if (!cold_file || read(cold_file->path) != inputs.waterfall->bytes) return false;
+    }
+    profile = IceCover::thick;
+    if (!catalog->resolve(nas_water_original_path)) return false;
+    const auto first_thick = catalog->authored_fishing_cover();
+    if (first_thick.cover != IceCover::thick || !first_thick.revision
+        || !catalog->resolve(nas_water_original_path) || catalog->authored_fishing_cover() != first_thick) return false;
+    profile = IceCover::open;
+    if (catalog->resolve(nas_water_original_path)
+        || catalog->authored_fishing_cover() != NasRiverCoverObservation{IceCover::open, first_thick.revision + 1u})
+        return false;
+    profile = IceCover::thick;
+    if (!catalog->resolve(nas_water_original_path)
+        || catalog->authored_fishing_cover() != NasRiverCoverObservation{IceCover::thick, first_thick.revision + 2u})
+        return false;
+
+    NasResidentRiverCover resident;
+    constexpr water_pami::Phase queue_phase{0x1000,1,17,true};
+    const auto absent_revision = resident.observation().revision;
+    resident.set_phase(queue_phase);
+    const auto initial_revision = absent_revision + 1u;
+    if (resident.observation() != NasRiverCoverObservation{std::nullopt, initial_revision}) return false;
+    resident.publish(queue_phase, IceCover::thick);
+    resident.publish(queue_phase, IceCover::thick);
+    if (resident.observation() != NasRiverCoverObservation{IceCover::thick, initial_revision + 1u}) return false;
+    resident.publish(queue_phase, IceCover::open);
+    if (resident.observation() != NasRiverCoverObservation{IceCover::open, initial_revision + 2u}) return false;
+    resident.publish(queue_phase, IceCover::thick);
+    if (resident.observation() != NasRiverCoverObservation{IceCover::thick, initial_revision + 3u}) return false;
+    resident.publish(queue_phase, std::nullopt);
+    resident.publish(queue_phase, std::nullopt);
+    if (resident.observation() != NasRiverCoverObservation{std::nullopt, initial_revision + 4u}) return false;
+    resident.publish(queue_phase, IceCover::thick);
+    if (resident.observation() != NasRiverCoverObservation{IceCover::thick, initial_revision + 5u}) return false;
+    std::puts("Nas startup and resident cover revisions distinguish repeated freezes and temporary loss.");
+    std::puts("Both private curtain prefabs and exact flowing/frozen effect files stayed available across five saves.");
+    profile = IceCover::thick;
+    static const NasWaterResources* reentrant;
+    reentrant = catalog.get();
+    while_selecting = +[] {
+        while_selecting = nullptr;
+        profile = IceCover::open;
+        reentrant->resolve(nas_water_original_path);
+    };
+    if (!catalog->resolve(nas_water_original_path) || catalog->authored_fishing_cover().cover != IceCover::open)
+        return false;
+    profile = IceCover::solid;
+    while_selecting = +[] {
+        while_selecting = nullptr;
+        profile = IceCover::open;
+        reentrant->resolve(nas_waterfall_effect_path);
+    };
+    if (!catalog->resolve(nas_waterfall_effect_path) || !catalog->waterfall_status().starts_with(L"The last 20 m curtain request used the flowing"))
+        return false;
+    for (const auto season : {Season::winter, Season::summer}) {
+        CalendarSettings settings;
+        settings.fixed_season = season;
+        const auto reading = read_calendar(settings, {});
+        if (!reading) return false;
+        profile = *reading;
+        const bool expect_ice = season == Season::winter;
+        if (bool(catalog->resolve(nas_water_original_path)) != expect_ice
+            || bool(catalog->resolve(nas_waterfall_effect_path)) != expect_ice) return false;
+    }
+    profile = IceCover::thick;
+    if (catalog->resolve_index(nas_water_original_path, Lookup::request, +[]() noexcept { return false; })
+        || catalog->authored_fishing_cover().cover != IceCover::open) return false;
+
+    // The last stock request was flowing, but the resident capture has since
+    // settled on frozen. Losing climate or Authored height is an unknown request.
+    catalog->observe_curtain_state(2);
+    profile.reset();
+    if (!catalog->waterfall_status().starts_with(L"Waiting for an ice choice at Authored height")) {
+        std::fputs("An unavailable waterfall choice reused the old flowing archive receipt.\n", stderr);
+        return false;
+    }
+    profile = IceCover::open;
+    if (!catalog->waterfall_status().starts_with(L"Waiting for the loaded Nas waterfall to change")) return false;
+    profile = IceCover::thick;
+    if (!catalog->waterfall_status().starts_with(L"The loaded Nas waterfall selected its frozen curtain")) return false;
+    std::puts("Nas waterfall status kept an unavailable choice pending and distinguished a qualified live change.");
+    catalog->observe_curtain_state(-1);
+    profile.reset();
+    return !catalog->resolve(nas_water_original_path) && !catalog->resolve(nas_waterfall_effect_path)
+        && !catalog->authored_fishing_cover().cover;
+}
+
 bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::filesystem::path& cache,
                      const std::filesystem::path& references)
 {
     using namespace pywel;
     if (!inputs.waterfall) return false;
     const auto check = [&](NasWaterStartupIce ice, std::span<const std::uint8_t> climate,
-                           const NasWaterfallAssets* assets, IceCover pool, bool frozen) {
+                           const NasWaterResourcePayload* asset, IceCover pool, bool frozen) {
         const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
-            inputs.prefab, climate, requested_winter, ice, assets);
+            inputs.prefab, climate, requested_winter, ice, asset);
         if (!catalog || catalog->startup_ice_mode() != static_cast<int>(pool)) return false;
-        constexpr std::array<std::wstring_view, 4> milestones{
-            L"request the level", L"curtain prefab", L"frozen effect.", L"Both frozen waterfall assets",
-        };
-        const bool complete = assets && !assets->back().bytes.empty();
-        for (std::size_t i = 0; i < nas_waterfall_paths.size(); ++i) {
-            if (frozen && catalog->waterfall_status().find(milestones[i]) == std::wstring_view::npos) return false;
-            const auto path = nas_waterfall_paths[i];
-            const auto* file = catalog->resolve(path);
-            if (bool(file) != (i == 0 ? frozen : complete)) return false;
-            if (file && (file->native_alias || read(file->path) != read(references / path))) return false;
+        if (frozen && !catalog->waterfall_status().starts_with(L"Frozen 20 m waterfall effect selected")) return false;
+        const auto* file = catalog->resolve(nas_waterfall_effect_path);
+        if (bool(file) != frozen) return false;
+        if (file) {
+            if (file->native_alias || read(file->path) != read(references / nas_waterfall_effect_path)
+                || !(catalog->startup_requests() & NasWaterResources::waterfall_effect)
+                || (catalog->startup_requests() & NasWaterResources::waterfall_file)) return false;
+            catalog->filename_requested(file);
+            if (!catalog->waterfall_status().starts_with(L"The game resolved")) return false;
         }
-        if (frozen && catalog->waterfall_status().find(milestones.back()) == std::wstring_view::npos) return false;
         return !catalog->resolve("object/bin__/prefab/fx/cdfx_waterfall_20m_a__waterfall01.prefab")
-            && !catalog->resolve("effect/binary__/releasebin/fx_waterfall_20m_a__waterfall1.pae")
             && !catalog->resolve("object/bin__/prefab/fx/fx_water_decal_a__decal2_1_gimmick_effect.prefab")
             && !catalog->resolve("effect/binary__/releasebin/fx_water_decal_a__decal2_1.pae")
             && !catalog->resolve("leveldata/bin__/rootlevel/cd_desert_audio.palevel")
-            && !catalog->resolve("leveldata/bin__/rootlevel/aka_waterfall_fx_02.palevel");
+            && !catalog->resolve("leveldata/bin__/rootlevel/aka_waterfall_fx_01.palevel")
+            && !catalog->resolve("effect/binary__/releasebin/fx_waterfall_20m_a__waterfall2.pae");
     };
     for (const auto mode : {IceCover::open, IceCover::thin, IceCover::thick, IceCover::solid}) {
         if (!check(mode, inputs.climate, &*inputs.waterfall, mode,
                    mode == IceCover::thick || mode == IceCover::solid)) return false;
     }
     auto incomplete = *inputs.waterfall;
-    incomplete.back().bytes.clear();
+    incomplete.bytes.clear();
     if (!check(IceCover::thick, {}, &incomplete, IceCover::thick, false)
         || !check(IceCover::thick, {}, nullptr, IceCover::thick, false)) return false;
     CalendarSettings settings;
     settings.fixed_season = Season::winter;
     const auto cold = read_calendar(settings, std::nullopt);
-    settings.fixed_season = Season::summer;
-    const auto warm = read_calendar(settings, std::nullopt);
-    if (!cold || !warm || !check(*cold, {}, &*inputs.waterfall, IceCover::open, false)) return false;
+    if (!cold || !check(*cold, {}, &*inputs.waterfall, IceCover::open, false)) return false;
     // At the waterfall lip nearly all of the sample comes from column 128.
     // The receiving pool is farther east. Put a freeze boundary between them
     // and reverse its direction so a shared pool decision fails both cases.
@@ -585,55 +706,6 @@ bool check_waterfall(const pywel::NasWaterArchiveInputs& inputs, const std::file
         }
         if (!check(*cold, climate, &*inputs.waterfall,
                    firm_at_lip ? IceCover::thin : IceCover::thick, firm_at_lip)) return false;
-        // The level can stream between a calendar change and the next field
-        // update, including while the calendar has no registered day.
-        static std::optional<NasWaterStartupIce> selection;
-        const auto streamed = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
-            inputs.prefab, climate, nullptr, *cold, &*inputs.waterfall, NasShipyardArchive::unavailable,
-            {}, nullptr, [](bool local) noexcept { return local; }, {}, {}, []() noexcept { return selection; });
-        if (!streamed) return false;
-        const auto expect_level = [&](std::optional<NasWaterStartupIce> choice, bool frozen) {
-            selection = choice;
-            return bool(streamed->resolve(nas_waterfall_paths[0])) == frozen;
-        };
-        streamed->observe_waterfall_season(*cold);
-        if (!expect_level(*warm, false) || !expect_level(*cold, firm_at_lip)
-            || !expect_level({}, false) || !expect_level(IceCover::solid, true)
-            || !expect_level(IceCover::thin, false) || !expect_level(IceCover::thick, true)
-            || !expect_level(IceCover::open, false)) {
-            std::fputs("Waterfall root used an outdated choice between field updates.\n", stderr);
-            return false;
-        }
-        // Start warm, freeze, then forward a new level before the first
-        // level's prefab and effect are requested. Its reader stays valid.
-        static std::optional<bool> fixed;
-        fixed = false;
-        const auto catalog = NasWaterResources::prepare(cache, inputs.pami, inputs.meshinfo,
-            inputs.prefab, climate, nullptr, IceCover::open, &*inputs.waterfall,
-            NasShipyardArchive::unavailable, {}, nullptr,
-            [](bool local) noexcept { return fixed.value_or(local); });
-        if (!catalog || catalog->resolve(nas_waterfall_paths[0])) return false;
-        fixed = true;
-        if (catalog->waterfall_status().find(L"Waiting") == std::wstring_view::npos) return false;
-        const auto index = catalog->resolve_index(nas_waterfall_paths[0]);
-        if (!index) return false;
-        const auto* first_level = &catalog->reader_resource(*index);
-        fixed = false;
-        if (catalog->resolve(nas_waterfall_paths[0])
-            || catalog->waterfall_status().find(L"flowing version") == std::wstring_view::npos) return false;
-        for (const auto path : {nas_waterfall_paths[1], nas_waterfall_paths[2]}) {
-            const auto* file = catalog->resolve(path);
-            if (!file || read(file->path) != read(references / path)) return false;
-        }
-        if (read(first_level->path) != read(references / nas_waterfall_paths[0])) return false;
-        fixed.reset();
-        catalog->observe_waterfall_season(*cold);
-        if (bool(catalog->resolve(nas_waterfall_paths[0])) != firm_at_lip) return false;
-        catalog->observe_waterfall_season(*warm);
-        if (catalog->resolve(nas_waterfall_paths[0])) return false;
-        fixed = true;
-        if (catalog->resolve(nas_waterfall_paths[0]) != first_level || catalog->resolve(nas_water_original_path))
-            return false;
     }
     return true;
 }
@@ -648,12 +720,17 @@ bool check_climate(const pywel::NasWaterArchiveInputs& inputs, const std::filesy
         || catalog->last_climate_request() != -1 || catalog->resolve("other/climate_texture_1.dds")) return false;
     const auto* first = catalog->resolve("texture/climate_texture_1.dds");
     if (!first || catalog->last_climate_request() != 0 || read(first->path) != stock) return false;
+    catalog->filename_requested(first);
+    if (catalog->winter_climate_file_requested()) return false;
     winter = true;
     const auto* second = catalog->resolve("/TEXTURE\\CLIMATE_TEXTURE_1.DDS");
     if (!second || second == first || catalog->last_climate_request() != 1 || read(second->path) != cold) return false;
+    if (catalog->winter_climate_file_requested()) return false;
+    catalog->filename_requested(second);
     winter = false;
     if (catalog->resolve("texture/climate_texture_1.dds") != first
-        || catalog->last_climate_request() != 0 || read(second->path) != cold) return false;
+        || catalog->last_climate_request() != 0 || read(second->path) != cold
+        || !catalog->winter_climate_file_requested()) return false;
 
     constexpr float x = -10175.3945f, z = -4408.3726f;
     const auto baseline = pywel::decode_climate_grid(stock);
@@ -769,7 +846,7 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
         std::puts("Clock-build startup supplied all 262144 stock climate cells and forwarded the native DDS with Thick ice.");
-        if (!check_ice(*inputs, scratch / L"cache") || !check_river_restream(*inputs, scratch / L"cache")) {
+        if (!check_ice(*inputs, scratch / L"cache")) {
             std::fputs("Nas startup ice selection or authored resource routing differed.\n", stderr);
             return 1;
         }
@@ -781,12 +858,22 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 9) {
         if (!check_waterfall(*inputs, scratch / L"cache", argv[8])) {
-            std::fputs("Placed waterfall eligibility, source bytes or headwater selection differed.\n", stderr);
+            std::fputs("Stock waterfall effect eligibility, source bytes or headwater selection differed.\n", stderr);
             return 1;
         }
-        std::puts("Verified waterfall restreams between field updates, unavailable day, four ice states, delayed dependencies, stable handles and opposing headwater/pool climates.");
+        std::puts("Verified the frozen stock effect route, four manual ice states, headwater gradients and stock level/prefab forwarding.");
+        if (!check_live_water(*inputs, scratch / L"cache")) {
+            std::fputs("Live river and curtain request selection differed.\n", stderr);
+            return 1;
+        }
+        std::puts("Verified four river modes, Winter and Summer, old handles, metadata and out-of-order curtain and river opens in one session.");
     }
     if (argc >= 10) {
+        if (inputs->shipyard != pywel::NasShipyardArchive::build_26776744_with_paths
+            && inputs->shipyard != pywel::NasShipyardArchive::build_27031466_with_paths) {
+            std::fputs("The current shipyard companion path was not qualified.\n", stderr);
+            return 1;
+        }
         const auto shipyard = pywel::NasWaterResources::prepare(scratch / L"cache",
             inputs->pami, inputs->meshinfo, inputs->prefab, inputs->climate, requested_winter,
             pywel::IceCover::thick, &*inputs->waterfall, inputs->shipyard);
@@ -797,18 +884,16 @@ int wmain(int argc, wchar_t** argv)
         std::puts("Verified 60 current shipyard rows, 22 ordinary rod points, alternate assignments, frozen/thaw decisions and missing source fallback.");
         std::puts("Verified resident and placement return polarity, concurrent thaw, opaque return bits and loaded schedule overrides.");
         if (argc == 11) {
-            if (!check_resident_fishing(*shipyard)) {
-                std::fputs("Resident angler ownership, bank position or freeze/thaw verdict differed.\n",stderr);
+            const auto resident_ok = check_resident_fishing(*shipyard,inputs->shipyard);
+            const auto placement_ok = check_placement_routes(*shipyard,argv[9],inputs->shipyard);
+            if (!resident_ok || !placement_ok) {
+                std::fputs("Current Nas resident or placement schedule checks failed.\n",stderr);
                 return 1;
             }
-            std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor and return on thaw. Inland route and rod-only vetoes set distinct events.");
-            std::puts("Seven lower Nas rod schedules decline the rod at their shared inland stop during ice. An outbound route point also declines it. Thaw, alternative activity and fresh placement forward.");
-            if (!check_placement_routes(*shipyard,argv[9])) {
-                std::fputs("Resolved shipyard row or proposed fishing placement differed.\n",stderr);
-                return 1;
-            }
+            std::puts("Verified resident fishing at the Nas bank, alternate activity, stale actor, and return on thaw.");
+            std::puts("Verified archive-qualified outbound route, thaw and upper-floor forwarding through the resident callback.");
             std::puts("Verified 60 shipyard placement routes with four handle flags, native call count, bank transforms and thaw.");
-            if (!check_loaded_categories(*shipyard, argv[10])) {
+            if (!check_loaded_categories(*shipyard, argv[10], inputs->shipyard)) {
                 std::fputs("Loaded shipyard category or native fallback differed.\n", stderr);
                 return 1;
             }

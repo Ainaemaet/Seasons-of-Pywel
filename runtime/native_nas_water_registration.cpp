@@ -268,17 +268,51 @@ void NativeNasWaterRegistration::completion_return(
     }
 }
 
+bool NativeNasWaterRegistration::reset_adopted(std::uintptr_t scene)
+{
+    const std::lock_guard lock(mutex_);
+    if (route_open_ || !scene || receipt_.scene != scene || !receipt_.factory_returned_scene
+        || receipt_.add != Add::accepted || !receipt_.initialization_completed) {
+        return false;
+    }
+    clear_receipt();
+    return true;
+}
+
+bool NativeNasWaterRegistration::reset_rolled_back()
+{
+    const std::lock_guard lock(mutex_);
+    if (route_open_ || receipt_.add == Add::forwarding || !receipt_.factory_attempted || !receipt_.scene)
+        return false;
+    clear_receipt();
+    return true;
+}
+
+bool NativeNasWaterRegistration::reset_drained()
+{
+    const std::lock_guard lock(mutex_);
+    if (route_open_ || receipt_.add == Add::forwarding) return false;
+    clear_receipt();
+    return true;
+}
+
 bool NativeNasWaterRegistration::reset_unattempted()
 {
     const std::lock_guard lock(mutex_);
     if (route_open_ || receipt_.factory_attempted || forwarded(receipt_.add)) {
         return false;
     }
+    clear_receipt();
+    return true;
+}
+
+void NativeNasWaterRegistration::clear_receipt()
+{
     api_ = {};
     target_ = {};
     receipt_ = {};
     completion_serial_ = 0;
-    return true;
+    observed_scene_.store(0, std::memory_order_release);
 }
 
 }  // namespace pywel

@@ -2,6 +2,7 @@
 #include "native_nas_water_profile.hpp"
 #include "native_nas_water_removal.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,10 @@ constexpr char solid_path[] = "pywel/water/v1/0123456789abcdef/surface.pami";
 constexpr Family solid_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 3};
 constexpr Family thick_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 2};
 constexpr Family thin_family{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 1};
+constexpr char open_path[] = "pywel/water/v1/abcdef0123456789/surface.pami";
+constexpr Family open_family{open_path, "pywel/water/v1/abcdef0123456789/river.pam", 0};
+constexpr std::uintptr_t open_parent = 0x21a028, open_child = 0x21b028, open_text = 0x21c000;
+constexpr std::uintptr_t liquid_weak_cell = 0x206140;
 Family family = solid_family;
 
 void need(bool condition, const char* message)
@@ -70,17 +75,21 @@ void store(void* bytes, std::size_t offset, const T& value)
 }
 
 struct Fixture {
-    std::array<std::uint8_t, 0x1a000> bytes{};
+    std::array<std::uint8_t, 0x1d000> bytes{};
     NativeNasWaterStage stage;
     water_scene_lease::Lease lease;
     Owner donor;
     void* donor_storage = nullptr;
+    std::uintptr_t donor_parent = solid_parent, donor_text = solid_text;
+    std::uintptr_t resident_source = 0, resident_source_mesh = 0;
+    std::uintptr_t resident_target = 0, resident_target_mesh = 0;
     std::uintptr_t held_weak_slot = 0;
     std::uint32_t last_error = 0;
     unsigned add_calls = 0, creates = 0, copied_add_destroys = 0, passthroughs = 0;
     unsigned copies = 0, clones = 0, begins = 0, ends = 0, binds = 0;
     std::vector<std::uintptr_t> destroyed;
     bool current = true, source_current = true, quiescent = true, ready = true;
+    Phase active_phase = phase;
     bool alias = false, wrong_binding = false, lose_phase = false;
     std::uint32_t registration_add_return = nas_water_add_return;
     const NativeNasWaterRetirementSites* retirement_sites = &nas_water_retained_retirement;
@@ -167,12 +176,12 @@ bool read(void* out, std::uintptr_t address, std::size_t size)
 
 bool current(const Phase& observed)
 {
-    return f->current && phase.Same(observed);
+    return f->current && f->active_phase.Same(observed);
 }
 
 bool source_current(std::uintptr_t address, const Phase& observed)
 {
-    return current(observed) && f->source_current && address == original_scene;
+    return current(observed) && f->source_current && address == (f->resident_source ? f->resident_source : original_scene);
 }
 
 bool quiescent(void* value)
@@ -217,7 +226,7 @@ void destroy_request(void* request)
 void* metadata(void* source)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(source);
-    need(address == original_scene || address == keeper, "metadata only for source or keeper");
+    need(address == original_scene || address == keeper || address == f->resident_source, "metadata only for source or keeper");
     return reinterpret_cast<void*>(descriptor);
 }
 
@@ -226,6 +235,21 @@ std::uintptr_t clone(void* type, const void* source, std::uint8_t flags)
     need(reinterpret_cast<std::uintptr_t>(type) == descriptor && flags == 1, "exact clone ABI");
     const auto address = reinterpret_cast<std::uintptr_t>(source);
     ++f->clones;
+    if (f->resident_source) {
+        need(address == f->resident_source || address == keeper, "clone the current resident or its keeper");
+        const bool from_resident = address == f->resident_source;
+        const auto target = from_resident ? keeper : f->resident_target;
+        const auto target_mesh = from_resident ? keeper_mesh : f->resident_target_mesh;
+        const auto source_mesh = from_resident ? f->resident_source_mesh : keeper_mesh;
+        need(target != address && source_mesh != target_mesh, "private clone never aliases the active source");
+        std::fill_n(f->bytes.begin() + (target - original_scene), 0x800, std::uint8_t{0});
+        std::fill_n(f->bytes.begin() + (target_mesh - original_scene), 0x800, std::uint8_t{0});
+        f->make_scene(target, target_mesh);
+        f->make_mesh(target_mesh);
+        f->put(target_mesh + 0x160, f->get<std::uintptr_t>(source_mesh + 0x160));
+        f->put(target_mesh + 0x168, f->get<std::uintptr_t>(source_mesh + 0x168));
+        return target;
+    }
     if (address == original_scene) {
         f->make_scene(keeper, keeper_mesh);
         f->make_mesh(keeper_mesh);
@@ -278,7 +302,7 @@ std::size_t read_range(void*, std::uint64_t at, std::span<std::uint8_t> out) noe
 void guard_begin(void* mesh_address)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(mesh_address);
-    need(address == solid_mesh, "guard only the fresh Solid Mesh");
+    need(address == (f->resident_target ? f->resident_target_mesh : solid_mesh), "guard only the fresh candidate Mesh");
     ++f->begins;
     f->put(address + 0x1a, std::uint8_t{2});
 }
@@ -286,19 +310,21 @@ void guard_begin(void* mesh_address)
 void guard_end(void* mesh_address)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(mesh_address);
-    need(address == solid_mesh && f->get<std::uint8_t>(address + 0x1a) == 2, "balance guard on same Mesh");
+    need(address == (f->resident_target ? f->resident_target_mesh : solid_mesh)
+        && f->get<std::uint8_t>(address + 0x1a) == 2, "balance guard on same Mesh");
     ++f->ends;
     f->put(address + 0x1a, std::uint8_t{0});
 }
 
 void bind(void* mesh_address, const void* donor)
 {
-    need(reinterpret_cast<std::uintptr_t>(mesh_address) == solid_mesh && donor == f->donor_storage
-        && f->get<std::uint8_t>(solid_mesh + 0x1a) == 2, "bind the exact guarded Solid Mesh");
+    const auto target = f->resident_target ? f->resident_target_mesh : solid_mesh;
+    need(reinterpret_cast<std::uintptr_t>(mesh_address) == target && donor == f->donor_storage
+        && f->get<std::uint8_t>(target + 0x1a) == 2, "bind the exact guarded candidate Mesh");
     ++f->binds;
     if (!f->wrong_binding) {
-        f->put(solid_mesh + 0x160, solid_text);
-        f->put(solid_mesh + 0x168, solid_parent);
+        f->put(target + 0x160, f->donor_text);
+        f->put(target + 0x168, f->donor_parent);
     }
     if (f->lose_phase) {
         f->current = false;
@@ -314,8 +340,8 @@ void* donor_ctor(void* storage)
 
 void* path_ctor(void* temporary, const char* path, std::uint8_t flags)
 {
-    need(!flags && std::strcmp(path, solid_path) == 0, "only exact Solid donor path");
-    store(temporary, 0, solid_text);
+    need(!flags && std::strcmp(path, family.parent) == 0, "only the current donor path");
+    store(temporary, 0, f->donor_text);
     return temporary;
 }
 
@@ -330,7 +356,7 @@ void load(void* donor, void*, std::uint8_t flags)
 {
     need(!flags, "normal PAMI load");
     if (f->ready) {
-        store(donor, 0x30, solid_parent);
+        store(donor, 0x30, f->donor_parent);
     }
 }
 
@@ -342,7 +368,7 @@ std::uintptr_t donor_destroy(void* donor, std::uint32_t flags)
 }
 
 bool admit(Action, const Phase& observed) { return current(observed); }
-bool published(const Family& candidate) { return candidate.mode == family.mode && std::strcmp(candidate.parent, solid_path) == 0; }
+bool published(const Family& candidate) { return candidate.mode == family.mode && std::strcmp(candidate.parent, family.parent) == 0; }
 
 bool completion_observer(const NativeNasWaterRegistration::Target& target)
 {
@@ -369,7 +395,8 @@ bool forward_add(void* manager, void* raw)
         && field<std::uintptr_t>(raw, 0x18) == owner_cell
         && field<std::uint32_t>(raw, 0x38) == 0xdeadbeef, "Add receives retained original collection and caller payload");
     if (!f->skip_completion) {
-        auto& registration = candidate == solid ? f->stage.registration() : f->stage.liquid_registration();
+        auto& registration = candidate == solid || f->resident_target
+            ? f->stage.registration() : f->stage.liquid_registration();
         const auto entry = registration.completion_enter(completion_args, f->reject_add ? 0 : 1, completion_observer,
                                                           read_range, nullptr);
         need(entry && !registration.receipt().completion, "completion entry alone grants no returned receipt");
@@ -458,9 +485,10 @@ constexpr water_pami::Api pami{donor_ctor, path_ctor, path_destroy, path_assign,
 constexpr NativeNasWaterScene original_source{original_scene, mesh, authored_transform};
 using State = NativeNasWaterStage::State;
 
-void initialize(Fixture& state)
+void initialize(Fixture& state, const Phase& observed = phase)
 {
     f = &state;
+    state.active_phase = observed;
     f->make_scene(original_scene, mesh);
     f->make_mesh(mesh);
     f->put(original_scene + 0x58, std::uint8_t{5});
@@ -486,8 +514,8 @@ void initialize(Fixture& state)
     f->put(completion_args + 0x10, completion_list);
     f->put(completion_list, completion_value);
     f->put(completion_value + 0x10, solid);
-    need(f->lease.AcquireBorrowedScene(phase, request, original_scene, read), "capture natural Scene");
-    need(f->donor.Init(pami, phase, family) && f->donor.Request(phase, family), "prepare Solid donor");
+    need(f->lease.AcquireBorrowedScene(observed, request, original_scene, read), "capture natural Scene");
+    need(f->donor.Init(pami, observed, family) && f->donor.Request(observed, family), "prepare Solid donor");
 }
 
 State prepare()
@@ -503,46 +531,148 @@ void finish()
     need(f->lease.Release(phase) && f->donor.Release(phase), "release outer source and donor references");
 }
 
-void verify_pinned_image(const char* filename, bool updated)
+void verify_pinned_image(const char* filename, std::string_view build)
 {
+    const bool current = build == "27031466";
+    const bool updated = build == "26776744";
     std::ifstream exe(filename, std::ios::binary);
+    std::array<std::uint8_t, 0x40> dos{};
+    need(static_cast<bool>(exe.read(reinterpret_cast<char*>(dos.data()), dos.size())), "read DOS header");
+    const auto nt = native_bytes::value_at<std::uint32_t>(dos, 0x3c);
+    std::array<std::uint8_t, 24> header{};
+    exe.seekg(nt);
+    need(static_cast<bool>(exe.read(reinterpret_cast<char*>(header.data()), header.size()))
+         && native_bytes::value_at<std::uint32_t>(header, 0) == 0x4550, "read PE header");
+    const auto section_count = native_bytes::value_at<std::uint16_t>(header, 6);
+    const auto optional_size = native_bytes::value_at<std::uint16_t>(header, 20);
+    need(section_count > 0 && section_count <= 64 && optional_size >= 112 && optional_size <= 4096,
+         "bounded PE section table");
+    std::vector<std::array<std::uint32_t, 3>> sections;
+    exe.seekg(static_cast<std::streamoff>(nt) + header.size() + optional_size);
+    for (unsigned i = 0; i < section_count; ++i) {
+        std::array<std::uint8_t, 40> section{};
+        need(static_cast<bool>(exe.read(reinterpret_cast<char*>(section.data()), section.size())), "read section header");
+        sections.push_back({native_bytes::value_at<std::uint32_t>(section, 12),
+                            native_bytes::value_at<std::uint32_t>(section, 16),
+                            native_bytes::value_at<std::uint32_t>(section, 20)});
+    }
     struct DiskImage {
         std::ifstream& file;
-        std::uint32_t cleanup_adjustment;
-    } disk{exe, updated ? 0x506000u : 0x50d200u};
+        const std::vector<std::array<std::uint32_t, 3>>& sections;
+        std::uintptr_t altered_rva = 0;
+    } disk{exe, sections};
     const auto read_disk = [](void* context, std::uint64_t at, std::span<std::uint8_t> out) noexcept -> std::size_t {
         auto& image_file = *static_cast<DiskImage*>(context);
         auto& file = image_file.file;
         file.clear();
+        if (at < image) return 0;
         const auto rva = at - image;
-        const auto adjustment = rva >= 0x10000000 ? image_file.cleanup_adjustment : 0xc00;
-        file.seekg(static_cast<std::streamoff>(rva - adjustment));
-        return file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size())) ? out.size() : 0;
+        const auto section = std::find_if(image_file.sections.begin(), image_file.sections.end(), [&](const auto& s) {
+            return rva >= s[0] && rva - s[0] < s[1] && out.size() <= s[1] - (rva - s[0]);
+        });
+        if (section == image_file.sections.end()) return 0;
+        file.seekg(static_cast<std::streamoff>((*section)[2] + rva - (*section)[0]));
+        if (!file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()))) return 0;
+        if (image_file.altered_rva >= rva && image_file.altered_rva - rva < out.size()) {
+            out[image_file.altered_rva - rva] ^= 1u;
+        }
+        return out.size();
     };
-    const auto& registration = updated ? nas_water_26776744_registration : nas_water_retained_registration;
-    const auto& foreign = updated ? nas_water_retained_registration : nas_water_26776744_registration;
+    const auto& registration = current ? nas_water_27031466_registration
+        : updated ? nas_water_26776744_registration : nas_water_retained_registration;
     need(matches_nas_water_registration_image(image, read_disk, &disk, registration),
          "pinned create, UUID, Add, completion and caller bytes");
-    need(!matches_nas_water_registration_image(image, read_disk, &disk, foreign),
-         "other game's registration sites are refused");
-    const auto& cleanup = updated ? nas_water_26776744_retirement : nas_water_retained_retirement;
-    const auto& foreign_cleanup = updated ? nas_water_retained_retirement : nas_water_26776744_retirement;
+    for (const auto* other : {&nas_water_retained_registration, &nas_water_26776744_registration,
+                              &nas_water_27031466_registration}) {
+        if (other != &registration) {
+            need(!matches_nas_water_registration_image(image, read_disk, &disk, *other),
+                 "other game's registration sites are refused");
+        }
+    }
+    const auto& cleanup = current ? nas_water_27031466_retirement
+        : updated ? nas_water_26776744_retirement : nas_water_retained_retirement;
     need(matches_nas_water_retirement_image(image, read_disk, &disk, cleanup),
          "pinned concrete cleanup and destruction call chain");
-    need(!matches_nas_water_retirement_image(image, read_disk, &disk, foreign_cleanup),
-         "other game's cleanup sites are refused");
-    const auto& removal = updated ? nas_water_26776744_removal : nas_water_retained_removal;
-    const auto& foreign_removal = updated ? nas_water_retained_removal : nas_water_26776744_removal;
+    for (const auto* other : {&nas_water_retained_retirement, &nas_water_26776744_retirement,
+                              &nas_water_27031466_retirement}) {
+        if (other != &cleanup) {
+            need(!matches_nas_water_retirement_image(image, read_disk, &disk, *other),
+                 "other game's cleanup sites are refused");
+        }
+    }
+    const auto& removal = current ? nas_water_27031466_removal
+        : updated ? nas_water_26776744_removal : nas_water_retained_removal;
     need(matches_nas_water_removal_image(image, read_disk, &disk, removal),
          "pinned guarded removal, queue receiver, lock methods, and owner getter slot");
-    need(!matches_nas_water_removal_image(image, read_disk, &disk, foreign_removal),
-         "other game's guarded removal sites are refused");
-    const auto& profile = updated ? nas_water_26776744_profile : nas_water_retained_profile;
-    const auto& other_profile = updated ? nas_water_retained_profile : nas_water_26776744_profile;
+    for (const auto* other : {&nas_water_retained_removal, &nas_water_26776744_removal,
+                              &nas_water_27031466_removal}) {
+        if (other != &removal) {
+            need(!matches_nas_water_removal_image(image, read_disk, &disk, *other),
+                 "other game's guarded removal sites are refused");
+        }
+    }
+    const auto& profile = current ? nas_water_27031466_profile
+        : updated ? nas_water_26776744_profile : nas_water_retained_profile;
+    if (current) {
+        auto reflected_setter = profile;
+        reflected_setter.mesh_bind.rva = 0x38c2590;
+        need(!matches_nas_water_scene_image(image, reflected_setter, read_disk, &disk),
+             "the reflected pointer-value setter cannot satisfy the direct PAMI reference Bind ABI");
+        disk.altered_rva = 0x38c2485;
+        need(!matches_nas_water_scene_image(image, profile, read_disk, &disk),
+             "a changed typed reference copy call revokes Mesh Bind admission");
+        disk.altered_rva = 0x38c2479;
+        need(!matches_nas_water_scene_image(image, profile, read_disk, &disk),
+             "a changed direct-reference argument route revokes Mesh Bind admission");
+        disk.altered_rva = 0;
+        std::puts("2.06 direct PAMI setter matches; the crash's reflected setter and altered argument/copy routes are refused.");
+        disk.altered_rva = 0x4019a37;
+        need(!matches_nas_water_removal_image(image, read_disk, &disk, removal),
+             "an altered 2.06 Core context load is refused");
+        disk.altered_rva = 0;
+        auto obsolete_slot = cleanup;
+        obsolete_slot.cleanup_slot = nas_water_26776744_retirement.cleanup_slot;
+        need(!matches_nas_water_retirement_image(image, read_disk, &disk, obsolete_slot),
+             "the 2.06 token query cannot be admitted as a release");
+        need(matches_nas_water_resident_cover_route(image, read_disk, &disk, AlmanacGameBuild::steam_27031466)
+            && !matches_nas_water_resident_cover_route(image, read_disk, &disk, AlmanacGameBuild::steam_26776744),
+             "the 2.06 PAMI path is allowed and the previous build's parser is refused");
+        std::puts("2.06 stock UUID, factory, Add and completion sites matched the pinned image.");
+        std::puts("2.06 Cold/Summer retirement and World destroy match the pinned image. The old cleanup slot is refused.");
+        std::puts("2.06 authored PAMI route and guarded streaming removal sites match the pinned image.");
+    }
     need(matches_nas_water_scene_image(image, profile, read_disk, &disk),
          "pinned Scene lifecycle, donor requests, clone, mesh binding and transform");
-    need(!matches_nas_water_scene_image(image, other_profile, read_disk, &disk),
-         "other game's scene and resource sites are refused");
+    for (const auto* other : {&nas_water_retained_profile, &nas_water_26776744_profile, &nas_water_27031466_profile}) {
+        if (other != &profile) {
+            need(!matches_nas_water_scene_image(image, *other, read_disk, &disk),
+                 "other game's scene and resource sites are refused");
+        }
+    }
+    if (current) {
+        auto interior_mesh = profile.types;
+        interior_mesh.mesh = 0x622ae48;
+        need(!matches_nas_water_206_mesh_primary(image, interior_mesh, read_disk, &disk),
+             "the prior inferred Mesh interior table is refused by its constructor publication");
+        need(matches_nas_curtain_effect_206(image, read_disk, &disk, nas_curtain_27031466_scene),
+             "the stock Effect constructor, native setter slots and typed inline reference match");
+        auto interior_effect = nas_curtain_27031466_scene;
+        interior_effect.effect = 0x616c5a8;
+        need(!matches_nas_curtain_effect_206(image, read_disk, &disk, interior_effect),
+             "the prior Effect interior table is refused by its constructor publication");
+        disk.altered_rva = 0x38b339b;
+        need(!matches_nas_water_scene_image(image, profile, read_disk, &disk),
+             "a changed Mesh primary publication cannot qualify the current profile");
+        disk.altered_rva = 0x3415878;
+        need(!matches_nas_curtain_effect_206(image, read_disk, &disk, nas_curtain_27031466_scene),
+             "a changed Effect primary publication cannot qualify the current curtain");
+        disk.altered_rva = 0;
+        std::puts("2.06 primary Mesh and Effect publications match; old interior tables and changed constructors are refused.");
+        disk.altered_rva = 0x3ac2d73;
+        need(!matches_nas_water_scene_image(image, profile, read_disk, &disk),
+             "a changed child array access cannot qualify the current Scene profile");
+        std::puts("2.06 Scene request and mesh bindings pass the pinned image with all Scene fields checked.");
+    }
 }
 
 void verify_registration(std::uint32_t add_return)
@@ -583,7 +713,8 @@ void verify_registration(std::uint32_t add_return)
         if (state.wrong_uuid) {
             finish();
         } else {
-            need(!state.stage.release(phase, read_range, nullptr) && state.stage.owned() && state.destroyed.empty(),
+            need(!state.stage.release_unselected_graph(phase, std::nullopt, read_range, nullptr)
+                 && state.stage.owned() && state.destroyed.empty(),
                 "attempted graph awaits a real retirement receipt");
         }
     }
@@ -694,13 +825,36 @@ void verify_firm_readiness()
     need(observe().gate == Gate::physical_role && !state.transform_calls, "Summer cannot replace the Solid Cold token");
     state.put(cold + 0x1b0, cold_token);
 
+    constexpr std::uintptr_t activation_owner = 0x21c800;
+    state.put(cold + 0x178,activation_owner);
+    state.put(activation_owner + 0x10,std::uint8_t{0});
     const auto found = observe();
     need(found.gate == Gate::ready && found.height_delta == 0 && found.container == collision_container
         && found.attachments[0].first_token == cold_token && found.attachments[0].token_count == 1
         && found.attachments[1].first_token == summer_token && found.attachments[1].token_count == 2,
         "exact native collision role and authored height ready");
+    need(found.attachments[0].lifecycle_flags == 0x100 && found.attachments[0].enabled == 1
+        && found.attachments[0].state == 2 && found.attachments[0].activation_owner == activation_owner
+        && found.attachments[0].activation_enabled == 0 && (found.attachments[0].read_mask & 127) == 127,
+        "diagnostic preserves raw readiness and disabled activation prerequisite without changing admission");
     need(!state.stage.registration().receipt().completion && state.transform_calls == 1,
         "physical readiness uses the retained Init and attachment checks independently of completion diagnostics");
+    auto completed_types=nas_water_retained_scene_types;
+    completed_types.completed_firm_cold=true;
+    const NativeNasWaterCollisionTarget completed_target{image,solid,solid_mesh,original_collection,
+        family.parent,{solid_parent,solid_child},completed_types};
+    state.put(cold+0x64,std::uint32_t{0x300});
+    for (unsigned raw=0;raw<256;++raw) {
+        state.put(cold+0x190,static_cast<std::uint8_t>(raw));
+        const auto gate=inspect_nas_water_solid_collision(completed_target,read_range,nullptr).gate;
+        if ((gate==Gate::ready)!=(raw==2 || raw==3)) std::fprintf(stderr,"raw %u gate %u\n",raw,static_cast<unsigned>(gate));
+        need((gate==Gate::ready)==(raw==2 || raw==3),"new native Cold completion requires 2/3; prepared zero stays pending");
+    }
+    state.put(cold+0x190,std::uint8_t{2});
+    state.put(cold+0x64,std::uint32_t{0x100});
+    need(inspect_nas_water_solid_collision(completed_target,read_range,nullptr).gate==Gate::lifecycle,
+        "current native enable lifecycle bit must remain present");
+    std::puts("Current Cold completion rejects every prepared/disabled/unknown state; preserves completed 2/3.");
     need(observe(next_phase).gate == Gate::registration && state.transform_calls == 1, "stale epoch cannot call GetTransform");
 
     state.observed_transform.position[1] += .25f;
@@ -768,7 +922,33 @@ void verify_thin_readiness()
         "Thin requires the original nonempty set of fluid roles");
     need(inspect_nas_water_solid_collision(target, read_range, nullptr).gate == Gate::scene,
         "fluid readiness is independent of Firm scene flags");
+    const auto replace_after_token = +[](void* context, std::uint64_t address,
+        std::span<std::uint8_t> bytes) noexcept {
+        const auto copied = read_range(nullptr, address, bytes);
+        auto& site = *static_cast<std::uintptr_t*>(context);
+        if (copied && site && address == cold + 0x1b0) {
+            f->put(site, std::uintptr_t{0});
+            site = 0;
+        }
+        return copied;
+    };
+    for (const auto site : {cold, cold + 0x20, cold + 0x28}) {
+        auto changed_slot = site;
+        const auto original = state.get<std::uintptr_t>(site);
+        const auto observed = inspect_nas_water_thin_collision(target,
+            {{original_parent, original_child}, true, false}, replace_after_token, &changed_slot);
+        state.put(site, original);
+        need(!changed_slot && observed.gate == Gate::changed,
+             "resident readiness cannot inherit a token from a retyped or detached attachment");
+        need(check_roles(true, false) == Gate::ready, "a fresh physical attachment requalifies");
+    }
+    std::puts("Resident water refuses late changes to attachment type and Scene or mesh owner.");
     verify_stage_retirement(state);
+}
+
+std::uintptr_t expected_weak(std::uintptr_t scene)
+{
+    return scene == solid ? solid_weak_cell : scene == liquid ? liquid_weak_cell : source_weak_cell;
 }
 
 void* removal_weak(void* header)
@@ -777,7 +957,7 @@ void* removal_weak(void* header)
     if (reinterpret_cast<std::uintptr_t>(header) != address + 0x28) {
         return nullptr;
     }
-    return reinterpret_cast<void*>(address == solid ? solid_weak_cell : source_weak_cell);
+    return reinterpret_cast<void*>(expected_weak(address));
 }
 
 bool removal_ready(void* source)
@@ -810,7 +990,8 @@ NativeNasWaterRetirement::Result terminal_owner(void* opaque)
     auto& state = *static_cast<Fixture*>(opaque);
     need(NativeNasWaterRetirement::observing_cleanup(), "exact owner call opens cleanup scope");
     const auto observed = observer_context();
-    const auto target_mesh = state.removal_target == solid ? solid_mesh : mesh;
+    const auto target_mesh = state.removal_target == solid ? solid_mesh
+        : state.removal_target == liquid ? liquid_mesh : mesh;
     const std::array attachments{state.get<std::uintptr_t>(target_mesh + 0x240),
                                  state.get<std::uintptr_t>(target_mesh + 0x248)};
     state.put(target_mesh + 0x240, std::uintptr_t{0});
@@ -829,7 +1010,7 @@ NativeNasWaterRetirement::Result terminal_owner(void* opaque)
          "retained attachment layout publishes exact pre-forward tokens");
     state.put(state.removal_target + 0x78, std::uintptr_t{0});
     state.put(state.removal_target + 0x3d, std::uint8_t{1});
-    if (state.removal_target == original_scene) {
+    if (state.removal_target == (state.resident_source ? state.resident_source : original_scene)) {
         state.source_current = false;
     }
     return {0x123456789abcdef0, 551};
@@ -839,7 +1020,7 @@ std::uintptr_t remove_scene(void* manager, const void* options, std::uint8_t pen
 {
     ++f->removal_calls;
     need(reinterpret_cast<std::uintptr_t>(manager) == phase.manager && !pending && !force
-        && field<std::uintptr_t>(options, 0) == (f->removal_target == solid ? solid_weak_cell : source_weak_cell)
+        && field<std::uintptr_t>(options, 0) == expected_weak(f->removal_target)
         && field<std::uint8_t>(options, 8) == 1
         && field<std::uint8_t>(options, 9) == 1, "exact ready-owner removal options");
     if (f->active_retirement) {
@@ -874,11 +1055,9 @@ void prepare_original_removal_fields(Fixture& state)
     state.put(original_scene + 0xfc, std::uint8_t{0x40});
 }
 
-void verify_updated_scene_and_guard()
+void verify_updated_scene_and_guard(
+    const NativeNasWaterSceneTypes& types, const NativeNasWaterRemovalSites& sites)
 {
-    const auto& profile = nas_water_26776744_profile;
-    const auto& types = profile.types;
-    const auto& sites = profile.removal;
     Fixture state;
     initialize(state);
     prepare_original_removal_fields(state);
@@ -886,8 +1065,10 @@ void verify_updated_scene_and_guard()
         0x8b, 0x87, 0xa3, 0x55, 0x54, 0, 0x6f, 0x7a, 4,
     };
     state.put(original_scene, image + types.scene);
-    state.put(original_scene + 0x1d0, authored_transform);
-    state.put(original_scene + 0x200, placement);
+    state.put(original_scene + types.layout.transform, authored_transform);
+    state.put(original_scene + types.layout.uuid, placement);
+    state.put(original_scene + types.layout.components, original_scene + 0x400);
+    state.put(original_scene + types.layout.component_count, std::uint32_t{1});
     state.put(mesh, image + types.mesh);
     state.put(mesh + 0x58, std::uint8_t{1});
     state.put(mesh + 0x138, image + types.reference);
@@ -895,17 +1076,51 @@ void verify_updated_scene_and_guard()
     state.put(original_child - 0x28, image + types.child);
     state.put(original_collection, image + types.collection);
     state.put(core, image + sites.core_table);
+    state.put(core + sites.manager_offset, phase.manager);
+    state.put(core + sites.context_offset, consumer);
     need(inspect_nas_water_scene(image, original_scene, read_range, nullptr, types).has_value()
         && !inspect_nas_water_scene(image, original_scene, read_range, nullptr),
          "current Scene and embedded Mesh reference require matching types");
     need(read_nas_water_baseline(image, mesh, read_range, nullptr, types).has_value()
         && !read_nas_water_baseline(image, mesh, read_range, nullptr),
          "current resource pair passes through to collision admission");
+    state.put(mesh + 0x240, baseline_attachment);
+    state.put(baseline_attachment, image + types.cold);
+    state.put(baseline_attachment + 0x1b0, cold_token);
+    const auto baseline = read_nas_water_baseline(image, mesh, read_range, nullptr, types);
+    need(baseline && baseline->cold_physical, "the current authored baseline sees its cold attachment");
+    const auto replace_attachment = +[](void* argument, std::uint64_t at,
+        std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        const auto copied = read_range(nullptr, at, bytes);
+        if (copied && at == baseline_attachment + 0x1b0) {
+            auto& selected = *static_cast<std::uintptr_t*>(argument);
+            if (selected) {
+                f->put(selected, std::uintptr_t{0});
+                selected = 0;
+            }
+        }
+        return copied;
+    };
+    for (auto address : {mesh + 0x240, original_parent - 0x28 + 0x90, baseline_attachment}) {
+        const auto original = state.get<std::uintptr_t>(address);
+        auto trigger = address;
+        const auto unavailable = read_nas_water_baseline(image, mesh, replace_attachment, &trigger, types);
+        state.put(address, original);
+        need(!trigger && !unavailable, "baseline must refuse an attachment or resource replaced during token capture");
+        need(read_nas_water_baseline(image, mesh, read_range, nullptr, types) == baseline,
+             "a fresh unchanged baseline must still qualify");
+    }
+    state.put(mesh + 0x248, baseline_attachment);
+    need(!read_nas_water_baseline(image, mesh, read_range, nullptr, types),
+         "duplicate attachment cannot establish baseline roles");
+    state.put(mesh + 0x240, std::uintptr_t{0});
+    state.put(mesh + 0x248, std::uintptr_t{0});
+    std::puts("Authored water baseline refuses late slot, type and resource changes and duplicate attachments.");
     state.put(original_child - 0x28, image + nas_water_retained_scene_types.child);
     need(!read_nas_water_baseline(image, mesh, read_range, nullptr, types),
          "refuse a stale mesh resource type");
-    const auto read_guard = +[](void*, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
-        const auto& selected = nas_water_26776744_removal;
+    const auto read_guard = +[](void* context, std::uint64_t at, std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+        const auto& selected = *static_cast<NativeNasWaterRemovalSites*>(context);
         const auto guard = image + selected.guard;
         if (at == guard + 0x14 && bytes.size() == sizeof(std::int32_t)) {
             store(bytes.data(), 0, f->guard_recursion);
@@ -921,11 +1136,18 @@ void verify_updated_scene_and_guard()
         }
         return read_range(nullptr, at, bytes);
     };
+    auto selected = sites;
     const auto admitted = [&] {
         return in_nas_water_removal_window(image, image + sites.consumer_return, consumer,
-                                           original_collection, phase, read_guard, nullptr, sites);
+                                           original_collection, phase, read_guard, &selected, selected);
     };
     need(admitted(), "the updated caller can retire a Scene inside the typed collection and lock");
+    state.put(core + sites.manager_offset, std::uintptr_t{0});
+    need(!admitted(), "the current Core must own the manager at its exact slot");
+    state.put(core + sites.manager_offset, phase.manager);
+    state.put(core + sites.context_offset, std::uintptr_t{0});
+    need(!admitted(), "the current Core must own the streaming context at its exact slot");
+    state.put(core + sites.context_offset, consumer);
     state.guard_thread = phase.thread + 1;
     need(!admitted(), "the updated caller must own the streaming lock");
     state.guard_thread = phase.thread;
@@ -983,7 +1205,239 @@ NativeNasWaterRetirement::Api retirement_api()
         {read, retirement_current, scene_type, mesh_type, image + sites.cold_table,
          image + sites.summer_table, nullptr, retirement_current,
          water_cold_tokens::Layout::SingleToken20405, sites.cleanup_return},
+        &sites,
     };
+}
+
+void verify_resident_replacement(IceCover original, const Family& replacement)
+{
+    using Gate = NativeNasWaterCollisionGate;
+    family = replacement;
+    Fixture state;
+    initialize(state);
+    prepare_original_removal_fields(state);
+
+    const auto original_container = baseline_attachment + 0x300;
+    const auto original_members = original_container + 0x80;
+    state.put(mesh + 0x58, std::uint8_t{1});
+    state.put(original_scene + 0xfd, static_cast<std::uint8_t>(original >= IceCover::thick ? 0x18 : 0));
+    state.put(original_scene + 0x108, original_container);
+    state.put(original_container, image + 0x5f93900);
+    state.put(original_container + 0x20, original_members);
+    state.put(original_container + 0x28, std::uint32_t{1});
+    state.put(original_members, baseline_attachment);
+    state.put(mesh + 0x240, baseline_attachment);
+    active_attachment(state, baseline_attachment, image + nas_water_cold_vtable_rva);
+    state.put(baseline_attachment + 0x20, owner_cell + 0x10);
+    state.put(baseline_attachment + 0x28, owner_cell + 0x20);
+    state.put(owner_cell + 0x28, mesh + 0x28);
+    state.put(baseline_attachment + 0x1b0, cold_token + 2);
+
+    NativeNasWaterStage::Resident resident{original, nas_water_original_path, {original_parent, original_child}};
+    const auto prepare_resident = [&] {
+        return state.stage.prepare(api, phase, original_source, state.lease, state.donor, family,
+                                   read_range, nullptr, &resident);
+    };
+    resident.resources.child = solid_child;
+    need(prepare_resident() == State::waiting && !state.binds,
+        "a different resident resource pair cannot start replacement");
+    resident.resources.child = original_child;
+    need(prepare_resident() == State::staged && state.stage.submit(phase, family, read_range, nullptr),
+        "stage and register a donor for the exact current resident");
+    state.stage.registration().initialized(solid, completion_observer);
+    state.put(solid + 0x58, std::uint8_t{5});
+    state.put(solid + 0xfd, static_cast<std::uint8_t>(family.mode >= 2 ? 0x18 : 0));
+    state.put(solid + 0x78, owner_cell);
+    state.put(solid + 0x108, collision_container);
+    state.put(solid_mesh + 0x58, std::uint8_t{1});
+    state.put(solid_mesh + 0x5b, std::uint8_t{1});
+    state.put(solid_mesh + 0x60, solid_scene_cell);
+    state.put(solid_scene_cell + 8, solid + 0x28);
+    state.put(solid_mesh_cell + 8, solid_mesh + 0x28);
+    state.put(collision_container, image + 0x5f93900);
+    state.put(collision_container + 0x20, collision_members);
+    state.put(collision_container + 0x28, std::uint32_t{1});
+    state.put(collision_members, cold);
+    state.put(solid_mesh + 0x240, cold);
+    active_attachment(state, cold, image + nas_water_cold_vtable_rva);
+    state.put(cold + 0x1b0, UINT64_MAX);
+    const auto ready = [&] { return state.stage.ice_readiness(phase, state.donor, family, read_range, nullptr).gate; };
+    const auto configure = [&] {
+        return state.stage.prepare_original_retirement(retirement_api(), retirement_phase, state.lease,
+                                                       state.donor, family, read_range, nullptr);
+    };
+    const auto submit = [&] {
+        return state.stage.submit_original_retirement(retirement_phase, state.lease, state.donor,
+                                                      family, read_range, nullptr);
+    };
+    need(ready() == Gate::physical_role && !configure(), "missing replacement physics holds the source in place");
+    state.put(cold + 0x1b0, cold_token);
+    need(ready() == Gate::ready && configure(), "candidate and current physical owners are ready");
+    state.put(mesh + 0x168, solid_parent);
+    need(!submit() && !state.removal_calls, "a resident rebind after preparation cancels removal");
+    state.put(mesh + 0x168, original_parent);
+    state.put(cold + 0x20, owner_cell + 0x10);
+    need(!submit() && !state.removal_calls, "attachment owned by the old Scene cannot commit");
+    state.put(cold + 0x20, solid_scene_cell);
+    state.active_retirement = &state.stage.original_retirement();
+    state.expected_attachments = state.expected_tokens = 1;
+    need(submit() && state.removal_calls == 1 && !state.stage.finish_original_retirement(retirement_phase),
+        "wait for actual source-body destruction before calling the replacement current");
+    water_scene_lease::Lease destination;
+    NativeNasWaterScene adopted{};
+    NativeNasWaterStage::Resident adopted_identity{};
+    const auto adopt = [&] {
+        return state.stage.adopt_replacement(retirement_phase, state.donor, family, destination,
+                                            adopted, adopted_identity, read_range, nullptr);
+    };
+    need(!adopt() && !destination.Owned(), "adoption waits for actual source-body destruction");
+    const std::array retired{cold_token + 2};
+    state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, retired);
+    need(state.stage.finish_original_retirement(retirement_phase) && ready() == Gate::ready
+        && !state.stage.prepare_liquid(phase, read_range, nullptr),
+        "replacement remains ready and a former cover cannot be cloned as liquid");
+    const auto completion = state.stage.registration().completion_enter(
+        completion_args, 1, completion_observer, read_range, nullptr);
+    need(completion.has_value(), "hold a late completion for the previous registration");
+    need(adopt() && adopted.scene == solid && adopted.mesh == solid_mesh
+        && adopted_identity.cover == static_cast<IceCover>(family.mode) && adopted_identity.parent_path == family.parent
+        && adopted_identity.resources == NativeNasWaterResourcePair{solid_parent, solid_child}
+        && destination.Scene(phase, read) == solid && !state.stage.owned() && state.stage.ice_mode() == -1
+        && !state.stage.original_retirement().attempted()
+        && state.stage.original_retirement().origin() == NativeNasWaterRetirement::Origin::none,
+        "adopt the exact registered graph and recycle the attempt with its original source gone");
+    state.stage.registration().completion_return(*completion, completion_observer, read_range, nullptr);
+    need(!state.stage.registration().receipt().scene && !state.stage.registration().receipt().completion,
+        "a late completion cannot repopulate the recycled slot");
+    need(destination.Release(phase) && state.lease.Release(phase) && state.donor.Release(phase),
+        "release fixture references");
+}
+
+void publish_resident_collision(Fixture& state, const NativeNasWaterScene& sample, IceCover cover, std::uint64_t token)
+{
+    const bool first = sample.scene == original_scene;
+    const bool second = sample.scene == solid;
+    const auto scene_cell = first ? owner_cell + 0x10 : second ? solid_scene_cell : liquid_scene_cell;
+    const auto mesh_cell = first ? owner_cell + 0x20 : second ? solid_mesh_cell : liquid_mesh_cell;
+    const auto attachment = first ? baseline_attachment : second ? cold : liquid_attachment;
+    const auto container = first ? baseline_attachment + 0x300 : second ? collision_container : liquid_container;
+    const auto members = container + 0x80;
+    const auto weak = expected_weak(sample.scene);
+
+    state.put(sample.scene + 0x58, std::uint8_t{5});
+    state.put(sample.scene + 0xfc, std::uint8_t{0x40});
+    state.put(sample.scene + 0xfd, static_cast<std::uint8_t>(cover >= IceCover::thick ? 0x18 : 0));
+    state.put(sample.scene + 0x30, weak);
+    state.put(weak + 4, std::uint8_t{1});
+    state.put(weak + 8, sample.scene + 0x28);
+    state.put(sample.scene + 0x78, owner_cell);
+    state.put(sample.scene + 0x108, container);
+    state.put(sample.mesh + 0x58, std::uint8_t{1});
+    state.put(sample.mesh + 0x5b, std::uint8_t{1});
+    state.put(sample.mesh + 0x60, scene_cell);
+    state.put(scene_cell + 8, sample.scene + 0x28);
+    state.put(mesh_cell + 8, sample.mesh + 0x28);
+    state.put(container, image + 0x5f93900);
+    state.put(container + 0x20, members);
+    state.put(container + 0x28, std::uint32_t{1});
+    state.put(members, attachment);
+    state.put(sample.mesh + 0x240, attachment);
+    active_attachment(state, attachment, image + nas_water_cold_vtable_rva);
+    state.put(attachment + 0x20, scene_cell);
+    state.put(attachment + 0x28, mesh_cell);
+    state.put(attachment + 0x1b0, token);
+}
+
+void verify_same_bank_sequence(IceCover startup)
+{
+    using Gate = NativeNasWaterCollisionGate;
+    Fixture state;
+    family = thick_family;
+    initialize(state);
+    need(state.donor.Release(phase), "switch from fixture setup to exact selected donor");
+    prepare_original_removal_fields(state);
+    state.resource(open_parent, open_child);
+    state.put(open_text, open_text + 0x80);
+    state.put(open_text + 0x80, open_path);
+    state.expected_attachments = state.expected_tokens = 1;
+
+    NativeNasWaterScene source = original_source;
+    NativeNasWaterStage::Resident identity{startup, nas_water_original_path, {original_parent, original_child}};
+    water_scene_lease::Lease adopted_leases[2];
+    auto* held = &state.lease;
+    std::optional<NativeNasWaterRegistration::CompletionEntry> first_add;
+    publish_resident_collision(state, source, identity.cover, cold_token);
+    for (std::uint64_t step = 0; step < 3; ++step) {
+        const bool turn = step % 2 != 0;
+        family = identity.cover == IceCover::open ? thick_family : open_family;
+        const auto next_cover = static_cast<IceCover>(family.mode);
+        const auto target_parent = next_cover == IceCover::open ? open_parent : solid_parent;
+        const auto target_child = next_cover == IceCover::open ? open_child : solid_child;
+        const NativeNasWaterScene target{turn ? liquid : solid, turn ? liquid_mesh : solid_mesh, authored_transform};
+        state.resident_source = source.scene;
+        state.resident_source_mesh = source.mesh;
+        state.removal_target = source.scene;
+        state.resident_target = target.scene;
+        state.resident_target_mesh = target.mesh;
+        state.donor_parent = target_parent;
+        state.donor_text = next_cover == IceCover::open ? open_text : solid_text;
+        state.source_current = true;
+        state.skip_completion = step == 2;
+        need(state.donor.Init(pami, phase, family) && state.donor.Request(phase, family),
+            "new save requests the opposite independently named donor");
+        need(state.stage.prepare(api, phase, source, *held, state.donor, family,
+                                 read_range, nullptr, &identity) == State::staged
+             && state.stage.submit(phase, family, read_range, nullptr),
+             "the same stage can register again from a previously adopted resident");
+
+        auto& registration = state.stage.registration();
+        if (state.skip_completion) {
+            need(first_add.has_value() && first_add->target.scene == target.scene,
+                "fixture reuses the first allocation for a newer request");
+            registration.completion_return(*first_add, completion_observer, read_range, nullptr);
+            need(!registration.receipt().completion, "same address from an older Add cannot satisfy newer registration");
+        }
+        registration.initialized(target.scene, completion_observer);
+        publish_resident_collision(state, target, next_cover, cold_token + step + 1);
+        if (step == 0) {
+            first_add = registration.completion_enter(completion_args, 1, completion_observer, read_range, nullptr);
+        }
+
+        const auto configure = [&] {
+            return state.stage.prepare_original_retirement(retirement_api(), retirement_phase, *held, state.donor,
+                                                           family, read_range, nullptr);
+        };
+        const auto remove_previous = [&] {
+            return state.stage.submit_original_retirement(retirement_phase, *held, state.donor,
+                                                          family, read_range, nullptr);
+        };
+        need(configure(), "exact registered replacement admits guarded removal of the previous resident");
+        state.current = false;
+        need(!remove_previous() && state.removal_calls == step, "a World replacement holds the previous body");
+        state.current = true;
+        state.active_retirement = &state.stage.original_retirement();
+        need(remove_previous() && state.removal_calls == step + 1, "one guarded removal for this resident");
+        const std::array wrong_token{cold_token + step + 1};
+        state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, wrong_token);
+        need(!state.stage.finish_original_retirement(retirement_phase), "replacement collision does not retire source collision");
+        const std::array retired{cold_token + step};
+        state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, retired);
+        need(state.stage.finish_original_retirement(retirement_phase), "receive original body destruction in the same World");
+
+        auto& next = adopted_leases[turn];
+        need(state.stage.ice_readiness(phase, state.donor, family, read_range, nullptr).gate == Gate::ready
+            && state.stage.adopt_replacement(retirement_phase, state.donor, family, next,
+                                             source, identity, read_range, nullptr),
+            "handoff to the alternate lease without changing World, collection or waterline");
+        need(source.scene == target.scene && source.mesh == target.mesh && identity.cover == next_cover
+            && identity.resources == NativeNasWaterResourcePair{target_parent, target_child}
+            && next.Scene(phase, read) == target.scene && !state.stage.owned(),
+            "handoff publishes the donor pair of the newly active resident");
+        need(held->Release(phase) && state.donor.Release(phase), "release the previous lease after adoption");
+        held = &next;
+    }
+    need(held->Release(phase) && state.removal_calls == 3 && state.creates == 3,
+        "three successive transitions in one World each have one Add and one old-body removal");
 }
 
 void verify_stage_retirement(Fixture& state)
@@ -1106,6 +1560,49 @@ void verify_stage_retirement(Fixture& state)
          "replayed pre-World drain cannot release any native request twice");
 }
 
+void verify_rearm_after_pre_world()
+{
+    family = thick_family;
+    Fixture old;
+    initialize(old);
+    prepare_original_removal_fields(old);
+    publish_resident_collision(old, original_source, IceCover::open, cold_token);
+    const NativeNasWaterStage::Resident initial{IceCover::open, nas_water_original_path, {original_parent, original_child}};
+    need(old.stage.prepare(api, phase, original_source, old.lease, old.donor, family, read_range, nullptr, &initial)
+        == State::staged && old.stage.submit(phase, family, read_range, nullptr), "first World entered live river update");
+    const NativeNasWaterScene target{solid, solid_mesh, authored_transform};
+    old.stage.registration().initialized(solid, completion_observer);
+    publish_resident_collision(old, target, IceCover::thick, cold_token + 1);
+    need(old.stage.prepare_original_retirement(retirement_api(), retirement_phase, old.lease, old.donor,
+                                              family, read_range, nullptr),
+         "old World has an armed pending source journal");
+    old.active_retirement = &old.stage.original_retirement();
+    old.expected_attachments = old.expected_tokens = 1;
+    need(old.stage.submit_original_retirement(retirement_phase, old.lease, old.donor, family, read_range, nullptr)
+        && !old.stage.finish_original_retirement(retirement_phase),
+         "pre-World may occur while source-token destruction is still pending");
+    const auto late = old.stage.registration().completion_enter(completion_args, 1, completion_observer, read_range, nullptr);
+    need(late.has_value(), "hold an old-generation completion");
+    need(old.stage.release_before_shutdown(retirement_phase, current, read_range, nullptr)
+        && !old.stage.owned() && !old.stage.original_retirement().tracking()
+        && !old.stage.original_retirement().status().armed && !old.stage.registration().receipt().scene
+        && old.removal_calls == 1, "qualified drain discards incomplete receipts after releasing all owned references");
+    need(old.lease.Release(phase) && old.donor.Release(phase), "release outer references in the first World");
+
+    Fixture next;
+    initialize(next, next_phase);
+    need(old.stage.prepare(api, phase, original_source, next.lease, next.donor, family, read_range, nullptr, &initial)
+        == State::waiting && !next.clones, "stale World cannot reuse the drained stage");
+    old.stage.registration().completion_return(*late, completion_observer, read_range, nullptr);
+    need(!old.stage.registration().receipt().completion, "late old-World completion cannot arm a new stage");
+    need(old.stage.prepare(api, next_phase, original_source, next.lease, next.donor, family, read_range, nullptr, &initial)
+        == State::staged && next.clones == 2,
+         "the same stage prepares in a new World generation while native addresses are reused");
+    need(old.stage.release(next_phase, read_range, nullptr) && next.lease.Release(next_phase) && next.donor.Release(next_phase),
+         "new generation drains independently");
+    std::puts("Nas river stage recovered after a qualified World drain with an unfinished retirement.");
+}
+
 void verify_precommit_rollback()
 {
     for (const bool registered : {false, true}) {
@@ -1170,6 +1667,72 @@ void verify_precommit_rollback()
             && state.get<std::uint64_t>(baseline_attachment + 0x1b0) == cold_token + 2,
             "original water, collection, and collision remain resident");
     }
+}
+
+void verify_resident_rollback_rearm()
+{
+    family = thick_family;
+    for (const bool registered : {false,true}) {
+        Fixture state;
+        state.reject_add = !registered;
+        state.skip_completion = true;
+        initialize(state);
+        prepare_original_removal_fields(state);
+        state.resident_source = original_scene;
+        state.resident_source_mesh = mesh;
+        state.resident_target = solid;
+        state.resident_target_mesh = solid_mesh;
+        publish_resident_collision(state, original_source, IceCover::open, cold_token + 2);
+        const NativeNasWaterStage::Resident baseline{IceCover::open, nas_water_original_path, {original_parent, original_child}};
+        const auto prepare_resident = [&] {
+            return state.stage.prepare(api, phase, original_source, state.lease, state.donor, family,
+                                       read_range, nullptr, &baseline);
+        };
+        const auto rearm = [&] {
+            return state.stage.rearm_resident_after_rollback(retirement_phase, state.lease, read_range, nullptr);
+        };
+        need(prepare_resident() == State::staged && state.stage.submit(phase, family, read_range, nullptr) == registered,
+             "stage the failing replacement against a qualified resident baseline");
+        const auto late = state.stage.registration().completion_enter(
+            completion_args, 1, completion_observer, read_range, nullptr);
+        need(late.has_value(), "hold one completion from the failed replacement");
+        need(!rearm(), "an unresolved registration must keep its stage");
+        if (registered) {
+            const NativeNasWaterScene target{solid, solid_mesh, authored_transform};
+            publish_resident_collision(state, target, IceCover::thick, cold_token);
+            state.active_retirement = &state.stage.solid_retirement();
+            state.removal_target = solid;
+            state.expected_attachments = state.expected_tokens = 1;
+            need(state.stage.prepare_solid_rollback(retirement_api(), retirement_phase, state.lease, read_range, nullptr)
+                && state.stage.submit_solid_rollback(retirement_phase, state.lease, read_range, nullptr)
+                && !state.stage.finish_solid_retirement(retirement_phase) && !rearm(),
+                 "do not recycle an attached candidate before its native destruction receipt");
+            const std::array retired{cold_token};
+            state.active_retirement->destroyed(retirement_phase, retirement_phase, retirement_phase.world, retired);
+            need(state.stage.finish_solid_retirement(retirement_phase), "the rolled-back candidate is retired");
+        } else {
+            need(state.stage.discard_detached_solid(phase, state.lease, read_range, nullptr),
+                 "the rejected, detached candidate is released");
+        }
+        state.put(baseline_attachment + 0x1b0, UINT64_MAX);
+        need(!rearm(), "a completed rollback cannot rearm against a changed baseline");
+        state.put(baseline_attachment + 0x1b0, cold_token + 2);
+        need(rearm() && !state.stage.owned() && state.stage.ice_mode() == -1
+             && !state.stage.registration().receipt().scene && !state.stage.solid_retirement().attempted(),
+             "completed resident rollback must free the stage while the same baseline is current");
+        need(state.get<std::uintptr_t>(original_scene + 0x78) == owner_cell
+             && state.get<std::uint64_t>(baseline_attachment + 0x1b0) == cold_token + 2,
+             "rearming never retires the preserved resident");
+        state.reject_add = false;
+        need(prepare_resident() == State::staged && state.stage.submit(phase, family, read_range, nullptr),
+             "the same resident can accept a fresh registration after rollback");
+        state.stage.registration().completion_return(*late, completion_observer, read_range, nullptr);
+        need(!state.stage.registration().receipt().completion,
+             "a late rolled-back completion cannot alter the new registration at the same address");
+        need(state.stage.release_before_shutdown(retirement_phase, current, read_range, nullptr)
+             && state.lease.Release(phase) && state.donor.Release(phase), "release the replay's owned references");
+    }
+    std::puts("Nas resident rollback preserved the original and recycled both detached and retired candidates.");
 }
 
 void verify_retirement(const NativeNasWaterRetirementSites& sites)
@@ -1271,10 +1834,26 @@ int main(int argc, char** argv)
             && state.get<std::uintptr_t>(keeper_mesh + 0x168) == original_parent
             && state.get<std::uintptr_t>(solid_mesh + 0x168) == solid_parent, "only Solid candidate changed");
         need(prepare() == State::staged && state.binds == 1, "no repeated preparation while staged");
-        need(!state.stage.release(next_phase, read_range, nullptr) && state.destroyed.empty(),
+        need(state.stage.release_unselected_graph(phase, IceCover::solid, read_range, nullptr)
+             && state.stage.owned() && state.destroyed.empty(), "an unchanged choice keeps the unsubmitted graph");
+        need(!state.stage.release_unselected_graph(next_phase, std::nullopt, read_range, nullptr)
+             && state.destroyed.empty(),
              "another generation cannot destroy a stage");
+        need(state.stage.release_unselected_graph(phase, std::nullopt, read_range, nullptr)
+             && !state.stage.owned() && state.stage.ice_mode() == -1 && state.creates == 0
+             && state.lease.Scene(phase, read) == original_scene,
+             "reverting to the resident state releases only the unsubmitted graph");
         finish();
         need(state.destroyed == std::vector<std::uintptr_t>{solid, keeper, owner_cell, original_scene}, "release in native ownership order");
+    }
+    {
+        Fixture state;
+        initialize(state);
+        need(prepare() == State::staged
+             && state.stage.release_unselected_graph(phase, IceCover::thin, read_range, nullptr)
+             && !state.stage.owned() && state.creates == 0 && state.lease.Scene(phase, read) == original_scene,
+             "a different requested cover releases the old plan while keeping the resident river");
+        finish();
     }
     {
         Fixture state;
@@ -1309,10 +1888,11 @@ int main(int argc, char** argv)
         finish();
         need(state.ends == 1 && state.destroyed.size() == 4, "original qualified phase can unwind partial bind");
     }
-    const bool updated = argc == 3 && std::string_view(argv[2]) == "26776744";
-    need(argc == 2 || updated, "pinned executable argument with optional build 26776744");
-    verify_pinned_image(argv[1], updated);
-    verify_updated_scene_and_guard();
+    const auto build = argc == 3 ? std::string_view(argv[2]) : std::string_view{};
+    need(argc == 2 || build == "26776744" || build == "27031466", "pinned executable with optional build");
+    verify_pinned_image(argv[1], build);
+    verify_updated_scene_and_guard(nas_water_26776744_scene_types, nas_water_26776744_removal);
+    verify_updated_scene_and_guard(nas_water_27031466_scene_types, nas_water_27031466_removal);
     for (const auto& variant : {solid_family, thick_family, thin_family}) {
         family = variant;
         {
@@ -1327,6 +1907,7 @@ int main(int argc, char** argv)
         }
         verify_registration(nas_water_add_return);
         verify_registration(nas_water_26776744_registration.add_return);
+        verify_registration(nas_water_27031466_registration.add_return);
         if (family.mode == 1) {
             verify_thin_readiness();
         } else {
@@ -1335,7 +1916,20 @@ int main(int argc, char** argv)
         verify_guarded_removal();
         verify_retirement(nas_water_retained_retirement);
         verify_retirement(nas_water_26776744_retirement);
+        verify_retirement(nas_water_27031466_retirement);
         verify_precommit_rollback();
     }
+    verify_resident_rollback_rearm();
+    constexpr Family open_fixture{solid_path, "pywel/water/v1/0123456789abcdef/river.pam", 0};
+    verify_resident_replacement(IceCover::thick, open_fixture);
+    verify_resident_replacement(IceCover::open, thick_family);
+    verify_resident_replacement(IceCover::solid, thin_family);
+    verify_resident_replacement(IceCover::thin, solid_family);
+    verify_rearm_after_pre_world();
+    verify_same_bank_sequence(IceCover::thick);
+    verify_same_bank_sequence(IceCover::open);
+    std::puts("Nas resident river replay passed from warm and cold starts across successive switches and reused addresses.");
+    std::puts("Nas resident river replacement passed in both directions with physical-owner and retirement checks.");
+    std::puts("Nas pre-submission reversal released abandoned graphs while retaining the current river and attempted registrations.");
     std::puts("Nas River native freeze, thaw, guarded retirement, and rollback replay passed");
 }

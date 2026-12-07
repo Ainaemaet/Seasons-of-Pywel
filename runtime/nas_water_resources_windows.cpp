@@ -3,6 +3,8 @@
 
 #include "nas_water_assets.hpp"
 #include "climate_grid.hpp"
+#include "nas_resident_witness.hpp"
+#include "nas_diagnostics.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -20,6 +22,12 @@
 
 namespace pywel {
 namespace {
+std::uint64_t wardrobe_trace_key(std::string_view name) noexcept
+{
+    std::uint64_t value=0xcbf29ce484222325ull;
+    for(const auto byte:name)value=(value^static_cast<unsigned char>(byte))*0x100000001b3ull;
+    return value;
+}
 
 struct File {
     HANDLE handle;
@@ -252,6 +260,30 @@ struct FishingPointSnapshot {
     bool operator==(const FishingPointSnapshot&) const = default;
 };
 
+bool read_category(NasShipyardArchive archive, std::uint64_t image,
+    ScheduleReader copy, FishingPointSnapshot& snap) noexcept
+{
+    const bool current = nas_shipyard_archive_206(archive);
+    const auto manager_slot = current ? 0x7410f68 : 0x726b278;
+    const auto directory = current ? 0x18 : 0x20;
+    if (!copy(image, manager_slot, snap.manager) || !copy(snap.manager, directory, snap.categories)
+        || snap.categories.size > snap.categories.capacity || snap.categories.capacity > 4096
+        || snap.category_index >= snap.categories.size) return false;
+
+    if (!current) return copy(snap.categories.data, 24ull * snap.category_index, snap.entry);
+
+    // Steam 2.06 reads a 48-byte entry with the archive offset and length
+    // after the key and name. ToolFishingRod is in the base body.
+    const auto offset = 48ull * snap.category_index;
+    std::uint32_t body_size{};
+    std::uint8_t source{};
+    return copy(snap.categories.data, offset, snap.entry.key)
+        && copy(snap.categories.data, offset + 0x10, snap.entry.body_offset)
+        && copy(snap.categories.data, offset + 0x14, body_size) && body_size == 70
+        && copy(snap.categories.data, offset + 0x18, source) && source == 0
+        && copy(snap.categories.data, offset + 0x20, snap.entry.cached);
+}
+
 // Read the ordinary first point only. Every eligible point in the qualified
 // shipyard source has exactly one category. The original game call may release
 // the row, so the whole lookup takes place before control returns to the game.
@@ -272,17 +304,15 @@ std::optional<FishingPointSnapshot> read_fishing_point(NasShipyardArchive archiv
         || snap.tags.capacity < 1 || snap.tags.capacity > 256
         || !copy(snap.tags.data, 0, snap.category_index)) return {};
 
-    // ValidScheduleAction constructs 24-byte entries from (key, body offset).
-    // The current file identifies ToolFishingRod at byte 356. Check the
+    // The admitted archive fixes the ToolFishingRod body offset. Check the
     // selected entry itself, so another index can still select the same rod.
-    if (!copy(image, 0x726b278, snap.manager) || !copy(snap.manager, 0x20, snap.categories)
-        || snap.categories.size > snap.categories.capacity || snap.categories.capacity > 4096
-        || snap.category_index >= snap.categories.size
-        || !copy(snap.categories.data, 24ull * snap.category_index, snap.entry)
-        || snap.entry.key != known.front().category_keys.front() || snap.entry.body_offset != 356) return {};
+    if (!read_category(archive, image, copy, snap)
+        || snap.entry.key != known.front().category_keys.front()
+        || snap.entry.body_offset != nas_shipyard_rod_offset(archive)) return {};
     if (snap.entry.cached) {
         std::uint32_t loaded_key{};
-        if (!copy(snap.entry.cached, 8, loaded_key) || loaded_key != snap.entry.key) return {};
+        const auto key_offset = nas_shipyard_archive_206(archive) ? 0 : 8;
+        if (!copy(snap.entry.cached, key_offset, loaded_key) || loaded_key != snap.entry.key) return {};
     }
     return snap;
 }
@@ -306,20 +336,27 @@ struct ResidentPosition {
     bool operator==(const ResidentPosition&) const = default;
 };
 
-std::optional<ResidentPosition> read_resident_position(ScheduleReader copy, std::uint64_t image,
-    std::uint64_t actor, std::uint64_t selected) noexcept
+bool first_rod_selection(ScheduleReader copy, std::uint64_t selected) noexcept
+{
+    std::array<std::uint8_t, 2> pair{};
+    return copy(selected, 0, pair) && pair == std::array<std::uint8_t, 2>{0, 0};
+}
+
+std::optional<ResidentPosition> read_resident_position(NasShipyardArchive archive,
+    ScheduleReader copy, std::uint64_t image, std::uint64_t actor, std::uint64_t selected) noexcept
 {
     // ClientActor and ClientTransformSyncActorComponent primary tables for
-    // Steam 26776744. The game returns this packet directly for identity TRS.
-    constexpr std::uint64_t actor_table = 0x5996708, transform_table = 0x59d0b40;
+    // each game build. The game returns this packet directly for identity TRS.
+    const bool current = nas_shipyard_archive_206(archive);
+    const std::uint64_t actor_table = current ? 0x5b241f0 : 0x5996708;
+    const std::uint64_t transform_table = current ? 0x5b5f308 : 0x59d0b40;
     if (!image || image > UINT64_MAX-transform_table) return {};
     ResidentPosition p{};
-    std::array<std::uint8_t, 2> pair{};
     std::uint64_t type{}, parent{};
     std::array<std::uint32_t, 11> trs{};
     constexpr auto one = std::bit_cast<std::uint32_t>(1.f);
     constexpr std::array<std::uint32_t, 11> identity{one,one,one,0,0,0,one,0,0,0,0};
-    if (!copy(selected,0,pair) || pair != std::array<std::uint8_t, 2>{0,0}
+    if (!first_rod_selection(copy, selected)
         || !copy(actor,0,type) || type != image+actor_table || !copy(actor,0x68,p.owner)
         || !copy(p.owner,0x1a0,p.transform) || !copy(p.transform,0,type) || type != image+transform_table
         || !copy(p.transform,8,parent) || parent != actor || !copy(p.transform,0xd0,trs) || trs != identity
@@ -352,18 +389,23 @@ bool NasAnglerPlacementFrame::valid() const noexcept
         && placed == selected + 4 && activity == transform + 0x450;
 }
 
-std::uint64_t NasAnglerPlacementFrame::result(std::uint64_t original, const NasShipyardAssignment& assignment,
-    NasFishingConditions current, NativeRangeReader read, void* context) const noexcept
+bool NasWaterResources::resident_selection_matches(
+    std::uint64_t selected, NativeRangeReader read, void* context) noexcept
 {
-    if ((original & 0xffu) != 1 || !assignment.has_fishing_point() || !current.winter_ice()
-        || !valid() || !read) return original;
+    return read && first_rod_selection({read, context}, selected);
+}
+
+std::optional<NasAnglerPlacementFrame::Outputs> NasAnglerPlacementFrame::read_outputs(
+    NativeRangeReader read, void* context) const noexcept
+{
+    if (!valid() || !read) return {};
     const ScheduleReader copy{read, context};
-    AnglerPlacementSelection selection{};
-    std::array<float, 3> position{};
+    Outputs outputs{};
+    auto& selection = outputs.selection;
     if (!copy(activity, 0, selection.activity) || selection.activity != 1
         || !copy(selected, 0, selection.selected) || !copy(placed, 0, selection.placed)
-        || !copy(transform, 0x1c, position)) return original;
-    return assignment.placement_result(original, selection, position, current);
+        || !copy(transform, 0x1c, outputs.world)) return {};
+    return outputs;
 }
 
 NasShipyardAssignment NasWaterResources::capture_loaded_angler_assignment(std::uint64_t image,
@@ -393,25 +435,27 @@ std::optional<NasResidentAngler> NasWaterResources::capture_resident_angler(std:
     const ScheduleReader copy{reader, context};
     ScheduleIdentity id{};
     if (!copy(row,0,id) || id[0] != 0x97669a74u) return {};
-    const auto position = read_resident_position(copy,image,actor,selected);
+    const auto position = read_resident_position(shipyard_,copy,image,actor,selected);
     if (!position) return {};
     const auto assignment = read_assignment(shipyard_,image,row,copy,&id);
-    if (!assignment.has_fishing_point() || read_resident_position(copy,image,actor,selected) != position) return {};
+    if (!assignment.has_fishing_point() || read_resident_position(shipyard_,copy,image,actor,selected) != position) return {};
     auto world = position->local;
     world[0] += 1000.f * position->grid[0];
     world[2] += 1000.f * position->grid[1];
     return NasResidentAngler{assignment,world};
 }
 
+#include "regional_water_catalog.inl"
+
 std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
     const std::filesystem::path& cache_directory,
     std::span<const std::uint8_t> pami, std::span<const std::uint8_t> meshinfo,
     std::span<const std::uint8_t> prefab, std::span<const std::uint8_t> climate,
-    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterfallAssets* waterfall,
+    bool (*winter_for_texture)() noexcept, NasWaterStartupIce ice, const NasWaterResourcePayload* waterfall,
     NasShipyardArchive shipyard, std::span<const std::uint8_t> wardrobe, WardrobeSeason wardrobe_season,
-    NasWaterfallSelection waterfall_selection, const WardrobeExclusions& exclusions,
-    std::vector<std::uint16_t> elevations, NasRiverSelection river_selection,
-    const SnowFootprintAssets* snow_footprints)
+    const WardrobeExclusions& exclusions, std::vector<std::uint16_t> elevations, NasRiverSelection selection,
+    std::span<const NasWaterResourcePayload> resident_curtains,std::span<const std::uint8_t> regional_water,
+    std::span<const std::uint8_t> regional_bounds,std::span<const std::uint8_t> regional_companions)
 {
     const auto families = prepare_nas_water_resource_families(pami, meshinfo, prefab);
     if (!families || !cache_directory.is_absolute()
@@ -426,17 +470,19 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
 
     std::unique_ptr<NasWaterResources> catalog(new NasWaterResources);
     catalog->shipyard_ = shipyard;
-    if (elevations.size() == climate_texels) catalog->elevations_ = std::move(elevations);
+    catalog->elevations_ = std::move(elevations);
+    catalog->river_selection_ = selection;
     const auto* automatic_ice_season = std::get_if<SeasonReading>(&ice);
     // The field clock and snow renderer use the original grid even when the
     // game reads its own DDS. Only the optional texture override needs two files.
     if (auto grid = decode_climate_grid(climate)) catalog->climate_grids_[0] = std::move(*grid);
     const auto& stock_grid = catalog->climate_grids_[0];
-    catalog->river_selection_ = river_selection;
     catalog->river_authored_high_ = sample_climate_day_high(stock_grid, nas_water_authored_xz[0], nas_water_authored_xz[1]);
+    catalog->waterfall_authored_high_ = sample_climate_day_high(stock_grid, nas_waterfall_lip_xz[0], nas_waterfall_lip_xz[1]);
     const auto pool_cover = cover_at(ice, catalog->river_authored_high_, nas_water_authored_xz);
     const int startup_ice_mode = static_cast<int>(pool_cover.value_or(IceCover::open));
     catalog->startup_ice_from_climate_ = automatic_ice_season && pool_cover.has_value();
+    const auto lip_cover = waterfall ? cover_at(ice, catalog->waterfall_authored_high_, nas_waterfall_lip_xz) : std::nullopt;
     std::size_t next = 0;
     for (std::size_t variant = 0; variant < families->size(); ++variant) {
         const auto* family = &(*families)[variant];
@@ -497,37 +543,39 @@ std::unique_ptr<const NasWaterResources> NasWaterResources::prepare(
             catalog->populated_ = next;
         }
     }
-    catalog->footprints_begin_ = catalog->populated_;
-    if (snow_footprints) {
-        next = catalog->footprints_begin_;
-        for (std::size_t i = 0; i < snow_footprints->size(); ++i) {
-            const auto& payload = (*snow_footprints)[i];
-            if (payload.path != snow_footprint_paths[i] || payload.bytes.empty()) break;
-            auto file = materialize(cache_directory, payload);
-            if (!file) break;
-            catalog->entries_[next++] = {payload.path, std::move(*file)};
-        }
-        if (next - catalog->footprints_begin_ == snow_footprints->size()) catalog->populated_ = next;
-    }
-    catalog->waterfall_begin_ = catalog->populated_;
     if (wardrobe_season && !wardrobe.empty())
         catalog->prepare_wardrobe(cache_directory, wardrobe, wardrobe_season, exclusions);
-    if (waterfall) {
-        next = catalog->waterfall_begin_;
-        for (std::size_t i = 0; i < waterfall->size(); ++i) {
-            const auto& payload = (*waterfall)[i];
-            if (payload.path != nas_waterfall_paths[i] || payload.bytes.empty()) return catalog;
-            auto file = materialize(cache_directory, payload);
-            if (!file) return catalog;
-            catalog->entries_[next++] = {payload.path, std::move(*file)};
+    catalog->waterfall_flowing_ = waterfall && (lip_cover == IceCover::open || lip_cover == IceCover::thin);
+    if (waterfall && waterfall->path == nas_waterfall_effect_path && !waterfall->bytes.empty()
+        && (selection || firm_cover(lip_cover))) {
+        if (auto file = materialize(cache_directory, *waterfall)) {
+            auto& entry = catalog->entries_[catalog->populated_++];
+            entry = {waterfall->path, std::move(*file)};
+            catalog->startup_waterfall_ = &entry;
         }
-        // Only publish the redirected level when both of its dependencies exist.
-        catalog->populated_ = next;
-        catalog->waterfall_selection_ = waterfall_selection;
-        catalog->waterfall_authored_high_ = sample_climate_day_high(stock_grid,
-            nas_waterfall_lip_xz[0], nas_waterfall_lip_xz[1]);
-        catalog->waterfall_startup_frozen_ = firm_cover(cover_at(ice, catalog->waterfall_authored_high_, nas_waterfall_lip_xz));
-        if (automatic_ice_season) catalog->waterfall_auto_frozen_.store(catalog->waterfall_startup_frozen_, std::memory_order_relaxed);
+    }
+    if (waterfall && resident_curtains.size() == nas_curtain_assets.size()) {
+        const auto begin = catalog->populated_;
+        std::size_t count = 0;
+        for (const auto& asset : resident_curtains) {
+            const auto& expected = nas_curtain_assets[count];
+            if (asset.path != expected.path || asset.bytes.size() != expected.bytes) break;
+            auto file = materialize(cache_directory, asset);
+            if (!file) break;
+            catalog->entries_[begin + count++] = {asset.path, std::move(*file)};
+        }
+        if (count == nas_curtain_assets.size()) {
+            catalog->resident_curtains_begin_ = begin;
+            catalog->populated_ += count;
+        }
+    }
+    catalog->regional_startup_ice_=ice;
+    if(!regional_water.empty()) {
+        const auto started=GetTickCount64();
+        const bool ready=catalog->prepare_regional_water(cache_directory,regional_water,regional_bounds,regional_companions);
+        const std::array<std::uint64_t,5> values{ready,catalog->regional_bodies_.size(),catalog->regional_files_.size(),
+            regional_water.size(),GetTickCount64()-started};
+        nas_diagnostics::history.offer(nas_diagnostics::Kind::terrain_route,43,values,0,GetTickCount64(),GetCurrentThreadId());
     }
     return catalog;
 }
@@ -597,9 +645,13 @@ void NasWaterResources::prepare_wardrobe(const std::filesystem::path& directory,
             excluded_looks.insert(name);
         } else {
             std::string logical(name);
-            auto file = materialize(directory, {logical, {data.begin(), data.begin() + bytes}});
-            if (!file) return;
-            files.push_back({{std::move(logical), std::move(*file)}, mask});
+            // A conflicted cache file only prevents this variant from loading.
+            // Continue checking the pack and let its other outfits load.
+            if (auto file = materialize(directory, {logical, {data.begin(), data.begin() + bytes}})) {
+                file->wardrobe_file = true;
+                file->wardrobe_key = wardrobe_trace_key(logical);
+                files.push_back({{std::move(logical), std::move(*file)}, mask});
+            }
         }
         data = data.subspan(bytes);
     }
@@ -613,10 +665,43 @@ void NasWaterResources::prepare_wardrobe(const std::filesystem::path& directory,
     }
     wardrobe_ = std::move(files);
     wardrobe_season_ = season;
+    const std::array<std::uint64_t,4> wardrobe_values{0,count,wardrobe_.size(),excluded_looks.size()};
+    nas_diagnostics::history.offer(nas_diagnostics::Kind::terrain_route,72,wardrobe_values,0,GetTickCount64(),GetCurrentThreadId());
 }
 
-std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view path) const noexcept
+std::uint32_t NasWaterResources::OrderedWaterRequest::start() const noexcept
 {
+    return ticket_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+}
+
+void NasWaterResources::OrderedWaterRequest::publish(std::uint32_t ticket, unsigned selection) const noexcept
+{
+    auto state = latest_.load(std::memory_order_relaxed);
+    for (;;) {
+        const auto published = static_cast<std::uint32_t>(state >> 32u);
+        const auto distance = ticket - published;
+        // Order tickets modulo 2^32 within half of the sequence range.
+        if (!distance || distance >= 0x80000000u) return;
+
+        auto observation = static_cast<std::uint32_t>(state);
+        if (!state || (observation & selection_mask) != selection)
+            observation = ((observation & ~selection_mask) + selection_mask + 1u) | selection;
+        const auto update = (std::uint64_t{ticket} << 32u) | observation;
+        if (latest_.compare_exchange_weak(state, update, std::memory_order_release, std::memory_order_relaxed)) return;
+    }
+}
+
+NasWaterResources::OrderedWaterRequest::Observation NasWaterResources::OrderedWaterRequest::observation() const noexcept
+{
+    const auto state = static_cast<std::uint32_t>(latest_.load(std::memory_order_acquire));
+    return {state & selection_mask, state >> 3u};
+}
+
+std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view path, Lookup lookup,
+                                                           LookupAdmission admitted) const noexcept
+{
+    const bool requested = lookup == Lookup::request;
+    const auto may_route = [&] { return !admitted || admitted(); };
     if (!path.empty() && normalized_resource_char(path.front()) == '/') {
         path.remove_prefix(1);
     }
@@ -624,6 +709,26 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
         return path.size() == name.size() && std::equal(path.begin(), path.end(), name.begin(),
             [](char supplied, char canonical) { return normalized_resource_char(supplied) == canonical; });
     };
+    if(const auto regional=resolve_regional_index(path,lookup,admitted)) return regional;
+    if (requested && admitted && path.size() >= nas_ice_shader_prefix.size()
+        && std::equal(nas_ice_shader_prefix.begin(), nas_ice_shader_prefix.end(), path.begin(),
+            [](char expected, char supplied) { return expected == normalized_resource_char(supplied); })) {
+        // These opens always forward their original arguments and stock path.
+        // Metadata and opens outside the owned reader do not set this marker.
+        const auto tail = path.substr(nas_ice_shader_prefix.size());
+        std::array<char, 64> suffix;
+        if (tail.size() <= suffix.size()) {
+            std::transform(tail.begin(), tail.end(), suffix.begin(), normalized_resource_char);
+            const std::string_view key(suffix.data(), tail.size());
+            const auto match = std::lower_bound(nas_ice_shader_paths.begin(), nas_ice_shader_paths.end(), key,
+                [](const NasIceShaderPath& candidate, std::string_view name) { return candidate.suffix < name; });
+            if (match != nas_ice_shader_paths.end() && match->suffix == key && admitted()) {
+                const auto index = match - nas_ice_shader_paths.begin();
+                ice_shader_opens_.fetch_or(std::uint64_t{1} << index, std::memory_order_relaxed);
+            }
+        }
+        return {};
+    }
     constexpr std::string_view prefix = "character/appearance/3_npc/";
     if (wardrobe_season_ && path.size() >= prefix.size() && path.size() < 256
         && std::equal(prefix.begin(), prefix.end(), path.begin(),
@@ -633,68 +738,107 @@ std::optional<std::size_t> NasWaterResources::resolve_index(std::string_view pat
         const std::string_view key(buffer.data(), path.size());
         const auto first = std::lower_bound(wardrobe_.begin(), wardrobe_.end(), key,
             [](const Garment& a, std::string_view b) { return a.file.logical < b; });
-        if (first == wardrobe_.end() || first->file.logical != key) return {};
-        const auto season = wardrobe_season_();
-        if (!season || *season == Season::summer || *season > Season::winter) return {};
-        const unsigned mask = 1u << static_cast<unsigned>(*season);
-        for (auto it = first; it != wardrobe_.end() && it->file.logical == key; ++it) {
-            if (it->seasons & mask) return populated_ + static_cast<std::size_t>(it - wardrobe_.begin());
+        const auto trace=[&](std::uint64_t revision,unsigned season,unsigned mask,unsigned outcome) {
+            if(requested) {
+                const std::array<std::uint64_t,5> values{wardrobe_trace_key(key),revision,season,mask,outcome};
+                nas_diagnostics::history.offer(nas_diagnostics::Kind::terrain_route,70,values,0,GetTickCount64(),GetCurrentThreadId());
+            }
+        };
+        if (first == wardrobe_.end() || first->file.logical != key) {trace(0,~0u,0,3);return {};}
+        // A Save can commit while the reader is admitting this lookup.
+        // Retry once with the new season before forwarding an unstable open.
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            const auto revision = wardrobe_season_.revision();
+            const auto season = wardrobe_season_.sample();
+            if (!may_route()) {trace(revision,~0u,0,4);return {};}
+            if (wardrobe_season_.revision() != revision) continue;
+            if (!season || *season > Season::winter) {trace(revision,~0u,0,0);return {};}
+            if (*season == Season::summer) {
+                if (requested) observe_scene(wardrobe_summer_stock);
+                trace(revision,static_cast<unsigned>(*season),2,2);
+                return {};
+            }
+            const unsigned mask = 1u << static_cast<unsigned>(*season);
+            for (auto it = first; it != wardrobe_.end() && it->file.logical == key; ++it) {
+                if (it->seasons & mask) {
+                    if (requested && *season == Season::winter) observe_scene(wardrobe_winter_request);
+                    trace(revision,static_cast<unsigned>(*season),it->seasons,1);
+                    return populated_ + static_cast<std::size_t>(it - wardrobe_.begin());
+                }
+            }
+            trace(revision,static_cast<unsigned>(*season),mask,5);return {};
         }
         return {};
     }
     if (winter_for_texture_ && matches("texture/climate_texture_1.dds")) {
         const unsigned variant = winter_for_texture_() ? 1 : 0;
-        last_climate_.store(static_cast<int>(variant), std::memory_order_relaxed);
+        if (!may_route()) return {};
+        if (requested) last_climate_.store(static_cast<int>(variant), std::memory_order_relaxed);
         return entry_count + variant;
     }
     // Bind the authored instance to the entire ice family. Its private geometry
     // name resolves to the native mesh with mode-specific collision metadata.
     // Stock geometry and collision names continue to forward normally.
     if (river_selection_ && matches(nas_water_original_path)) {
-        const auto mode = cover_at(river_selection_(), river_authored_high_, nas_water_authored_xz).value_or(IceCover::open);
-        last_river_root_.store(static_cast<int>(mode), std::memory_order_release);
-        if (mode == IceCover::open) return {};
-        return river_roots_[static_cast<std::size_t>(mode)];
+        const auto ticket = requested ? river_requests_.start() : 0u;
+        const auto mode = requested_river_cover();
+        if (!may_route()) return {};
+        // Falling back to the stock reader without a qualified profile is
+        // different from observing an explicit open-water selection.
+        if (requested) {
+            river_requests_.publish(ticket, mode ? 1u + static_cast<unsigned>(*mode) : 0u);
+            if (mode && *mode != IceCover::open)
+                startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
+        }
+        if (!mode || *mode == IceCover::open) return {};
+        return river_roots_[static_cast<std::size_t>(*mode)];
     }
     if (!river_selection_ && startup_surface_ && matches(nas_water_original_path)) {
-        startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
+        if (!may_route()) return {};
+        if (requested) startup_requests_.fetch_or(authored_surface, std::memory_order_relaxed);
         return static_cast<std::size_t>(startup_surface_ - entries_.data());
     }
     if (startup_surface_ && matches("leveldata/bin__/hda/hda_55a3878b7a6f005440.meshinfo")) {
-        startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
+        if (requested && may_route()) startup_requests_.fetch_or(stock_collision, std::memory_order_relaxed);
         return {};
     }
-    for (auto i = footprints_begin_; i < waterfall_begin_; ++i) {
-        if (matches(entries_[i].logical)) return i;
+    if (startup_waterfall_ && matches(startup_waterfall_->logical)) {
+        const auto ticket = requested ? waterfall_requests_.start() : 0u;
+        const bool frozen = !river_selection_ || firm_cover(cover_at(river_selection_(), waterfall_authored_high_, nas_waterfall_lip_xz));
+        if (!may_route()) return {};
+        if (requested) waterfall_requests_.publish(ticket, frozen ? 2u : 1u);
+        if (!frozen) return {};
+        if (requested) startup_requests_.fetch_or(waterfall_effect, std::memory_order_relaxed);
+        return static_cast<std::size_t>(startup_waterfall_ - entries_.data());
     }
-    for (auto i = waterfall_begin_; i < populated_; ++i) {
-        if (matches(entries_[i].logical)) {
-            if (i == waterfall_begin_) {
-                const bool frozen = waterfall_frozen();
-                last_waterfall_root_.store(frozen ? 1 : 0, std::memory_order_relaxed);
-                if (!frozen) return {};
-            } else {
-                // A cold level already handed to the loader still owns these private dependencies.
-                waterfall_dependencies_.fetch_or(1u << (i - waterfall_begin_), std::memory_order_relaxed);
-            }
-            return i;
+    if (resident_curtains_begin_) {
+        for (auto i = resident_curtains_begin_; i < populated_; ++i) {
+            if (matches(entries_[i].logical))
+                return may_route() ? std::optional{i} : std::nullopt;
         }
     }
     for (const auto& entry : std::span(entries_).first(entry_count)) {
         if (matches(entry.logical)) {
-            if (&entry == startup_geometry_) startup_requests_.fetch_or(geometry, std::memory_order_relaxed);
-            if (&entry == startup_collision_) startup_requests_.fetch_or(collision, std::memory_order_relaxed);
+            if (!may_route()) return {};
+            if (requested && &entry == startup_geometry_) startup_requests_.fetch_or(geometry, std::memory_order_relaxed);
+            if (requested && &entry == startup_collision_) startup_requests_.fetch_or(collision, std::memory_order_relaxed);
             return static_cast<std::size_t>(&entry - entries_.data());
         }
     }
     return {};
 }
 
+std::optional<IceCover> NasWaterResources::requested_river_cover() const noexcept
+{
+    return river_selection_ ? cover_at(river_selection_(), river_authored_high_, nas_water_authored_xz) : std::nullopt;
+}
+
 const char* NasWaterResources::river_status() const noexcept
 {
-    const auto desired = river_selection_ ? cover_at(river_selection_(), river_authored_high_, nas_water_authored_xz) : std::nullopt;
+    const auto desired = requested_river_cover();
     if (!desired) return "Nas uses stock water on its next request until an ice choice at authored height or local climate is available.";
-    if (authored_fishing_cover() != desired) return "Waiting for the game to request the Nas river surface with this setting.";
+    if (river_requests_.observation().selection != 1u + static_cast<unsigned>(*desired))
+        return "Waiting for the game to request the Nas river surface with this setting.";
     switch (*desired) {
     case IceCover::open: return "The last Nas river surface request used open water.";
     case IceCover::thin: return "The last Nas river surface request selected Thin ice with fluid physics.";
@@ -704,40 +848,57 @@ const char* NasWaterResources::river_status() const noexcept
     return "";
 }
 
-void NasWaterResources::observe_waterfall_season(const SeasonReading& season) const noexcept
+std::optional<bool> NasWaterResources::requested_curtain_frozen() const noexcept
 {
-    if (!waterfall_selection_ || river_selection_) return;
-    if (const auto cover = cover_at(season, waterfall_authored_high_, nas_waterfall_lip_xz))
-        waterfall_auto_frozen_.store(firm_cover(cover), std::memory_order_relaxed);
-}
-
-bool NasWaterResources::waterfall_frozen() const noexcept
-{
-    // The water profile supplies the current season directly at level load.
-    // The upper stream has its own temperature even when the pool is frozen.
-    if (river_selection_) return firm_cover(cover_at(river_selection_(), waterfall_authored_high_, nas_waterfall_lip_xz));
-    return waterfall_selection_ ? waterfall_selection_(waterfall_auto_frozen_.load(std::memory_order_relaxed))
-                                : waterfall_startup_frozen_;
+    if (!river_selection_) return {};
+    const auto cover = cover_at(river_selection_(), waterfall_authored_high_, nas_waterfall_lip_xz);
+    return cover ? std::optional{firm_cover(cover)} : std::nullopt;
 }
 
 std::wstring_view NasWaterResources::waterfall_status() const noexcept
 {
-    if (populated_ == waterfall_begin_) return {};
-    const bool frozen = waterfall_frozen();
-    if (last_waterfall_root_.load(std::memory_order_relaxed) != static_cast<int>(frozen))
-        return frozen ? L"Nas waterfall ice selected. Waiting for the game to request the level."
-                      : L"Flowing waterfall selected. Waiting for the game to request the level.";
-    if (!frozen) return L"The last Nas waterfall level request used the flowing version.";
-    const auto seen = waterfall_dependencies_.load(std::memory_order_relaxed);
-    if (!(seen & 2u)) return L"Frozen waterfall level requested. Waiting for the curtain prefab.";
-    if (!(seen & 4u)) return L"Frozen waterfall prefab requested. Waiting for the frozen effect.";
-    return L"Last level request used ice. Both frozen waterfall assets have been requested this session.";
+    if (river_selection_ && startup_waterfall_) {
+        const auto saved = requested_curtain_frozen();
+        if (!saved) return L"Waiting for an ice choice at Authored height or a local climate reading.";
+        const bool frozen = *saved;
+        const auto live = curtain_state_.load(std::memory_order_acquire);
+        if (live >= 0) {
+            if (live != (frozen ? 2 : 1)) return L"Waiting for the loaded Nas waterfall to change.";
+            return frozen ? L"The loaded Nas waterfall selected its frozen curtain."
+                          : L"The loaded Nas waterfall selected its flowing curtain.";
+        }
+        if (waterfall_requests_.observation().selection != (frozen ? 2u : 1u))
+            return L"Waiting for the game to request the waterfall effect with this setting.";
+        return frozen ? L"The last 20 m curtain request selected the frozen effect."
+                      : L"The last 20 m curtain request used the flowing effect.";
+    }
+    if (waterfall_flowing_) return L"Nas waterfall uses its original flowing effect for this launch.";
+    if (!startup_waterfall_) return {};
+    const auto requests = startup_requests();
+    if (!(requests & waterfall_effect)) return L"Frozen 20 m waterfall effect selected. Waiting for its game request.";
+    if (!(requests & waterfall_file)) return L"Waterfall effect requested. Waiting for the frozen file lookup.";
+    return L"The game resolved the frozen 20 m waterfall effect file.";
 }
 
 void NasWaterResources::filename_requested(const NasWaterResolvedResource* resource) const noexcept
 {
+    if(resource && resource->regional_body) {
+        const std::array<std::uint64_t,3> values{resource->regional_body,resource->regional_mode,resource->bytes};
+        nas_diagnostics::history.offer(nas_diagnostics::Kind::terrain_route,41,values,0,GetTickCount64(),GetCurrentThreadId());
+    }
     if (startup_surface_ && resource == &startup_surface_->resource)
         startup_requests_.fetch_or(surface_file, std::memory_order_relaxed);
+    if (startup_waterfall_ && resource == &startup_waterfall_->resource)
+        startup_requests_.fetch_or(waterfall_file, std::memory_order_relaxed);
+    if (winter_for_texture_ && resource == &entries_[entry_count + 1].resource) {
+        startup_requests_.fetch_or(winter_climate_filename, std::memory_order_release);
+        record_nas_resident_witness(NasResidentWitness::winter_climate_filename);
+    }
+    if (resource && resource->wardrobe_file) {
+        observe_scene(wardrobe_filename);
+        const std::array<std::uint64_t,2> values{resource->wardrobe_key,resource->bytes};
+        nas_diagnostics::history.offer(nas_diagnostics::Kind::terrain_route,71,values,0,GetTickCount64(),GetCurrentThreadId());
+    }
 }
 
 float NasWaterResources::remove_loaded_cooling(float high, float x, float z, std::uintptr_t grid,

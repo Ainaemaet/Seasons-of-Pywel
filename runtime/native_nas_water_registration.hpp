@@ -38,6 +38,13 @@ inline constexpr NativeNasWaterRegistrationSites nas_water_26776744_registration
     {0xe9,0xdb,0x03,0x3d,0x0b,0xe9,0xb5,0x80,0x3c,0xfe,0x71,0xc7,0x24,0xe9,0x7d,0x50},
 };
 
+// Verified against the normal UUID-to-factory wrapper, Add, and completion
+// argument layout in Steam 2.06. This does not enable resident mutation.
+inline constexpr NativeNasWaterRegistrationSites nas_water_27031466_registration{
+    0x40249c0, 0x2a63e30, 0x4027400, 0x4024e7a, 0x4027000,
+    {0xe9,0xcb,0xdd,0xb0,0xb,0xe4,0x95,0xb4,0xf,0x83,0x7d,0xeb,0xe4,0x1,0x2d,0xe9},
+};
+
 bool matches_nas_water_registration_image(
     std::uintptr_t image, NativeRangeReader read, void* context,
     const NativeNasWaterRegistrationSites& sites = nas_water_retained_registration) noexcept;
@@ -117,6 +124,11 @@ public:
     bool reset_unattempted();
 
 private:
+    friend class NativeNasWaterStage;
+    bool reset_adopted(std::uintptr_t scene);
+    bool reset_rolled_back();
+    bool reset_drained();
+    void clear_receipt();
     bool route(const Forwarding& native, std::uintptr_t caller, void* manager, void* request,
                NativeRangeReader read, void* context);
 
